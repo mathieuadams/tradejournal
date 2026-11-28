@@ -317,7 +317,8 @@ function enDriversLeg(d, money, what, leg) {
   const rows = d.num.map(x => `<tr${x.consistent ? '' : ' style="opacity:.55"'}><td>${esc(x.label)}<br><span class="dim" style="font-size:11px">${x.n} trades</span></td>${x.thirds.map(cell).join('')}
     <td class="r ${cls(x.spread)}"><b>${money(x.spread)}</b></td><td class="r"><span class="${cls(x.first)}">${money(x.first)}</span> / <span class="${cls(x.second)}">${money(x.second)}</span></td><td>${x.consistent ? '✓ both halves' : 'flips'}</td></tr>`).join('');
   const cats = (d.cat || []).map(c => `<div style="margin-top:6px"><b>${esc(c.label)}</b>: ${c.cat.map(x => `${esc(x.name)} <span class="${cls(x.avg)}">${money(x.avg)}</span> <span class="dim">(${x.n}, ${(x.win * 100).toFixed(0)}%)</span>`).join(' · ')}</div>`).join('');
-  return `<section class="panel" style="margin-top:12px"><div class="hd"><h2>What separates winners from losers${leg ? ' · ' + esc(BT_LEG[leg] || leg) : ''}</h2><span class="dim" style="font-size:12px">${d.n} ${what}: every signal the study records, split in thirds by its value — average ${what === 'trades' ? 'P/L' : 'real P/L'} per trade and win rate per third. "Both halves" = High − Low keeps its sign before and after ${esc(d.split)}.</span></div>
+  const key = what + '|' + leg; (window.EN_DRV = window.EN_DRV || {})[key] = { d, leg, what };
+  return `<section class="panel" style="margin-top:12px"><div class="hd"><h2>What separates winners from losers${leg ? ' · ' + esc(BT_LEG[leg] || leg) : ''}</h2><span class="dim" style="font-size:12px">${d.n} ${what}: every signal the study records, split in thirds by its value — average ${what === 'trades' ? 'P/L' : 'real P/L'} per trade and win rate per third. "Both halves" = High − Low keeps its sign before and after ${esc(d.split)}.</span><div class="grow"></div><button class="btn sm" data-en="drv-csv" data-drv="${esc(key)}">Export (CSV)</button></div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Signal</th><th class="r">Low third</th><th class="r">Middle</th><th class="r">High third</th><th class="r">High − Low</th><th class="r">1st half / 2nd half</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="note" style="padding:6px 16px 12px">${cats}<br>Faded rows flip between the two halves: likely one period's luck. Nothing here is chosen beforehand; read it as a list of candidates to test as filters.</div></section>`;
 }
@@ -351,7 +352,7 @@ function enRealHtml(r) {
     <div class="tbl-wrap" style="margin-top:8px"><table class="tbl">${head.replace('<th></th>', '<th>Year (exit)</th>')}<tbody>${v.years.map(y => row(y.year, y)).join('')}</tbody></table></div>
     ${enD0Html(v.d0, money)}
     ${enDrivers(v.drivers, money, 'priced option trades')}
-    <div class="hd" style="margin-top:8px"><h2 style="font-size:14px">The 20 largest (real)</h2><div class="grow"></div><button class="btn sm" data-en="real-csv">Export the priced trades (CSV)</button></div>
+    <div class="hd" style="margin-top:8px"><h2 style="font-size:14px">The 20 largest (real)</h2><div class="grow"></div><button class="btn sm" data-en="real-csv">Export the priced trades (CSV)</button><button class="btn sm" data-en="real-full" style="margin-left:6px">Export parameters + trades + signals (for analysis)</button></div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Leg</th><th>Ticker</th><th>Entry</th><th>Exit</th><th>Contract</th><th class="r">Bought</th><th class="r">Sold</th><th class="r">IV</th><th class="r">Stock</th><th class="r">Model</th><th class="r">Real</th><th>Exit priced</th></tr></thead><tbody>
       ${v.top.map(x => `<tr><td>${x.leg}</td><td>${esc(x.sym)}</td><td class="mono">${esc(x.entry)}</td><td class="mono" title="${x.plannedExit && x.plannedExit !== x.exit ? 'planned exit ' + esc(x.plannedExit) : ''}">${esc(x.exit)}</td><td title="${esc(x.occ)}">${esc(enOcc(x.occ))}</td><td class="r">${x.buy.toFixed(2)}</td><td class="r">${x.sell.toFixed(2)}</td>
         <td class="r">${x.iv == null ? '—' : (x.iv * 100).toFixed(0) + '%'}</td><td class="r ${cls(x.stock)}">${pct(x.stock, 1)}</td><td class="r ${cls(x.model)}">${money(x.model)}</td><td class="r ${cls(x.real)}"><b>${money(x.real)}</b></td><td class="dim">${esc(x.how)}</td></tr>`).join('')}</tbody></table></div>
@@ -458,6 +459,55 @@ function enBtFull() {
   op.forEach(t => out.push(keys.map(k => q(t[k])).join(',')));
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out.join('\n')], { type: 'text/csv' }));
   a.download = `earnings_strategy_${new Date().toISOString().slice(0, 10)}.csv`; a.click(); URL.revokeObjectURL(a.href);
+}
+
+const enQ = v => v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+function enSave(lines, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+function enDrvLines(d, leg) {                         // the winners / losers table of one leg, as CSV lines
+  const out = [];
+  const th = ['low', 'middle', 'high'];
+  out.push(['leg', 'signal', 'trades'].concat(...th.map(t => [t + '_from', t + '_to', t + '_avg_pnl', t + '_win', t + '_trades']), ['high_minus_low', 'first_half', 'second_half', 'both_halves']).join(','));
+  (d.num || []).forEach(x => out.push([leg, x.label, x.n].concat(...x.thirds.map(g => [g.lo, g.hi, g.avg, g.win, g.n]), [x.spread, x.first, x.second, x.consistent ? 'yes' : 'flips']).map(enQ).join(',')));
+  if ((d.cat || []).length) {
+    out.push('', 'leg,signal,value,avg_pnl,trades,win');
+    d.cat.forEach(c => c.cat.forEach(x => out.push([leg, c.label, x.name, x.avg, x.n, x.win].map(enQ).join(','))));
+  }
+  return out;
+}
+function enDrvCsv(key) {
+  const x = (window.EN_DRV || {})[key]; if (!x) return;
+  enSave([`# WHAT SEPARATES WINNERS FROM LOSERS · ${BT_LEG[x.leg] || x.leg} · ${x.d.n} ${x.what} · halves split ${x.d.split}`].concat(enDrvLines(x.d, x.leg)),
+    `earnings_winners_losers_${x.leg || 'all'}_${x.what.startsWith('priced') ? 'real' : 'backtest'}.csv`);
+}
+async function enRealFull(el) {
+  // the real-option study in one CSV: parameters, summary, closed-beyond-day-0, winners / losers per leg, every priced
+  // trade with every signal of its release
+  const v = (S.enReal || {}).view; if (!v) return;
+  let sg = { labels: [], rows: {} };
+  try { if (el) { el.disabled = true; el.textContent = 'Preparing…'; } sg = await api('/fund/backtest/real/signals'); } catch (e) { toast('Signals not added: ' + e.message); }
+  finally { if (el) { el.disabled = false; el.textContent = 'Export parameters + trades + signals (for analysis)'; } }
+  const out = ['# PARAMETERS', 'parameter,value'];
+  const flat = (o, pre) => Object.entries(o || {}).forEach(([k, x]) => x && typeof x === 'object' && !Array.isArray(x) ? flat(x, pre + k + '.') : out.push(enQ(pre + k) + ',' + enQ(Array.isArray(x) ? x.join('|') : x)));
+  flat(v.cfg, '');
+  out.push('', '# SUMMARY (since ' + (v.from || '') + ')', 'scope,trades,model_pnl,real_pnl,real_mid_pnl,win_real,best,worst');
+  const sum = (lab, x) => x && out.push([lab, x.n, x.model, x.real, x.realMid, x.win, x.best, x.worst].map(enQ).join(','));
+  sum('all', v.all); Object.entries(v.legs || {}).forEach(([k, x]) => sum('leg ' + k, x)); (v.years || []).forEach(y => sum('year ' + y.year, y));
+  out.push('', '# KEY FIGURES', 'figure,value', 'iv_ratio_real_vs_model,' + enQ(v.ivRatio), 'spread_median_at_entry,' + enQ(v.spreadMedian), 'model_spread,' + enQ(v.modelSpread),
+    'not_priced,' + enQ(Object.entries(v.missing || {}).map(([k, n]) => `${n} ${k}`).join(' | ')));
+  if (v.d0) {
+    out.push('', '# CLOSED BEYOND THE DAY-0 CANDLE', 'leg,group,trades,closed_beyond,those_real,sold_that_day,all_real,all_with_rule');
+    Object.entries(v.d0).forEach(([leg, x]) => ['win', 'loss', 'all'].forEach(g => x[g] && out.push([leg, g, x[g].n, x[g].hit, x[g].hitReal, x[g].hitRule, x[g].real, x[g].withRule].map(enQ).join(','))));
+  }
+  let dr = v.drivers; if (dr && dr.num) dr = { '': dr };
+  Object.entries(dr || {}).forEach(([leg, d]) => { if (d && d.num) out.push('', `# WHAT SEPARATES WINNERS FROM LOSERS · ${BT_LEG[leg] || leg} · ${d.n} trades · halves split ${d.split}`, ...enDrvLines(d, leg)); });
+  const keys = [...new Set(['leg', 'sym', 'release', 'entry', 'exit', 'plannedExit', 'occ', 'expiry', 'strike', 'buy', 'sell', 'iv', 'stock', 'model', 'real', 'realMid', 'how', 'why'].concat(...(v.trades || []).map(t => Object.keys(t))))];
+  out.push('', '# PRICED TRADES (' + (v.trades || []).length + ') — then every signal of the release (the study\'s values)', ['contract'].concat(keys, sg.labels.map(x => x[1])).map(enQ).join(','));
+  (v.trades || []).forEach(t => out.push([enOcc(t.occ)].concat(keys.map(k => t[k] != null && typeof t[k] === 'object' ? JSON.stringify(t[k]) : t[k]),
+    sg.rows[t.sym + '|' + t.entry] || sg.labels.map(() => null)).map(enQ).join(',')));
+  enSave(out, `earnings_real_options_analysis_${new Date().toISOString().slice(0, 10)}.csv`);
 }
 
 /* ---------- Call transcript viewer ---------- */
@@ -662,6 +712,8 @@ document.addEventListener('click', async e => {
         el.disabled = false; el.textContent = 'Run backtest'; return; }
       case 'bt-csv': return enBtCsv();
       case 'bt-full': return enBtFull();
+      case 'drv-csv': return enDrvCsv(el.dataset.drv);
+      case 'real-full': return enRealFull(el);
       case 'real-run': el.disabled = true; await api('/fund/backtest/real', { method: 'POST', body: { cfg: S.en.bt } }); toast('Pricing the C / D trades with real options…'); setTimeout(enRealLoad, 1500); el.disabled = false; return;
       case 'real-csv': { const v = (S.enReal || {}).view; if (!v) return;
         const keys = ['leg', 'sym', 'release', 'entry', 'exit', 'plannedExit', 'contract', 'occ', 'expiry', 'strike', 'buy', 'sell', 'iv', 'stock', 'model', 'real', 'realMid', 'how', 'why'];

@@ -886,6 +886,12 @@ def fund_bt_real_view(sub, claims, body, q):
     return optreal.view(sub)
 
 
+@route("GET", "/fund/backtest/real/signals")
+def fund_bt_real_signals(sub, claims, body, q):
+    import optreal
+    return optreal.signals(sub)
+
+
 @route("POST", "/fund/backtest/opt")
 def fund_bt_opt(sub, claims, body, q):
     import fundamentals as F

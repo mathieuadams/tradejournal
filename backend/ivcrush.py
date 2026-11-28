@@ -14,8 +14,8 @@ Data:
 Rules (per stock, one put at a time on a stock):
   - Volume: the stock's average daily volume over the `volLen` sessions before the day >= minVol million shares
     (Alpaca daily bars; 0 = off).
-  - Trend (option): the day's close above its `maLen`-day daily moving average (SMA or EMA, FMP closes; 0 = off),
-    and with maRise the average rising (higher than maRiseDays sessions before).
+  - Trend (option, maLen > 0): the `maLen`-day daily moving average (SMA or EMA, FMP closes): with maAbove the day's
+    close above it, with maRise the average rising (higher than maRiseDays sessions before); either or both.
   - Newer stocks out: listed (FMP ipoDate) at least minAge years before the day (0 = off).
   - Entry: IV rank (Unusual Whales, 1 year) >= `rank` → the expiry nearest `dte` days (within dteMin-dteMax); the strike
     for the target `delta` from the stock's IV (Black-Scholes), then of the 3 listed strikes nearest it, the one whose
@@ -31,7 +31,7 @@ Rules (per stock, one put at a time on a stock):
     credit roll: closed. Take profit / stop then measured on the net credit received over all the legs.
   - Commission `comm` a contract each side (none when it expires worthless).
 Portfolio: at most `maxPos` puts open; the day's candidates taken in IV-rank order while there's room. Each position:
-`n` contracts = (equity x alloc / maxPos) / collateral (cash-secured: strike x 100; margin: Reg T ≈ max(20% of the price
+`n` contracts = (equity x alloc / maxPos) / collateral; skipped when credit x 100 x n < minCredit dollars (0 = off). Collateral (cash-secured: strike x 100; margin: Reg T ≈ max(20% of the price
 - the OTM amount, 10% of the strike) x 100); fewer than 1: skipped. Equity marked to market every day (mid)."""
 import math
 import time
@@ -44,7 +44,7 @@ from util import BadRequest, iso, now_ny
 START = "2022-01-01"
 DEFAULT = {"rank": 30.0, "dte": 45, "dteMin": 30, "dteMax": 60, "delta": 0.20, "take": 0.50, "manage": 21, "stop": 0.0,
            "maxPos": 20, "minPx": 0.20, "slip": 0.03, "comm": 0.65, "acct": 500000.0, "alloc": 1.0, "coll": "cash", "split": 0.6,
-           "from": "2022-03-01", "fill": "nbbo", "roll": 0, "rollDte": 21, "rollDelta": 0.40, "rollMin": 0.10, "rollMax": 3, "rollMode": "both", "minVol": 2.0, "volLen": 20, "maLen": 0, "maType": "sma", "maRise": 0, "maRiseDays": 5, "minAge": 2.0}
+           "from": "2022-03-01", "fill": "nbbo", "roll": 0, "rollDte": 21, "rollDelta": 0.40, "rollMin": 0.10, "rollMax": 3, "rollMode": "both", "minVol": 2.0, "volLen": 20, "maLen": 0, "maType": "sma", "maAbove": 1, "maRise": 0, "maRiseDays": 5, "minAge": 2.0, "minCredit": 100.0}
 RATES = {2021: .0005, 2022: .0202, 2023: .0507, 2024: .0497, 2025: .0420, 2026: .0370, 2027: .0350}
 
 
@@ -53,12 +53,12 @@ def clean(cfg):
     for k, lo, hi in (("rank", 0, 100), ("dte", 7, 88), ("dteMin", 1, 85), ("dteMax", 7, 88), ("delta", 0.03, 0.5),
                       ("take", 0.1, 0.95), ("manage", 0, 60), ("stop", 0, 10), ("maxPos", 1, 200), ("minPx", 0.01, 5), ("slip", 0, 1),
                       ("comm", 0, 5), ("acct", 1000, 1e9), ("alloc", 0.05, 5), ("split", 0.3, 0.9),
-                      ("roll", 0, 1), ("minVol", 0, 1000), ("volLen", 5, 252), ("maLen", 0, 400), ("maRise", 0, 1), ("maRiseDays", 1, 60), ("minAge", 0, 30), ("rollDte", 1, 60), ("rollDelta", 0.1, 0.9), ("rollMin", 0, 5), ("rollMax", 1, 10)):
+                      ("roll", 0, 1), ("minVol", 0, 1000), ("volLen", 5, 252), ("maLen", 0, 400), ("maAbove", 0, 1), ("maRise", 0, 1), ("maRiseDays", 1, 60), ("minAge", 0, 30), ("minCredit", 0, 100000), ("rollDte", 1, 60), ("rollDelta", 0.1, 0.9), ("rollMin", 0, 5), ("rollMax", 1, 10)):
         try:
             c[k] = max(lo, min(hi, float(c[k])))
         except (TypeError, ValueError):
             c[k] = DEFAULT[k]
-    for k in ("dte", "dteMin", "dteMax", "manage", "maxPos", "roll", "rollDte", "rollMax", "volLen", "maLen", "maRise", "maRiseDays"):
+    for k in ("dte", "dteMin", "dteMax", "manage", "maxPos", "roll", "rollDte", "rollMax", "volLen", "maLen", "maAbove", "maRise", "maRiseDays"):
         c[k] = int(c[k])
     c["coll"] = "margin" if c["coll"] == "margin" else "cash"
     c["fill"] = "mid" if c["fill"] == "mid" else "nbbo"
@@ -578,7 +578,7 @@ def sim_symbol(tok, sym, rows, c, cal):
     def above_ma(day, S):
         """The day's close above its daily moving average (FMP closes; after FMP's last day: today's price vs the last
         average), and with maRise: the average higher than maRiseDays sessions before (rising)."""
-        if c["maLen"] <= 0:
+        if c["maLen"] <= 0 or not (c["maAbove"] or c["maRise"]):
             return True
         if day in ma and day in cl:
             d, ok = day, cl[day] > ma[day]
@@ -586,6 +586,8 @@ def sim_symbol(tok, sym, rows, c, cal):
             d, ok = malast, S > ma[malast]
         else:
             return False
+        if not c["maAbove"]:                            # direction only
+            ok = True
         if ok and c["maRise"]:
             i = mai[d] - c["maRiseDays"]
             ok = i >= 0 and ma[d] > ma[mad[i]]
@@ -684,7 +686,7 @@ def portfolio(cands, days, c):
             if t["sym"] in held:
                 continue
             n = int(max(0.0, eq) * c["alloc"] / c["maxPos"] // t["coll"])
-            if n >= 1:
+            if n >= 1 and t["credit"] * 100 * n >= c["minCredit"]:      # the position's credit at least minCredit dollars
                 open_.append((t, n))
                 held.add(t["sym"])
         mtm = 0.0
@@ -773,7 +775,7 @@ def run_job(sub, prog, deadline):
         if ok and c["maLen"] > 0:
             ma = moving_avg(_MEMO.get("close") or {}, c["maLen"], c["maType"])
             mk = sorted(ma)
-            ok = bool(ma) and rows[-1][1] > ma[mk[-1]] and (not c["maRise"] or (len(mk) > c["maRiseDays"] and ma[mk[-1]] > ma[mk[-1 - c["maRiseDays"]]]))
+            ok = bool(ma) and (not c["maAbove"] or rows[-1][1] > ma[mk[-1]]) and (not c["maRise"] or (len(mk) > c["maRiseDays"] and ma[mk[-1]] > ma[mk[-1 - c["maRiseDays"]]]))
         ipo = _MEMO.get("ipo")
         if ok and c["minAge"] and ipo:
             ok = (date.fromisoformat(rows[-1][0]) - date.fromisoformat(ipo)).days >= c["minAge"] * 365.25
@@ -857,8 +859,8 @@ DTE_WIN = {30: (21, 40), 45: (35, 60), 60: (45, 75)}
 SPACE = {"rank": [20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80], "delta": [0.1, 0.15, 0.2, 0.25, 0.3, 0.35], "dte": [30, 45, 60],
          "take": [0.25, 0.4, 0.5, 0.6, 0.75], "manage": [0, 7, 14, 21], "stop": [0, 1, 1.5, 2, 3], "roll": [0, 1],
          "rollMode": ["both", "out", "down"], "rollDelta": [0.3, 0.4, 0.5], "rollDte": [7, 14, 21], "maxPos": [10, 20, 30],
-         "minVol": [0, 1, 2, 5], "maLen": [0, 21, 55, 89, 200], "maType": ["sma", "ema"], "maRise": [0, 1],
-         "minAge": [0, 1, 2, 3]}
+         "minVol": [0, 1, 2, 5], "maLen": [0, 21, 55, 89, 200], "maType": ["sma", "ema"], "maAbove": [0, 1], "maRise": [0, 1],
+         "minAge": [0, 1, 2, 3], "minCredit": [0, 50, 100, 200, 300]}
 ROUND = 40                                             # settings per round (one pass over the stocks)
 
 
@@ -929,7 +931,7 @@ def _light(cands, n, c):
             if t[5] in held:
                 continue
             k = int(max(0.0, eq) * c["alloc"] / c["maxPos"] // t[3])
-            if k >= 1:
+            if k >= 1 and (t[6] if len(t) > 6 else 1e9) * 100 * k >= c["minCredit"]:
                 open_.append((t, k))
                 held.add(t[5])
         curve.append(eq)
@@ -1011,7 +1013,7 @@ def opt_job(sub, prog, deadline):
             except BadRequest as e:
                 print("ivcrush opt", s, e)
                 ts = []
-            res.append([[t["i"], t["j"], t["pnl"], t["coll"], t["rank"], s] for t in ts])          # open ones: j never reached
+            res.append([[t["i"], t["j"], t["pnl"], t["coll"], t["rank"], s, t["credit"]] for t in ts])          # open ones: j never reached
         db_close(s)
         _MEMO.clear()
         return s, res

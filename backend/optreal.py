@@ -295,7 +295,9 @@ def run_job(sub, prog=None, deadline=None):
     st.update(cfg=cfg, done=done, complete=not stopped, at=iso(now_ny()))
     store.put_json(key, st)
     if not stopped:
-        store.put_json(key + "_view", summarize(trades, done, cfg, rows))
+        v = summarize(trades, done, cfg, rows)
+        store.put_json(key + "_view", v)
+        store.put_json(key + "_sig", signals_of(v.get("trades") or [], rows))
     return not stopped
 
 
@@ -396,6 +398,32 @@ def d0_summary(out):
         if g:
             out_[leg] = {"win": grp([x for x in g if x["real"] > 0]), "loss": grp([x for x in g if x["real"] <= 0]), "all": grp(g)}
     return out_
+
+
+def signals_of(trades, rows):
+    """Every study signal of each priced trade's release (for the export): {"labels": [[key, label]...],
+    "rows": {"SYM|entry": [values in that order]}}."""
+    import fundamentals as F
+    sig = list(F.NUM_SIGNALS)
+    by = {(r["sym"], r.get("day0")): r for r in rows if r.get("day0")}
+    out = {}
+    for t in trades:
+        r = by.get((t["sym"], t["entry"]))
+        if r:
+            out[f"{t['sym']}|{t['entry']}"] = [r.get(k) if isinstance(r.get(k), (int, float)) else None for k, _ in sig]
+    return {"labels": [[k, lab] for k, lab in sig], "rows": out}
+
+
+def signals(sub):
+    """The signals file of the last real-option run (built now from the study when an older run has none)."""
+    import backtest
+    base = KEY.format(pre=space.pre(sub))
+    s = store.get_json(base + "_sig")
+    if s is None:
+        v = store.get_json(base + "_view") or {}
+        s = signals_of(v.get("trades") or [], backtest.prepare(sub, lambda m: None, paths=False))
+        store.put_json(base + "_sig", s)
+    return s
 
 
 def view(sub):
