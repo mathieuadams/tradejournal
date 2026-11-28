@@ -326,6 +326,29 @@ def fake_uw_get(token, path, params=None, timeout=60):
     if not str(token).startswith("uw_"):
         raise BadRequest("Unusual Whales refused the token (401).")
     params = params or {}
+    if path == "option-activity/unusual":                # the unusual screener: a few names a day, history from 2024
+        day = str(params.get("date") or "")[:10]
+        if day < "2024-01-01":
+            raise BadRequest("Unusual Whales refused the token (403): historic_data_access_missing.")
+        rnd, out = random.Random("uoa" + day), []
+        d0 = datetime.strptime(day, "%Y-%m-%d").date()
+        for sym in ("AAA", "BBB", "CCC", "EEE", "FFF", "GGG"):
+            spike = rnd.random() < 0.06
+            for _ in range(rnd.randint(0 if not spike else 2, 2 if not spike else 5)):
+                typ = rnd.choice(("call", "call", "put"))
+                S = 100.0
+                K = round(S * (1 + (0.05 if typ == "call" else -0.05) * rnd.random()), 0)
+                exp = d0 + timedelta(days=rnd.randint(7, 55))
+                vol = rnd.randint(200, 20000 if spike else 3000)
+                prem = vol * 100 * rnd.uniform(0.5, 4) * (5 if spike else 1)
+                occ = f"{sym:<6}{exp.strftime('%y%m%d')}{typ[0].upper()}{int(K * 1000):08d}"
+                out.append({"option_symbol": occ, "option_type": typ, "expiry": exp.isoformat(), "strike": str(K), "stock_price": str(S),
+                            "ticker_vol": vol * rnd.randint(2, 10), "volume": vol, "open_interest": rnd.randint(0, vol), "premium": f"{prem:.2f}",
+                            "ask_side_volume": int(vol * rnd.uniform(0.5, 0.95)), "sweep_volume": int(vol * rnd.random() * 0.5),
+                            "multileg_volume": int(vol * rnd.random() * (0.6 if rnd.random() < 0.2 else 0.1)), "stock_multi_leg_volume": 0,
+                            "next_earnings_date": (d0 + timedelta(days=rnd.randint(1, 90))).isoformat()})
+        out.sort(key=lambda x: -float(x["premium"]))
+        return {"data": out[:int(params.get("limit") or 100)]}
     sym = path.split("/")[1]
     px, rows = _uw_profile(sym)
     if path.startswith("option-contract/") and path.endswith("/intraday"):

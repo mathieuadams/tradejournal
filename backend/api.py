@@ -665,6 +665,24 @@ def im_data(sub, claims, body, q):
     return intramom.data_start(sub)
 
 
+@route("GET", "/uoa")
+def uoa_view(sub, claims, body, q):
+    import uoa
+    return uoa.view(sub)
+
+
+@route("POST", "/uoa/data")
+def uoa_data(sub, claims, body, q):
+    import uoa
+    return uoa.data_start(sub, body.get("from"))
+
+
+@route("POST", "/uoa")
+def uoa_run(sub, claims, body, q):
+    import uoa
+    return uoa.run_start(sub, body.get("cfg") or {})
+
+
 @route("GET", "/ivcrush")
 def ivc_view(sub, claims, body, q):
     import ivcrush

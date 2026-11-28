@@ -172,6 +172,20 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="Whole market downloaded.")
+        elif job == "uoadata":                          # unusual options: the screener, one day per request
+            import uoa
+            nxt = uoa.download(sub, p, prog, dl)
+            if nxt is not None:
+                event["params"] = nxt
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Unusual options data ready.")
+        elif job == "uoarun":                           # unusual options: the study
+            import uoa
+            if not uoa.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Unusual options study done.")
         elif job == "ivcdata":                          # S&P 500 IV rank history (Unusual Whales) for IV crush
             import ivcrush
             nxt = ivcrush.download(sub, p, prog, dl)

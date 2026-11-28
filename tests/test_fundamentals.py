@@ -887,6 +887,54 @@ def test_swing_whole_market():
     assert SW_clean_default()["uni"] == "all"
 
 
+def test_uoa():
+    import uoa as U
+    import store
+    import math
+    call("PUT", "/fmp", {"key": "k" * 32})
+    call("PUT", "/uw", {"token": "uw_" + "t" * 30})
+    st, r = call("POST", "/uoa", {"cfg": {}})
+    assert st == 400 and "download" in r["error"], r
+    st, r = call("POST", "/uoa/data", {"from": "2023-06-01"})
+    assert st == 200, r
+    st, v = call("GET", "/uoa")
+    d = v["data"]
+    assert v["job"]["status"] == "done" and d["first"] >= "2024-01-01" and d["denied"] and "2023-06-01" <= d["denied"] < "2024-01-01" and d["days"] > 400, (v["job"], d)
+    cfg = {"minZ": 1.5, "minPrem": 50000, "minVolOi": 0, "minAsk": 0.5, "maxMulti": 0.5, "earnGap": 5, "from": "2024-03-01"}
+    st, r = call("POST", "/uoa", {"cfg": cfg})
+    assert st == 200, r
+    st, v = call("GET", "/uoa")
+    res = v["res"]
+    assert v["job"]["status"] == "done" and res["nSignals"] > 5, (v["job"], res and res["nSignals"])
+    assert res["signals"]["all"]["n"] + res["preset"]["all"]["n"] == res["stockDays"]
+    assert res["signals"]["all"]["n"] == res["signals"]["train"]["n"] + res["signals"]["test"]["n"]
+    c = U.clean(cfg)
+    for x in res["trades"]:                              # every signal meets every threshold
+        assert x["z"] >= 1.5 and x["ask"] >= 50000 and x["askShare"] >= 0.5 and x["multi"] <= 0.5 and x["bias"] > 0 and x["day"] >= "2024-03-01"
+        gap = (__import__("datetime").date.fromisoformat(x["er"]) - __import__("datetime").date.fromisoformat(x["day"])).days
+        assert not (0 <= gap <= 5)
+    x = res["trades"][len(res["trades"]) // 2]           # its z-score, recomputed by hand
+    days = sorted(store.get_json("uoa/ix")["days"])
+    i = days.index(x["day"])
+    val = []
+    for dd in days[max(0, i - 60):i + 1]:
+        a = U.stock_days(dd, store.get_json(f"uoa/d/{dd}") or []).get(x["sym"], {}).get("call")
+        val.append(math.log1p(a["ask"]) if a else 0.0)
+    w, v0 = val[:-1], val[-1]
+    m = sum(w) / len(w)
+    sd = math.sqrt(sum((y - m) ** 2 for y in w) / (len(w) - 1))
+    assert abs((v0 - m) / sd - x["z"]) < 0.011, ((v0 - m) / sd, x["z"])
+    cl = store.get_json(f"ivc/px/{x['sym']}")["c"]       # its forward return from the daily closes
+    ks = sorted(cl)
+    j = ks.index(x["day"])
+    if j + 5 < len(ks):
+        assert abs(cl[ks[j + 5]] / cl[ks[j]] - 1 - x["r5"]) < 1e-4
+    assert res["drivers"] and all(len(g["thirds"]) == 3 for g in res["drivers"])
+    st, r = call("POST", "/uoa", {"cfg": {**cfg, "side": "put"}})
+    st, v = call("GET", "/uoa")
+    assert v["res"]["cfg"]["side"] == "put" and all(t["bias"] > 0 for t in v["res"]["trades"])
+
+
 def test_ivcrush():
     import ivcrush as IV
     import fakes as F
