@@ -933,6 +933,26 @@ def test_uoa():
     st, r = call("POST", "/uoa", {"cfg": {**cfg, "side": "put"}})
     st, v = call("GET", "/uoa")
     assert v["res"]["cfg"]["side"] == "put" and all(t["bias"] > 0 for t in v["res"]["trades"])
+    loose = {"mode": "jump", "from": "2024-03-01", "jDist": 0, "jDays": 30, "jPx": 50, "jVol": 0, "jPrem": 0, "jVolOi": 0, "jAsk": 0.5, "earnGap": 0}
+    st, r = call("POST", "/uoa", {"cfg": loose})           # jump bets: per contract, payoff at expiry
+    assert st == 200, r
+    st, v = call("GET", "/uoa")
+    jr = v["res"]
+    assert v["job"]["status"] == "done" and jr["mode"] == "jump" and jr["nSignals"] > 20, v["job"]
+    done = [x for x in jr["trades"] if x["mult"] is not None]
+    assert done and all(x["ask"] >= 0.5 and x["td"] <= 30 and x["exp"] > x["day"] for x in jr["trades"])
+    x = done[len(done) // 2]                               # its payoff, by hand
+    cl = store.get_json(f"ivc/px/{x['sym']}")["c"]
+    e = max(d for d in cl if x["day"] < d <= x["exp"])
+    assert abs(max(0.0, cl[e] - x["K"]) / x["px"] - x["mult"]) < 0.02 * max(1, x["mult"]), (x, cl[e])
+    assert jr["signals"]["all"]["n"] == jr["signals"]["train"]["n"] + jr["signals"]["test"]["n"]
+    strict = {**loose, "jDist": 0.5, "jDays": 10, "jPx": 3, "jVol": 2000}
+    call("POST", "/uoa", {"cfg": strict})
+    st, v = call("GET", "/uoa")
+    js = v["res"]
+    assert 0 < js["nSignals"] < jr["nSignals"]
+    assert all(t["dist"] >= 0.5 and t["td"] <= 10 and t["px"] <= 3 and t["vol"] >= 2000 for t in js["trades"])
+    assert js["same"]["all"]["n"] >= 0 and js["nLadders"] >= 1
 
 
 def test_ivcrush():

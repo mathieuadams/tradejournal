@@ -16,6 +16,12 @@ A signal: z >= minZ, ask-side premium >= minPrem, vol/OI >= minVolOi, ask share 
 price >= minPx, earnings not within `earnGap` days (calls bought before earnings are not unusual), and the bias (calls
 - puts ask-side premium) on the signal's side.
 
+Mode "jump" (jump bets, per contract): far out of the money for the time left (distance to the strike >= jDist standard
+deviations of the stock's own daily volatility x sqrt(trading days to expiry)), expiring within jDays trading days,
+cheap (average fill <= jPx), bought in size (>= jVol contracts, premium >= jPrem, ask-side >= jAsk, volume >= jVolOi x
+open interest), no earnings inside the window. Outcome: the payoff at expiry (the stock's close on, or just before, the
+expiry) as a multiple of the price paid; compared with the same kind of contract without the size / buying.
+
 Outcome: the stock's close-to-close return 1 / 5 / 10 / 20 sessions after the signal day's close (FMP daily closes), and
 the same minus SPY's (excess). Compared with every stock-day of the screen that isn't a signal (the preset alone) and
 with SPY. The first `split` of the days is the train period: choose thresholds there, check them on the test days."""
@@ -28,20 +34,23 @@ from util import BadRequest, iso, now_ny
 
 H = (1, 5, 10, 20)
 DEFAULT = {"side": "call", "minZ": 2.0, "look": 60, "minPrem": 100000.0, "minVolOi": 1.0, "minAsk": 0.6, "maxMulti": 0.3, "minPx": 5.0,
-           "earnGap": 10, "maxDte": 60, "split": 0.6, "from": "2023-01-01"}
+           "earnGap": 10, "maxDte": 60, "split": 0.6, "from": "2023-01-01",
+           "mode": "flow", "jDist": 1.5, "jDays": 5, "jPx": 0.5, "jVol": 5000, "jVolOi": 5.0, "jAsk": 0.6, "jPrem": 50000.0, "jVolLen": 20}
 FIELDS = ("sym", "type", "exp", "K", "S", "tvol", "vol", "oi", "prem", "ask", "sweep", "multi", "smulti", "er")
 
 
 def clean(cfg):
     c = {**DEFAULT, **{k: v for k, v in (cfg or {}).items() if k in DEFAULT}}
     for k, lo, hi in (("minZ", -5, 20), ("look", 20, 250), ("minPrem", 0, 1e9), ("minVolOi", 0, 100), ("minAsk", 0, 1), ("maxMulti", 0, 1),
-                      ("minPx", 0, 10000), ("earnGap", 0, 60), ("maxDte", 1, 365), ("split", 0.3, 0.9)):
+                      ("minPx", 0, 10000), ("earnGap", 0, 60), ("maxDte", 1, 365), ("split", 0.3, 0.9), ("jDist", 0, 10), ("jDays", 1, 30),
+                      ("jPx", 0.01, 50), ("jVol", 0, 1e7), ("jVolOi", 0, 1000), ("jAsk", 0, 1), ("jPrem", 0, 1e9), ("jVolLen", 5, 120)):
         try:
             c[k] = max(lo, min(hi, float(c[k])))
         except (TypeError, ValueError):
             c[k] = DEFAULT[k]
-    for k in ("look", "earnGap", "maxDte"):
+    for k in ("look", "earnGap", "maxDte", "jDays", "jVolLen"):
         c[k] = int(c[k])
+    c["mode"] = "jump" if c["mode"] == "jump" else "flow"
     c["side"] = "put" if c["side"] == "put" else "call"
     f = str(c["from"])[:10]
     c["from"] = f if len(f) == 10 else DEFAULT["from"]
@@ -230,18 +239,10 @@ def _stats(v):
             "t": round(m / (sd / math.sqrt(len(v))), 2) if sd else None, "p10": round(s[len(s) // 10], 5), "p90": round(s[len(s) * 9 // 10], 5)}
 
 
-def run_job(sub, prog, deadline):
-    """The study: stock-days, signals, forward returns (FMP closes per stock, cached), results. True when done."""
+def _prices(sub, syms, last, prog, deadline):
+    """{sym: {date: close}} for SPY and `syms` (FMP, cached per stock); None when out of time."""
     import ivcrush
     from concurrent.futures import ThreadPoolExecutor
-    st = store.get_json(f"uoa/run/{sub}") or {}
-    c = clean(st.get("cfg"))
-    if not _ix()["days"]:
-        raise BadRequest("No unusual options data yet: download it first.")
-    prog("Unusual options: stock-days and z-scores…")
-    rows, days = build(c)
-    last = days[-1]
-    syms = sorted({x["sym"] for x in rows})
     px = {}
 
     def one(s):
@@ -250,14 +251,32 @@ def run_job(sub, prog, deadline):
         except Exception as e:
             print("uoa px", s, e)
             return s, {}
-    allsyms = ["SPY"] + syms
+    allsyms = ["SPY"] + [x for x in syms if x != "SPY"]
     with ThreadPoolExecutor(8) as ex:
         for i in range(0, len(allsyms), 80):
             if time.time() > deadline:
-                return False                            # prices are cached: the next pass is quicker
+                return None
             prog(f"Unusual options: daily prices {i + 1}–{min(i + 80, len(allsyms))} / {len(allsyms)}")
             for s, cl in ex.map(one, allsyms[i:i + 80]):
                 px[s] = cl
+    return px
+
+
+def run_job(sub, prog, deadline):
+    """The study: stock-days, signals, forward returns (FMP closes per stock, cached), results. True when done."""
+    st = store.get_json(f"uoa/run/{sub}") or {}
+    c = clean(st.get("cfg"))
+    if not _ix()["days"]:
+        raise BadRequest("No unusual options data yet: download it first.")
+    if c["mode"] == "jump":
+        return jump_job(sub, c, prog, deadline)
+    prog("Unusual options: stock-days and z-scores…")
+    rows, days = build(c)
+    last = days[-1]
+    syms = sorted({x["sym"] for x in rows})
+    px = _prices(sub, syms, last, prog, deadline)
+    if px is None:
+        return False                                    # prices are cached: the next pass is quicker
     idx = {}
     for s, cl in px.items():
         ks = sorted(cl)
@@ -324,6 +343,137 @@ def _result(c, rows, days, spy, spi):
             "preset": {"all": block(rest), "train": block(rest, None, split), "test": block(rest, split)}, "spy": spyr,
             "drivers": drv, "today": [lean(x) for x in today], "near": [lean(x) for x in near],
             "trades": [lean(x) for x in sorted(sig, key=lambda x: x["day"])][-3000:], "nSignals": len(sig)}
+
+
+# ---------------------------------------------------------------- jump bets: far out of the money, about to expire, bought in size
+
+def jump_rows(c, px):
+    """Every contract of the screen with what it needed: trading days to expiry, the distance to the strike in standard
+    deviations of the stock's own volatility over those days, the average fill, then the stock's close on (or just
+    before) the expiry, the payoff at expiry and the multiple of the price paid."""
+    ix = _ix()
+    days = sorted(ix["days"])
+    cal = sorted((px.get("SPY") or {}).keys())
+    ci = {d: i for i, d in enumerate(cal)}
+    vol = {}
+
+    def sigma(sym, day):
+        """The stock's daily volatility over the `jVolLen` sessions up to `day` (log returns of FMP closes)."""
+        k = (sym, day)
+        if k not in vol:
+            cl = px.get(sym) or {}
+            ds = [d for d in sorted(cl) if d <= day][-(c["jVolLen"] + 1):]
+            r = [math.log(cl[b] / cl[a]) for a, b in zip(ds, ds[1:]) if cl[a] > 0 and cl[b] > 0]
+            m = sum(r) / len(r) if r else 0
+            vol[k] = math.sqrt(sum((x - m) ** 2 for x in r) / (len(r) - 1)) if len(r) > 2 else None
+        return vol[k]
+    out = []
+    for d in days:
+        if d < c["from"]:
+            continue
+        for r in store.get_json(f"uoa/d/{d}") or []:
+            x = dict(zip(FIELDS, r))
+            if x["type"] != c["side"] or not x["S"] or not x["K"] or not x["exp"] or x["exp"] <= d:
+                continue
+            # trading days to expiry (the calendar of SPY's closes; past its end: weekdays)
+            if d in ci:
+                td = sum(1 for e in cal[ci[d] + 1:] if e <= x["exp"])
+                if x["exp"] > cal[-1]:
+                    e = date.fromisoformat(cal[-1])
+                    while e.isoformat() < x["exp"]:
+                        e += timedelta(days=1)
+                        td += e.weekday() < 5
+            else:
+                continue
+            if td < 1 or td > 30:
+                continue
+            sg = sigma(x["sym"], d)
+            otm = (x["K"] / x["S"] - 1) if c["side"] == "call" else (1 - x["K"] / x["S"])
+            dist = otm / (sg * math.sqrt(td)) if sg else None
+            price = x["prem"] / (x["vol"] * 100) if x["vol"] else None
+            cl = px.get(x["sym"]) or {}
+            ends = [e for e in sorted(cl) if d < e <= x["exp"]]
+            done = x["exp"] <= (max(cl) if cl else "")
+            Sx = cl[ends[-1]] if ends and done else None
+            pay = (max(0.0, Sx - x["K"]) if c["side"] == "call" else max(0.0, x["K"] - Sx)) if Sx is not None else None
+            best = max(((cl[e] - x["S"]) / x["S"] * (1 if c["side"] == "call" else -1) for e in ends), default=None)
+            out.append({"day": d, "sym": x["sym"], "S": x["S"], "K": x["K"], "exp": x["exp"], "td": td, "otm": round(otm, 4),
+                        "sd": round(sg, 4) if sg else None, "dist": round(dist, 2) if dist is not None else None, "px": round(price, 3) if price else None,
+                        "vol": int(x["vol"]), "oi": int(x["oi"]), "volOi": round(x["vol"] / x["oi"], 1) if x["oi"] else None,
+                        "ask": round(x["ask"] / x["vol"], 3) if x["vol"] else 0, "prem": round(x["prem"]), "er": x["er"],
+                        "Sx": Sx, "pay": round(pay, 3) if pay is not None else None, "mult": round(pay / price, 2) if pay is not None and price else None,
+                        "itm": (pay > 0) if pay is not None else None, "best": round(best, 4) if best is not None else None})
+    return out
+
+
+def is_jump(x, c):
+    if x["dist"] is None or x["px"] is None or x["dist"] < c["jDist"] or x["td"] > c["jDays"] or x["px"] > c["jPx"]:
+        return False
+    if x["vol"] < c["jVol"] or x["ask"] < c["jAsk"] or x["prem"] < c["jPrem"]:
+        return False
+    if x["oi"] and x["vol"] / x["oi"] < c["jVolOi"]:
+        return False
+    if c["earnGap"] and x["er"]:
+        gap = (date.fromisoformat(x["er"]) - date.fromisoformat(x["day"])).days
+        if 0 <= gap <= max(c["earnGap"], x["td"] + 3):  # earnings inside the bet's window: a known event, not a tip
+            return False
+    return True
+
+
+def _jstats(xs):
+    xs = [x for x in xs if x["mult"] is not None]
+    if not xs:
+        return {"n": 0}
+    m = sorted(x["mult"] for x in xs)
+    pl = [1000 * (x["mult"] - 1) for x in xs]                       # $1,000 in each, held to expiry
+    s = sorted(pl, reverse=True)
+    return {"n": len(xs), "itm": round(sum(1 for x in xs if x["itm"]) / len(xs), 3), "x10": round(sum(1 for v in m if v >= 10) / len(xs), 3),
+            "avgMult": round(sum(m) / len(m), 2), "medMult": m[len(m) // 2], "maxMult": m[-1], "pl": round(sum(pl)), "plNoTop": round(sum(pl) - sum(s[:3])),
+            "best": round(sum(x["best"] for x in xs if x["best"] is not None) / len(xs), 4)}
+
+
+def jump_job(sub, c, prog, deadline):
+    prog("Jump bets: contracts…")
+    ix = _ix()
+    days = sorted(ix["days"])
+    syms = set()
+    for d in days:
+        if d >= c["from"]:
+            syms |= {r[0] for r in store.get_json(f"uoa/d/{d}") or [] if r[1] == c["side"]}
+    px = _prices(sub, sorted(syms), days[-1], prog, deadline)
+    if px is None:
+        return False
+    prog("Jump bets: payoffs…")
+    rows = jump_rows(c, px)
+    for x in rows:
+        x["sig"] = is_jump(x, c)
+    split = days[int(len(days) * c["split"])] if days else None
+    sig = [x for x in rows if x["sig"]]
+    # the same kind of contract (as far out, as short-dated, as cheap) without the size / buying: the base rate
+    same = [x for x in rows if not x["sig"] and x["dist"] is not None and x["px"] is not None and x["dist"] >= c["jDist"] and x["td"] <= c["jDays"]
+            and x["px"] <= c["jPx"]]
+
+    def block(xs):
+        return {"all": _jstats(xs), "train": _jstats([x for x in xs if x["day"] < split]), "test": _jstats([x for x in xs if x["day"] >= split])}
+    ladders = {}
+    for x in sig:
+        ladders.setdefault((x["sym"], x["day"]), []).append(x)
+    lad = sorted(({"sym": k[0], "day": k[1], "strikes": len(v), "contracts": sum(x["vol"] for x in v), "prem": sum(x["prem"] for x in v),
+                   "minDist": min(x["dist"] for x in v), "best": v[0]["best"], "maxMult": max((x["mult"] or 0) for x in v) if any(x["mult"] is not None for x in v) else None,
+                   "done": all(x["mult"] is not None for x in v)} for k, v in ladders.items()), key=lambda g: g["day"])
+    by = {}
+    for lo, hi in ((1, 2), (2, 3), (3, 99)):
+        by[f"{lo}–{hi if hi < 99 else '…'} SD"] = _jstats([x for x in sig if lo <= x["dist"] < hi])
+    last = days[-1]
+    lean = lambda x: {k: x[k] for k in ("day", "sym", "S", "K", "exp", "td", "otm", "dist", "px", "vol", "oi", "volOi", "ask", "prem", "er", "Sx", "mult", "best")}
+    res = {"cfg": c, "mode": "jump", "at": iso(now_ny()), "from": max(c["from"], days[0]), "to": last, "split": split, "days": len(days), "contracts": len(rows),
+           "signals": block(sig), "same": block(same), "byDist": by, "ladders": lad[-300:], "nLadders": len(lad),
+           "today": [lean(x) for x in sorted([x for x in sig if x["day"] == last], key=lambda x: -x["vol"])],
+           "open": [lean(x) for x in sorted([x for x in sig if x["mult"] is None], key=lambda x: x["day"])][-60:],
+           "trades": [lean(x) for x in sorted(sig, key=lambda x: x["day"])][-3000:], "nSignals": len(sig)}
+    store.put_json(f"uoa/res/{sub}", res)
+    store.put_json(f"uoa/run/{sub}", {"cfg": c})
+    return True
 
 
 # ---------------------------------------------------------------- API
