@@ -344,15 +344,17 @@ def stock_daily(sub, sym, lastday):
     key = f"ivc/px/{root_of(sym)}"
     have = store.get_json(key) or {}
     v, cl = have.get("v") or {}, have.get("c") or {}
-    if v and (max(v) >= lastday or have.get("asked", "") >= lastday):
+    if v and have.get("h") is not None and (max(v) >= lastday or have.get("asked", "") >= lastday):
         return v, cl
-    src = None
+    src, hi, lo = None, {}, {}
     try:
         import fmp
         raw = fmp._get(fmp._key(sub), "historical-price-eod/full", {"symbol": sym, "from": "2022-01-01"}) or []
         raw = raw if isinstance(raw, list) else (raw.get("historical") or [])
         v = {str(r["date"])[:10]: float(r["volume"]) for r in raw if r.get("date") and r.get("volume") is not None}
         cl = {str(r["date"])[:10]: float(r["close"]) for r in raw if r.get("date") and r.get("close")}
+        hi = {str(r["date"])[:10]: float(r["high"]) for r in raw if r.get("date") and r.get("high")}
+        lo = {str(r["date"])[:10]: float(r["low"]) for r in raw if r.get("date") and r.get("low")}
         src = "FMP"
     except Exception as e:
         print("ivcrush daily fmp", sym, e)
@@ -362,11 +364,18 @@ def stock_daily(sub, sym, lastday):
             if alpaca.status(sub).get("feed") == "sip":
                 rows = alpaca.daily_range(sub, sym, "2022-01-01")
                 v, cl = {r[0]: float(r[5]) for r in rows}, {r[0]: float(r[4]) for r in rows}
+                hi, lo = {r[0]: float(r[2]) for r in rows}, {r[0]: float(r[3]) for r in rows}
                 src = "Alpaca SIP"
         except Exception as e:
             print("ivcrush daily alpaca", sym, e)
-    store.put_json(key, {"v": v, "c": cl, "asked": lastday, "src": src})
+    store.put_json(key, {"v": v, "c": cl, "h": hi, "l": lo, "asked": lastday, "src": src})
     return v, cl
+
+
+def stock_hilo(sym):
+    """({date: high}, {date: low}) as kept by stock_daily (call it first)."""
+    have = store.get_json(f"ivc/px/{root_of(sym)}") or {}
+    return have.get("h") or {}, have.get("l") or {}
 
 
 def stock_volume(sub, sym, lastday):

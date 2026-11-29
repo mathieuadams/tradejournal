@@ -105,6 +105,32 @@ import threading
 _OV, _OVL = {}, threading.Lock()
 
 
+TARGETS = (2, 3, 5, 10, 20)
+EXITS = ["hold"] + [f"tp{t}" for t in TARGETS] + ["best"]
+
+
+def option_path(K, avg, pday, exp, call, cl, hi, lo):
+    """What a contract bought at `avg` on `pday` did up to its expiry, from the stock's daily bars: the payoff at expiry,
+    the most it was worth at any close, and at any intraday extreme (its intrinsic value there — a floor: time value
+    left out), all as multiples of `avg`; and the exits: a take-profit at T x fills when the intraday intrinsic reaches
+    T x (else held to expiry); "best" = sold at the best intraday intrinsic (the ceiling, perfect timing).
+    None when the expiry is past the data."""
+    ks = sorted(cl)
+    if not ks or exp > ks[-1] or avg <= 0:
+        return None
+    days = [k for k in ks if pday < k <= exp]
+    if not days:
+        return None
+    iv = lambda S: max(0.0, S - K) if call else max(0.0, K - S)
+    at_exp = iv(cl[days[-1]]) / avg
+    best_close = max(iv(cl[k]) for k in days) / avg
+    best = max(iv((hi if call else lo).get(k, cl[k])) for k in days) / avg
+    out = {"hold": at_exp, "best": max(best, best_close), "bestClose": best_close}
+    for t in TARGETS:
+        out[f"tp{t}"] = float(t) if out["best"] >= t else at_exp
+    return out
+
+
 def ov_history(tok, sym):
     """One fetch per stock per run (worker threads share it)."""
     with _OVL:
@@ -358,33 +384,34 @@ def result(c, ev, done, cal):
     pxs = {}
 
     def payoff(x):
+        """$1,000 split over the day's (up to 3) far, cheap, bought contracts -> P/L for each exit (see option_path)."""
         if not x.get("far"):
             return None
-        cl = pxs.get(x["sym"])
-        if cl is None:
-            cl = pxs[x["sym"]] = (store.get_json(f"ivc/px/{x['sym']}") or {}).get("c") or {}
-        ks = sorted(cl)
-        if not ks:
+        if x["sym"] not in pxs:
+            have = store.get_json(f"ivc/px/{x['sym']}") or {}
+            pxs[x["sym"]] = (have.get("c") or {}, have.get("h") or {}, have.get("l") or {})
+        cl, hi, lo = pxs[x["sym"]]
+        paths = [option_path(K, avg, x["pday"], exp, c["side"] == "call", cl, hi, lo) for K, exp, avg, _ in x["far"]]
+        if not paths or any(p_ is None for p_ in paths):
             return None
-        mults = []
-        for K, exp, avg, _ in x["far"]:
-            if exp > ks[-1] or avg <= 0:
-                return None
-            ends = [k for k in ks if x["pday"] < k <= exp]
-            if not ends:
-                return None
-            Sx = cl[ends[-1]]
-            mults.append((max(0.0, Sx - K) if c["side"] == "call" else max(0.0, K - Sx)) / avg)
-        return 1000 * (sum(mults) / len(mults) - 1)
+        return {e: round(1000 * (sum(p_[e] for p_ in paths) / len(paths) - 1), 2) for e in EXITS} | \
+            {"bestCloseX": round(sum(p_["bestClose"] for p_ in paths) / len(paths), 2), "bestX": round(sum(p_["best"] for p_ in paths) / len(paths), 2)}
     for x in J + C:
         x["pl"] = payoff(x)
     w = (nj / base - nj) / max(1, sum(1 for e in ev if e[2] == "ctrl")) if base else 1
 
     def money(t_, xs_j, xs_c):
+        """{exit: weighted P/L per flagged day} plus the share of flagged days whose contracts reached 2x / 5x at some
+        point (intraday)."""
         pj = [x["pl"] for x in xs_j if (x.get(t_[0]) or 0) >= t_[1] and x["pl"] is not None]
         pc_ = [x["pl"] for x in xs_c if (x.get(t_[0]) or 0) >= t_[1] and x["pl"] is not None]
         den = len(pj) + w * len(pc_)
-        return round((sum(pj) + w * sum(pc_)) / den, 2) if den else None
+        if not den:
+            return None
+        out = {e: round((sum(p_[e] for p_ in pj) + w * sum(p_[e] for p_ in pc_)) / den, 2) for e in EXITS}
+        for t in (2, 5):
+            out[f"reach{t}"] = round((sum(1 for p_ in pj if p_["bestX"] >= t) + w * sum(1 for p_ in pc_ if p_["bestX"] >= t)) / den, 4)
+        return out
     for t in tab:
         k_ = (t["key"], t["at"])
         t["pl"] = money(k_, J, C)
@@ -399,7 +426,7 @@ def result(c, ev, done, cal):
     return {"cfg": c, "at": iso(now_ny()), "nJumps": len(J), "nCtrl": len(C), "denied": denied, "base": round(base, 5), "split": split, "plAny": allpl,
             "w": round(w, 2),
             "stocks": len(syms), "measures": comp, "table": tab[:80],
-            "jumps": [{k: v for k, v in x.items() if k != "far"} for x in sorted(J, key=lambda x: x["day"])[-400:]], "first": min((x["day"] for x in rows), default=None),
+            "exits": EXITS, "jumps": [{k: v for k, v in x.items() if k != "far"} for x in sorted(J, key=lambda x: x["day"])[-400:]], "first": min((x["day"] for x in rows), default=None),
             "last": max((x["day"] for x in rows), default=None)}
 
 

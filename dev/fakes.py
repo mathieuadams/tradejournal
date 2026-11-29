@@ -660,7 +660,8 @@ def fake_fmp_get(key, path, params, timeout=40):
         while d <= _dt.today() - timedelta(days=1):
             if d.weekday() < 5:
                 px *= 1 + rnd.gauss(0.0003, 0.015)
-                out.append({"symbol": params.get("symbol"), "date": d.isoformat(), "close": round(px, 2), "volume": rnd.randint(1000, 90000)})
+                out.append({"symbol": params.get("symbol"), "date": d.isoformat(), "close": round(px, 2), "volume": rnd.randint(1000, 90000),
+                            "high": round(px * (1 + abs(rnd.gauss(0, 0.012))), 2), "low": round(px * (1 - abs(rnd.gauss(0, 0.012))), 2)})
             d += timedelta(days=1)
         return out[::-1]
     if path == "historical-price-eod/dividend-adjusted":       # daily ETF bars (holiday study): NYSE holidays left out

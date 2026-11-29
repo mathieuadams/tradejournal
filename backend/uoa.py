@@ -363,7 +363,7 @@ def jump_rows(c, px):
     days = sorted(ix["days"])
     cal = sorted((px.get("SPY") or {}).keys())
     ci = {d: i for i, d in enumerate(cal)}
-    vol = {}
+    vol, hilo = {}, {}
 
     def sigma(sym, day):
         """The stock's daily volatility over the `jVolLen` sessions up to `day` (log returns of FMP closes)."""
@@ -405,12 +405,19 @@ def jump_rows(c, px):
             Sx = cl[ends[-1]] if ends and done else None
             pay = (max(0.0, Sx - x["K"]) if c["side"] == "call" else max(0.0, x["K"] - Sx)) if Sx is not None else None
             best = max(((cl[e] - x["S"]) / x["S"] * (1 if c["side"] == "call" else -1) for e in ends), default=None)
+            import uoarev
+            hl = hilo.get(x["sym"])
+            if hl is None:
+                have = store.get_json(f"ivc/px/{x['sym']}") or {}
+                hl = hilo[x["sym"]] = (have.get("h") or {}, have.get("l") or {})
+            path = uoarev.option_path(x["K"], price, d, x["exp"], c["side"] == "call", cl, hl[0], hl[1]) if price else None
             out.append({"day": d, "sym": x["sym"], "S": x["S"], "K": x["K"], "exp": x["exp"], "td": td, "otm": round(otm, 4),
                         "sd": round(sg, 4) if sg else None, "dist": round(dist, 2) if dist is not None else None, "px": round(price, 3) if price else None,
                         "vol": int(x["vol"]), "oi": int(x["oi"]), "volOi": round(x["vol"] / x["oi"], 1) if x["oi"] else None,
                         "ask": round(x["ask"] / x["vol"], 3) if x["vol"] else 0, "prem": round(x["prem"]), "er": x["er"],
                         "Sx": Sx, "pay": round(pay, 3) if pay is not None else None, "mult": round(pay / price, 2) if pay is not None and price else None,
-                        "itm": (pay > 0) if pay is not None else None, "best": round(best, 4) if best is not None else None})
+                        "itm": (pay > 0) if pay is not None else None, "best": round(best, 4) if best is not None else None,
+                        "bestX": round(path["best"], 2) if path else None, "path": {k: round(v, 3) for k, v in path.items()} if path else None})
     return out
 
 
@@ -429,15 +436,19 @@ def is_jump(x, c):
 
 
 def _jstats(xs):
+    import uoarev
     xs = [x for x in xs if x["mult"] is not None]
     if not xs:
         return {"n": 0}
+    ps = [x["path"] for x in xs if x.get("path")]
+    exits = {e: round(sum(1000 * (p[e] - 1) for p in ps)) for e in uoarev.EXITS} if ps else {}
+    reach = {f"reach{t}": round(sum(1 for p in ps if p["best"] >= t) / len(ps), 3) for t in (2, 5, 10)} if ps else {}
     m = sorted(x["mult"] for x in xs)
     pl = [1000 * (x["mult"] - 1) for x in xs]                       # $1,000 in each, held to expiry
     s = sorted(pl, reverse=True)
     return {"n": len(xs), "itm": round(sum(1 for x in xs if x["itm"]) / len(xs), 3), "x10": round(sum(1 for v in m if v >= 10) / len(xs), 3),
             "avgMult": round(sum(m) / len(m), 2), "medMult": m[len(m) // 2], "maxMult": m[-1], "pl": round(sum(pl)), "plNoTop": round(sum(pl) - sum(s[:3])),
-            "best": round(sum(x["best"] for x in xs if x["best"] is not None) / len(xs), 4)}
+            "best": round(sum(x["best"] for x in xs if x["best"] is not None) / len(xs), 4), "exits": exits, **reach}
 
 
 def jump_job(sub, c, prog, deadline):
@@ -473,7 +484,7 @@ def jump_job(sub, c, prog, deadline):
     for lo, hi in ((1, 2), (2, 3), (3, 99)):
         by[f"{lo}–{hi if hi < 99 else '…'} SD"] = _jstats([x for x in sig if lo <= x["dist"] < hi])
     last = days[-1]
-    lean = lambda x: {k: x[k] for k in ("day", "sym", "S", "K", "exp", "td", "otm", "dist", "px", "vol", "oi", "volOi", "ask", "prem", "er", "Sx", "mult", "best")}
+    lean = lambda x: {k: x[k] for k in ("day", "sym", "S", "K", "exp", "td", "otm", "dist", "px", "vol", "oi", "volOi", "ask", "prem", "er", "Sx", "mult", "best", "bestX")}
     res = {"cfg": c, "mode": "jump", "at": iso(now_ny()), "from": max(c["from"], days[0]), "to": last, "split": split, "days": len(days), "contracts": len(rows),
            "signals": block(sig), "same": block(same), "byDist": by, "ladders": lad[-300:], "nLadders": len(lad),
            "today": [lean(x) for x in sorted([x for x in sig if x["day"] == last], key=lambda x: -x["vol"])],

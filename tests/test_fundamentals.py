@@ -986,6 +986,10 @@ def test_uoa_rev():
     for x in res["jumps"]:                               # each jump: >= 3% close to close, measures from the day before
         cl = store.get_json(f"ivc/px/{x['sym']}")["c"]
         assert x["pday"] < x["day"] and cl[x["day"]] / cl[x["pday"]] - 1 >= 0.03 - 1e-9
+    p_ = R.option_path(150, 0.15, "2026-11-20", "2026-11-23", True, {"2026-11-20": 125.5, "2026-11-23": 165.0}, {"2026-11-23": 171.0}, {})
+    assert abs(p_["hold"] - 100) < 1e-9 and abs(p_["best"] - 140) < 1e-9 and p_["tp5"] == 5 and p_["tp20"] == 20
+    p_ = R.option_path(150, 0.15, "2026-11-20", "2026-11-23", True, {"2026-11-20": 125.5, "2026-11-23": 140.0}, {"2026-11-23": 151.0}, {})
+    assert p_["hold"] == 0 and abs(p_["best"] - 1 / 0.15) < 1e-9 and p_["tp5"] == 5 and p_["tp10"] == 0     # reached ~6.7x intraday, closed worthless
     fr = next(m for m in res["measures"] if m["key"] == "farRel")      # far premium vs the stock's usual premium
     assert fr["have"] > 0 and fr["jumps"] > fr["ctrl"], fr
     assert res["plAny"] is not None and any(t["pl"] is not None for t in res["table"])
