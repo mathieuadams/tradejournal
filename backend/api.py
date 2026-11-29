@@ -665,6 +665,30 @@ def im_data(sub, claims, body, q):
     return intramom.data_start(sub)
 
 
+@route("GET", "/uoa/list")
+def uoa_list(sub, claims, body, q):
+    import uoa
+    return uoa.day_list((q or {}).get("day"))
+
+
+@route("POST", "/uoa/list")
+def uoa_list_refresh(sub, claims, body, q):
+    import uoa
+    return uoa.refresh_today(sub)
+
+
+@route("GET", "/uoa/rev")
+def uoa_rev_view(sub, claims, body, q):
+    import uoarev
+    return uoarev.view(sub)
+
+
+@route("POST", "/uoa/rev")
+def uoa_rev_run(sub, claims, body, q):
+    import uoarev
+    return uoarev.start(sub, body.get("cfg") or {})
+
+
 @route("GET", "/uoa")
 def uoa_view(sub, claims, body, q):
     import uoa

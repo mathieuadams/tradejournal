@@ -86,11 +86,19 @@ def trading_days(sub, start):
 
 
 def fetch_day(tok, day):
-    """The day's unusual contracts (the 200 largest by premium) -> compact rows (see FIELDS)."""
+    """All of the day's unusual contracts (page after page of 200, largest premium first) -> compact rows (see FIELDS)."""
     import uwhales
-    r = uwhales._get_retry(tok, "option-activity/unusual", {"date": day, "limit": 200, "order": "premium", "order_direction": "desc"})
+    got, seen = [], set()
+    for page in range(25):                              # 200 a page; stop when a page brings nothing new
+        r = uwhales._get_retry(tok, "option-activity/unusual", {"date": day, "limit": 200, "order": "premium", "order_direction": "desc", "page": page})
+        rows = [x for x in ((r.get("data") if isinstance(r, dict) else r) or []) if isinstance(x, dict)]
+        new = [x for x in rows if x.get("option_symbol") not in seen]
+        seen |= {x.get("option_symbol") for x in new}
+        got += new
+        if len(rows) < 200 or not new:
+            break
     out = []
-    for x in (r.get("data") if isinstance(r, dict) else r) or []:
+    for x in got:
         occ = str(x.get("option_symbol") or "")
         sym = occ[:-15].strip() if len(occ) > 15 else str(x.get("ticker") or x.get("underlying_symbol") or "")
         vol = _n(x.get("volume")) or 0
@@ -474,6 +482,46 @@ def jump_job(sub, c, prog, deadline):
     store.put_json(f"uoa/res/{sub}", res)
     store.put_json(f"uoa/run/{sub}", {"cfg": c})
     return True
+
+
+# ---------------------------------------------------------------- the list: every unusual contract of a day, no filter
+
+def day_list(day=None):
+    """One day's contracts as they came (newest day by default), plus the days available."""
+    ix = _ix()
+    days = sorted(ix["days"], reverse=True)
+    d = day if day in ix["days"] else (days[0] if days else None)
+    rows = []
+    for r in store.get_json(f"uoa/d/{d}") or [] if d else []:
+        x = dict(zip(FIELDS, r))
+        dte = (date.fromisoformat(x["exp"]) - date.fromisoformat(d)).days if x["exp"] else None
+        otm = None
+        if x["S"] and x["K"]:
+            otm = (x["K"] / x["S"] - 1) if x["type"] == "call" else (1 - x["K"] / x["S"])
+        rows.append({"sym": x["sym"], "type": x["type"], "exp": x["exp"], "K": x["K"], "S": x["S"], "dte": dte, "otm": round(otm, 4) if otm is not None else None,
+                     "vol": x["vol"], "oi": x["oi"], "volOi": round(x["vol"] / x["oi"], 1) if x["oi"] else None, "prem": x["prem"],
+                     "px": round(x["prem"] / (x["vol"] * 100), 3) if x["vol"] else None, "ask": round(x["ask"] / x["vol"], 3) if x["vol"] else None,
+                     "sweep": round(x["sweep"] / x["vol"], 3) if x["vol"] else None, "multi": round((x["multi"] + x["smulti"]) / x["vol"], 3) if x["vol"] else None,
+                     "tvol": x["tvol"], "er": x["er"]})
+    rows.sort(key=lambda x: -(x["prem"] or 0))
+    return {"day": d, "days": days[:400], "rows": rows}
+
+
+def refresh_today(sub):
+    """Download the latest trading day now (the list's Refresh)."""
+    import uwhales
+    tok = uwhales.token(sub)
+    days = trading_days(sub, (now_ny() - timedelta(days=10)).strftime("%Y-%m-%d"))
+    if not days:
+        raise BadRequest("No trading day found.")
+    d = days[-1]
+    rows = fetch_day(tok, d)
+    store.put_json(f"uoa/d/{d}", rows)
+    ix = _ix()
+    ix["days"][d] = len(rows)
+    ix["at"] = iso(now_ny())
+    store.put_json("uoa/ix", ix)
+    return day_list(d)
 
 
 # ---------------------------------------------------------------- API

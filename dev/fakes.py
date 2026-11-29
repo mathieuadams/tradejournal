@@ -253,6 +253,44 @@ def _ivc_series(sym):
     return out
 
 
+def _fake_rev_chain(sym, params):
+    """A dated chain of one type with volumes, out to max_dte days, priced off the fake FMP closes. The day before a
+    close-to-close jump of >= 3% (the fake FMP series), far out-of-the-money cheap calls trade in size at the ask —
+    the pattern the study must find; other days, a little of it at random."""
+    day = params["date"]
+    typ = "C" if str(params.get("option_type", "call")).lower() == "call" else "P"
+    bars = sorted(fake_fmp_get("k", "historical-price-eod/full", {"symbol": sym, "from": "2022-01-01"}), key=lambda r: r["date"])
+    cl = {r["date"]: r["close"] for r in bars}
+    ds = [r["date"] for r in bars]
+    if day not in cl:
+        return []
+    i = ds.index(day)
+    S = cl[day]
+    nxt = cl[ds[i + 1]] / S - 1 if i + 1 < len(ds) else 0
+    tip = typ == "C" and nxt >= 0.03
+    rnd = random.Random(f"rev{sym}{day}{typ}")
+    d0 = datetime.strptime(day, "%Y-%m-%d").date()
+    out = []
+    for n in range(1, int(params.get("max_dte") or 10) + 1):
+        ex = d0 + timedelta(days=n)
+        if ex.weekday() != 4:
+            continue
+        for m in (0.9, 0.95, 0.98, 1.0, 1.02, 1.05, 1.08, 1.12, 1.16, 1.2):
+            K = round(S * m, 0)
+            otm = (K / S - 1) if typ == "C" else (1 - K / S)
+            px = max(0.02, round(S * 0.012 * math.sqrt(n) * math.exp(-max(0.0, otm) * 40) + max(0.0, -otm) * S, 2))
+            vol = rnd.randint(50, 800)
+            oi = rnd.randint(200, 3000)
+            ask = vol * rnd.uniform(0.3, 0.6)
+            if otm >= 0.08 and px <= 0.5 and (tip or rnd.random() < 0.03):
+                vol = rnd.randint(8000, 30000)
+                ask = vol * 0.8
+            out.append({"option_symbol": f"{sym}{ex.strftime('%y%m%d')}{typ}{int(K * 1000):08d}", "volume": vol, "open_interest": oi,
+                        "ask_volume": int(ask), "avg_price": str(px), "sweep_volume": int(vol * 0.1)})
+    lim, page = int(params.get("limit") or 500), int(params.get("page") or 0)
+    return out[page * lim:(page + 1) * lim]
+
+
 def fake_alpaca_get(creds, path, params, timeout=60):
     """Synthetic stock bars (UTC, every minute of the day at the asked timeframe); any key ID starting with PK works."""
     from util import BadRequest
@@ -428,6 +466,8 @@ def fake_uw_get(token, path, params=None, timeout=60):
                             "volume": 100, "open_interest": 1000})
             d += timedelta(days=1)
         return {"chains": out}
+    if path.endswith("/option-contracts") and params.get("date") and "min_dte" not in params:     # before-the-jumps chains
+        return {"data": _fake_rev_chain(sym, params)}
     if path.endswith("/option-contracts") and params.get("date"):
         d0 = datetime.strptime(params["date"], "%Y-%m-%d").date()
         lo, hi = int(params.get("min_dte") or 0), int(params.get("max_dte") or 400)

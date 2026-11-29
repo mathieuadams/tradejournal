@@ -1,17 +1,20 @@
 // Swing → Unusual options: Unusual Whales' unusual screener day by day, what "unusual" means for each stock (a z-score
 // of ask-side premium against its own days), and what the stock did 1 / 5 / 10 / 20 sessions after.
-S.uo = S.uo || { cfg: null, from: '2023-01-01' };
+S.uo = S.uo || { cfg: null, from: '2023-01-01', mode: 'list', sort: 'prem', q: '' };
 
 async function uoLoad() {
   const el = $('#sw-body'); if (!el) return;
   let r;
-  try { r = await api('/uoa'); } catch (e) { el.innerHTML = `<div class="panel"><div class="bd loss">${esc(e.message)}</div></div>`; return; }
+  try { r = await api('/uoa'); S.uo.rv = await api('/uoa/rev'); } catch (e) { el.innerHTML = `<div class="panel"><div class="bd loss">${esc(e.message)}</div></div>`; return; }
   S.uo.v = r;
+  if (!S.uo.rcfg) S.uo.rcfg = { ...S.uo.rv.cfg };
+  if (S.uo.mode === 'list' && !S.uo.list) { try { S.uo.list = await api('/uoa/list'); } catch (e) { S.uo.list = { rows: [], days: [], err: e.message }; } }
   if (!S.uo.cfg) S.uo.cfg = { ...r.cfg };
   if (S.sw.kind !== 'uoa' || !$('#sw-body')) return;
   $('#sw-body').innerHTML = uoShell(r);
   clearTimeout(uoLoad.h);
-  if (r.job && r.job.status === 'running' && !r.job.stale) uoLoad.h = setTimeout(() => S.sw.kind === 'uoa' && uoLoad(), 5000);
+  const rj = S.uo.rv && S.uo.rv.job;
+  if ((r.job && r.job.status === 'running' && !r.job.stale) || (rj && rj.status === 'running' && !rj.stale)) uoLoad.h = setTimeout(() => S.sw.kind === 'uoa' && uoLoad(), 5000);
 }
 
 function uoShell(r) {
@@ -25,7 +28,10 @@ function uoShell(r) {
       <label class="f">From<input type="date" data-uod="from" value="${esc(S.uo.from)}"></label>
       <button class="btn" data-uo="data" ${run ? 'disabled' : ''}>${d.days ? 'Update' : 'Download'}</button></div>${jmsg}
     <div class="bd" style="display:flex;gap:12px;flex-wrap:wrap;align-items:end;border-top:1px solid var(--line)">
-      <label class="f">Study${sel('mode', [['flow', 'Stock flow (z-score vs its own days)'], ['jump', 'Jump bets (far out of the money, about to expire)']])}</label>
+      <label class="f">View<select data-uomode>${[['list', 'List — every unusual contract, no filter'], ['study', 'Studies']].map(([v, t]) => `<option value="${v}"${S.uo.mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${S.uo.mode === 'list' ? uoListHtml() : `
+      <label class="f">Study${sel('mode', [['flow', 'Stock flow (z-score vs its own days)'], ['jump', 'Jump bets (far out of the money, about to expire)'], ['rev', 'Before the jumps (work backward)']])}</label>
+      ${c.mode === 'rev' ? uoRevForm() : `
       <label class="f">Side${sel('side', [['call', 'Calls (bullish)'], ['put', 'Puts (bearish)']])}</label>
       ${c.mode === 'jump' ? `<label class="f">Distance ≥ (std devs)${num('jDist', 0.25)}</label><label class="f">Trading days to expiry ≤${num('jDays', 1)}</label>
       <label class="f">Price paid ≤ ($)${num('jPx', 0.05)}</label><label class="f">Contracts ≥${num('jVol', 500, 100)}</label><label class="f">Premium ≥ ($)${num('jPrem', 10000, 110)}</label>
@@ -46,7 +52,56 @@ function uoShell(r) {
       <label class="f">From<input type="date" data-uov="from" value="${esc(c.from)}"></label>
       <button class="btn primary" data-uo="run" ${run ? 'disabled' : ''}>Run study</button></div>
     <p class="note" style="padding:0 16px 14px">Data: Unusual Whales' unusual screener for each trading day (their preset: volume > open interest, out of the money, 60 days or less, ask-side ≥ 50%, premium ≥ $10k, volume ≥ 200), the 200 largest by premium. <b>Unusual for that stock</b>: the day's ask-side premium (premium × ask-side volume ÷ volume, summed over its contracts) against its own last N trading days — z = (log(1 + today) − mean) ÷ std, days it wasn't in the screen counting as 0. A <b>signal</b> also needs the other thresholds, more ask-side premium on its side than on the other (calls − puts), and no earnings within the set days (call buying before earnings is routine). Outcome: the stock's close-to-close return 1 / 5 / 10 / 20 sessions after the signal day's close (FMP), and the same minus SPY (excess); for puts, the sign is flipped so positive = right. Compared with every other stock-day of the screen (the preset alone) and SPY. The first 60% of the days are the train period: choose the thresholds there, judge them on the test days.</p></section>
-    <div style="margin-top:12px">${r.res ? (r.res.mode === 'jump' ? uoJumpHtml(r.res) : uoResHtml(r.res)) : ''}</div>`}`;
+    <div style="margin-top:12px">${r.res ? (r.res.mode === 'jump' ? uoJumpHtml(r.res) : uoResHtml(r.res)) : ''}</div>`}`}`}`;
+}
+
+function uoListHtml() {
+  const L = S.uo.list || { rows: [], days: [] }, U = S.uo;
+  const pc = (x, k = 0) => x == null ? '—' : (x * 100).toFixed(k) + '%';
+  const k = x => x == null ? '—' : Math.abs(x) >= 1e6 ? '$' + (x / 1e6).toFixed(2) + 'M' : '$' + Math.round(x / 1e3) + 'k';
+  const q = (U.q || '').trim().toUpperCase();
+  const rows = L.rows.filter(x => !q || x.sym.startsWith(q)).sort((a, b) => (b[U.sort] ?? -1e18) - (a[U.sort] ?? -1e18));
+  const th = (key, lab) => `<th class="r" style="cursor:pointer" data-uosort="${key}">${lab}${U.sort === key ? ' ▾' : ''}</th>`;
+  const body = rows.slice(0, 2000).map(x => `<tr><td><b>${esc(x.sym)}</b></td><td class="${x.type === 'call' ? 'gain' : 'loss'}">${x.type === 'call' ? 'Call' : 'Put'}</td><td class="mono">${esc(x.exp)}</td><td class="r">${x.K}</td>
+    <td class="r">${x.S != null ? '$' + x.S.toFixed(2) : '—'}</td><td class="r">${x.dte ?? '—'}</td><td class="r">${pc(x.otm, 1)}</td><td class="r">${x.vol.toLocaleString('en-US')}</td><td class="r">${x.oi.toLocaleString('en-US')}</td>
+    <td class="r">${x.volOi ?? '∞'}</td><td class="r"><b>${k(x.prem)}</b></td><td class="r">${x.px != null ? '$' + x.px.toFixed(2) : '—'}</td><td class="r">${pc(x.ask)}</td><td class="r">${pc(x.sweep)}</td><td class="r">${pc(x.multi)}</td><td class="mono">${esc(x.er || '')}</td></tr>`).join('');
+  return `<label class="f">Day<select data-uoday>${L.days.map(d => `<option${d === L.day ? ' selected' : ''}>${d}</option>`).join('')}</select></label>
+      <label class="f">Ticker<input data-uoq value="${esc(U.q || '')}" placeholder="all" style="width:90px"></label>
+      <button class="btn" data-uo="today">Refresh the latest day</button>
+      <span class="dim" style="font-size:13px">${L.err ? esc(L.err) : `${rows.length.toLocaleString('en-US')} contracts on ${esc(L.day || '—')} · ${L.rows.filter(x => x.type === 'call').length} calls · ${L.rows.filter(x => x.type === 'put').length} puts`}</span></div>
+    <p class="note" style="padding:0 16px 10px">Every contract Unusual Whales flagged that day (their unusual preset: volume > open interest, out of the money, 60 days or less, ask-side ≥ 50%, premium ≥ $10k, volume ≥ 200), as it came — no filter of ours. Click a column to sort. Ask / sweep / multi-leg = share of the contract's volume.</p></section>
+    <section class="panel" style="margin-top:12px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Stock</th><th>Type</th><th>Expiry</th><th class="r">Strike</th>
+      ${th('S', 'Price')}${th('dte', 'Days')}${th('otm', 'OTM')}${th('vol', 'Volume')}${th('oi', 'Open int.')}${th('volOi', 'Vol ÷ OI')}${th('prem', 'Premium')}${th('px', 'Avg fill')}${th('ask', 'Ask')}${th('sweep', 'Sweep')}${th('multi', 'Multi-leg')}<th>Earnings</th></tr></thead>
+      <tbody>${body || '<tr><td colspan="16" class="dim">no data for this day — download first (Data above)</td></tr>'}</tbody></table></div></section>`;
+}
+
+function uoRevForm() {
+  const c = S.uo.rcfg, rv = S.uo.rv || {}, j = rv.job || {}, run = j.status === 'running' && !j.stale;
+  const sel = (key, opts) => `<select data-uor="${key}">${opts.map(([v, t]) => `<option value="${v}"${String(c[key]) === String(v) ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  const num = (key, step, w = 90) => `<input type="number" step="${step}" data-uor="${key}" value="${c[key]}" style="width:${w}px">`;
+  return `<label class="f">Jump side${sel('side', [['call', 'Up (calls before)'], ['put', 'Down (puts before)']])}</label>
+      <label class="f">Jump ≥ (close to close)${num('jump', 0.01)}</label><label class="f">Stocks${sel('universe', [['spx_ndx', 'S&P 500 + Nasdaq-100'], ['spx', 'S&P 500'], ['ndx', 'Nasdaq-100']])}</label>
+      <label class="f">Options expiring within (days)${num('maxDte', 1)}</label><label class="f">Far = ≥ (std devs)${num('farSd', 0.25)}</label><label class="f">Cheap = ≤ ($)${num('cheap', 0.05)}</label>
+      <label class="f">Control days per jump${num('ctrl', 1)}</label><label class="f">From<input type="date" data-uor="from" value="${esc(c.from)}"></label>
+      <button class="btn primary" data-uo="rev" ${run ? 'disabled' : ''}>Run study</button></div>
+    ${j.status === 'error' ? `<div class="bd loss">Last run failed: ${esc(j.msg || '')}</div>` : j.msg ? `<div class="bd dim">${esc(j.msg)}</div>` : ''}
+    <p class="note" style="padding:0 16px 14px"><b>Before the jumps</b>: every day a stock closed ≥ the jump above (or below) the day before — not within a day of earnings (FMP dates) — and, for each, ordinary days of the same stock picked at random (controls). For the trading day before each, the option chain of that side expiring within the set days (Unusual Whales, by date; one request per stock-day, cached): far (≥ the std devs, the stock's 20-day volatility × √ days left), cheap, bought (ask-side ≥ 50%) — contracts, share of the side's volume, premium, volume ÷ open interest, the ladder of strikes at ≥ 5× their open interest; and the same for all out-of-the-money contracts. For each measure and threshold: the share of jumps it flags, the share of ordinary days it flags, the <b>lift</b> (how much more often before a jump) on the train and test days, and the <b>hit rate</b> scaled to the real share of jump days — what you'd get trading every flag.</p></section>
+    <div style="margin-top:12px">${rv.res ? uoRevHtml(rv.res) : ''}</div>`;
+}
+
+function uoRevHtml(r) {
+  const pc = (x, k = 1) => x == null ? '—' : (x * 100).toFixed(k) + '%';
+  const v = x => x == null ? '—' : Math.abs(x) >= 1e6 ? (x / 1e6).toFixed(1) + 'M' : Math.abs(x) >= 1e3 ? (x / 1e3).toFixed(1) + 'k' : Math.abs(x) < 1 ? x.toFixed(3) : (+x).toFixed(2);
+  const comp = r.measures.map(m => `<tr><td>${esc(m.label)}</td><td class="r">${v(m.jumps)}</td><td class="r">${v(m.ctrl)}</td><td class="r">${v(m.jumpsP90)}</td><td class="r">${v(m.ctrlP90)}</td></tr>`).join('');
+  const tab = r.table.map(t => `<tr><td>${esc(t.label)}</td><td class="r">≥ ${v(t.at)}</td><td class="r">${pc(t.jumps)}</td><td class="r">${pc(t.ctrl)}</td><td class="r"><b>${t.lift ?? '—'}×</b></td><td class="r">${t.liftTrain ?? '—'}× / ${t.liftTest ?? '—'}×</td><td class="r">${pc(t.precision, 2)}</td></tr>`).join('');
+  const jl = r.jumps.slice().reverse().slice(0, 200).map(x => `<tr><td><b>${esc(x.sym)}</b></td><td class="mono">${esc(x.day)}</td><td class="r ${cls(x.move)}">${pc(x.move)}</td><td class="r">$${x.S.toFixed(2)}</td><td class="r">${v(x.farVol)}</td><td class="r">${pc(x.farShare, 0)}</td><td class="r">$${v(x.farPrem)}</td><td class="r">${x.ladder}</td><td class="r">${v(x.farVolOi)}</td><td class="r">${pc(x.otmAsk, 0)}</td><td class="r">${pc(x.sideShare, 0)}</td><td>${x.top ? `${esc(x.top[0])} ${x.top[1]} · ${v(x.top[2])} vs OI ${v(x.top[3])} · $${x.top[4]}` : ''}</td></tr>`).join('');
+  return `<section class="panel"><div class="hd"><h2>Before the jumps · ${r.cfg.side === 'put' ? 'down' : 'up'} ≥ ${pc(r.cfg.jump, 0)}</h2><span class="dim" style="font-size:13px">${r.nJumps} jumps (not earnings) · ${r.nCtrl} control days · ${r.stocks} stocks · ${esc(r.first)} → ${esc(r.last)} · jump days are ${pc(r.base, 2)} of all stock-days${r.denied ? ` · ${r.denied} too old for your plan` : ''} · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
+      <div class="bd"><b>The day before: jumps vs ordinary days</b> <span class="dim">(median, and the 90th percentile)</span></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Before jumps</th><th class="r">Ordinary days</th><th class="r">Jumps, 90th</th><th class="r">Ordinary, 90th</th></tr></thead><tbody>${comp}</tbody></table></div></section>
+    <section class="panel" style="margin-top:12px"><div class="hd"><h2>Which flag works</h2><span class="dim" style="font-size:12px">highest lift first · a lift that holds on the train and test days is the one to trust · hit rate = the share of flags followed by a jump, at the real frequency of jumps</span></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Threshold</th><th class="r">Jumps flagged</th><th class="r">Ordinary days flagged</th><th class="r">Lift</th><th class="r">Train / test lift</th><th class="r">Hit rate</th></tr></thead><tbody>${tab}</tbody></table></div></section>
+    <section class="panel" style="margin-top:12px"><div class="hd"><h2>The jumps and the day before</h2><span class="dim" style="font-size:13px">the latest ${Math.min(200, r.jumps.length)}</span></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Stock</th><th>Jump day</th><th class="r">Move</th><th class="r">Price before</th><th class="r">Far contracts</th><th class="r">Far share</th><th class="r">Far premium</th><th class="r">Ladder</th><th class="r">Far vol ÷ OI</th><th class="r">OTM ask</th><th class="r">Side share</th><th>Most traded contract</th></tr></thead><tbody>${jl}</tbody></table></div></section>`;
 }
 
 function uoJumpHtml(r) {
@@ -109,18 +164,26 @@ function fx(v) {
   return a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : a >= 10 ? v.toFixed(0) : a >= 1 ? v.toFixed(2) : v.toFixed(3);
 }
 
-document.addEventListener('change', ev => {
+document.addEventListener('change', async ev => {
   const t = ev.target; if (!t.dataset) return;
+  if ('uomode' in t.dataset) { S.uo.mode = t.value; if (t.value === 'list') S.uo.list = null; return uoLoad(); }
+  if ('uoday' in t.dataset) { S.uo.list = await api('/uoa/list?day=' + encodeURIComponent(t.value)); $('#sw-body').innerHTML = uoShell(S.uo.v); return; }
+  if ('uoq' in t.dataset) { S.uo.q = t.value; $('#sw-body').innerHTML = uoShell(S.uo.v); return; }
   if (t.dataset.uov) S.uo.cfg[t.dataset.uov] = ['side', 'from', 'mode'].includes(t.dataset.uov) ? t.value : +t.value;
   if (t.dataset.uov === 'mode' && S.uo.v && $('#sw-body')) $('#sw-body').innerHTML = uoShell(S.uo.v);
   if (t.dataset.uod) S.uo[t.dataset.uod] = t.value;
+  if (t.dataset.uor) S.uo.rcfg[t.dataset.uor] = ['side', 'from', 'universe'].includes(t.dataset.uor) ? t.value : +t.value;
 });
 document.addEventListener('click', async ev => {
+  const so = ev.target.closest('[data-uosort]');
+  if (so && $('#sw-body')) { S.uo.sort = so.dataset.uosort; $('#sw-body').innerHTML = uoShell(S.uo.v); return; }
   const el = ev.target.closest('[data-uo]'); if (!el || !$('#sw-body')) return;
   const a = el.dataset.uo, U = S.uo;
   try {
     if (a === 'data') { el.disabled = true; await api('/uoa/data', { method: 'POST', body: { from: U.from } }); toast('Download started: one request per trading day, in the background.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'run') { el.disabled = true; await api('/uoa', { method: 'POST', body: { cfg: U.cfg } }); toast('Study started.'); setTimeout(uoLoad, 1500); return; }
+    if (a === 'today') { el.disabled = true; el.textContent = 'Downloading…'; S.uo.list = await api('/uoa/list', { method: 'POST', body: {} }); return uoLoad(); }
+    if (a === 'rev') { el.disabled = true; await api('/uoa/rev', { method: 'POST', body: { cfg: U.rcfg } }); toast('Study started: one Unusual Whales request per stock-day, in the background.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'jcsv') {
       const r = U.v && U.v.res; if (!r) return;
       const q = v => v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);

@@ -172,6 +172,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="Whole market downloaded.")
+        elif job == "uoarev":                           # before the jumps: the option chains the day before
+            import uoarev
+            if not uoarev.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Before-the-jumps study done.")
         elif job == "uoadata":                          # unusual options: the screener, one day per request
             import uoa
             nxt = uoa.download(sub, p, prog, dl)

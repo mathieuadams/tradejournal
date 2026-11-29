@@ -933,6 +933,14 @@ def test_uoa():
     st, r = call("POST", "/uoa", {"cfg": {**cfg, "side": "put"}})
     st, v = call("GET", "/uoa")
     assert v["res"]["cfg"]["side"] == "put" and all(t["bias"] > 0 for t in v["res"]["trades"])
+    st, L = call("GET", "/uoa/list")                      # the list: every contract of the latest day, no filter
+    assert st == 200 and L["day"] == d["last"] and L["rows"] and L["days"][0] == L["day"]
+    raw = store.get_json(f"uoa/d/{L['day']}")
+    assert len(L["rows"]) == len(raw) and L["rows"][0]["prem"] >= L["rows"][-1]["prem"]
+    st, L2 = call("GET", "/uoa/list", q={"day": L["days"][5]})
+    assert L2["day"] == L["days"][5]
+    st, L3 = call("POST", "/uoa/list")
+    assert st == 200 and L3["rows"], L3
     loose = {"mode": "jump", "from": "2024-03-01", "jDist": 0, "jDays": 30, "jPx": 50, "jVol": 0, "jPrem": 0, "jVolOi": 0, "jAsk": 0.5, "earnGap": 0}
     st, r = call("POST", "/uoa", {"cfg": loose})           # jump bets: per contract, payoff at expiry
     assert st == 200, r
@@ -953,6 +961,30 @@ def test_uoa():
     assert 0 < js["nSignals"] < jr["nSignals"]
     assert all(t["dist"] >= 0.5 and t["td"] <= 10 and t["px"] <= 3 and t["vol"] >= 2000 for t in js["trades"])
     assert js["same"]["all"]["n"] >= 0 and js["nLadders"] >= 1
+
+
+def test_uoa_rev():
+    import uoarev as R
+    import store
+    call("PUT", "/fmp", {"key": "k" * 32})
+    call("PUT", "/uw", {"token": "uw_" + "t" * 30})
+    cfg = {"side": "call", "jump": 0.03, "maxDte": 10, "farSd": 1.0, "cheap": 0.5, "ctrl": 3, "from": "2024-06-01", "universe": "spx"}
+    st, r = call("POST", "/uoa/rev", {"cfg": cfg})
+    assert st == 200, r
+    st, v = call("GET", "/uoa/rev")
+    res = v["res"]
+    assert v["job"]["status"] == "done" and res["nJumps"] >= 10 and res["nCtrl"] >= res["nJumps"], (v["job"], res and res["nJumps"])
+    for x in res["jumps"]:                               # each jump: >= 3% close to close, measures from the day before
+        cl = store.get_json(f"ivc/px/{x['sym']}")["c"]
+        assert x["pday"] < x["day"] and cl[x["day"]] / cl[x["pday"]] - 1 >= 0.03 - 1e-9
+    fv = next(m for m in res["measures"] if m["key"] == "farVol")
+    assert fv["jumps"] > fv["ctrl"], fv                  # the planted pattern: far cheap calls bought the day before
+    top = [t for t in res["table"] if t["key"] == "farVol"]
+    assert top and max(t["lift"] or 0 for t in top) > 3, top
+    st, r = call("POST", "/uoa/rev", {"cfg": {**cfg, "side": "put"}})
+    st, v = call("GET", "/uoa/rev")
+    fvp = next(m for m in v["res"]["measures"] if m["key"] == "farVol")
+    assert fvp["jumps"] == 0 or fvp["jumps"] <= fvp["ctrl"] * 3
 
 
 def test_ivcrush():
