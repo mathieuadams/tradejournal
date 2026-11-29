@@ -940,6 +940,30 @@ def fund_bt_real_view(sub, claims, body, q):
     return optreal.view(sub)
 
 
+@route("GET", "/fund/gaprun")
+def fund_gaprun_view(sub, claims, body, q):
+    import gaprun
+    return gaprun.view(sub, rel=bool(q.get("rel")))
+
+
+@route("POST", "/fund/gaprun")
+def fund_gaprun_run(sub, claims, body, q):
+    import gaprun
+    return gaprun.start(sub, (body or {}).get("on") or "end5")
+
+
+@route("GET", "/fund/earnflow")
+def fund_earnflow_view(sub, claims, body, q):
+    import earnflow
+    return earnflow.view(sub)
+
+
+@route("POST", "/fund/earnflow")
+def fund_earnflow_run(sub, claims, body, q):
+    import earnflow
+    return earnflow.start(sub)
+
+
 @route("GET", "/fund/backtest/real/signals")
 def fund_bt_real_signals(sub, claims, body, q):
     import optreal

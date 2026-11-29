@@ -352,7 +352,7 @@ def test_api_flow():
     assert o["opt"]["complete"] and set("ABCD") <= set(o["opt"]["legs"]) and {"C4", "D4", "C2", "D2", "C3", "D3"} <= set(o["opt"]["legs"]) and o["opt"]["cfg"]["stake"] == 500, o
     st, r = call("POST", "/fund/gaprun", {"on": "end5"})          # 3 stocks: not enough releases, said so
     st, g = call("GET", "/fund/gaprun")
-    assert g["job"]["status"] in ("error", "done"), g["job"]
+    assert st == 200 and (g.get("job") or {}).get("status") in ("error", "done"), (st, g)
     st, r = call("POST", "/fund/universe", {"tickers": []})
     assert r["universe"] == []
 

@@ -28,7 +28,7 @@ function enBody() {
   if (E.tab === 'screen') b.innerHTML = enScreen();
   else if (E.tab === 'company') { b.innerHTML = enCompanyShell(); if (E.sym) enCompanyLoad(); }
   else if (E.tab === 'today') { b.innerHTML = enTodayShell(); enTodayLoad(); }
-  else if (E.tab === 'bt') { b.innerHTML = enBtShell(); enOptLoad(); enRealLoad(); if (S.enBt) $('#en-bt-res').innerHTML = enBtHtml(S.enBt); }
+  else if (E.tab === 'bt') { b.innerHTML = enBtShell(); enOptLoad(); enRealLoad(); enFlowLoad(); enGrLoad(); if (S.enBt) $('#en-bt-res').innerHTML = enBtHtml(S.enBt); }
   else { b.innerHTML = enStudyShell(); enStudyLoad(); }
 }
 
@@ -298,7 +298,88 @@ function enBtShell() {
       <button class="btn primary" data-en="opt-run" style="margin-left:8px">Run optimizer</button></div><div id="en-opt"><div class="bd dim">Loading…</div></div></section>
     <section class="panel" style="margin-top:12px"><div class="hd"><h2>Real option prices</h2><span class="dim" style="font-size:13px">legs C and D as calls / puts (their expiry and strike settings), priced with Unusual Whales' daily option history since 2022</span><div class="grow"></div>
       <button class="btn primary" data-en="real-run">Price with real options</button></div><div id="en-real"><div class="bd dim">Loading…</div></div></section>
+    <section class="panel" style="margin-top:12px"><div class="hd"><h2>Options flow before the release</h2><span class="dim" style="font-size:13px">who was positioned, and which way, the session before each release (Unusual Whales, since Dec 2023) — becomes signals of the tables above</span><div class="grow"></div>
+      <button class="btn primary" data-en="flow-run">Download / update</button></div><div id="en-flow"><div class="bd dim">Loading…</div></div></section>
+    <section class="panel" style="margin-top:12px"><div class="hd"><h2>Gap &amp; run</h2><span class="dim" style="font-size:13px">which releases gap a lot (up or down), how far the move runs after the day-0 open, and a grade per trade</span><div class="grow"></div>
+      <label class="dim" style="font-size:13px">Rank the run on <select id="gr-on"><option value="run0">day 0 open → close</option><option value="end5" selected>5 sessions</option><option value="end20">20 sessions</option><option value="mfe5">best price, 5 sessions</option><option value="mfe20">best price, 20 sessions</option></select></label>
+      <button class="btn primary" data-en="gr-run" style="margin-left:8px">Run</button><button class="btn" data-en="gr-csv" style="margin-left:6px">Export (CSV)</button></div><div id="en-gr"><div class="bd dim">Loading…</div></div></section>
     <div id="en-bt-res" style="margin-top:12px"></div>`;
+}
+const GR_M = [['run0', 'Day 0 open→close'], ['mfe0', 'Day 0 best'], ['end5', '5 sessions'], ['mfe5', 'Best, 5'], ['mae5', 'Worst, 5'], ['end20', '20 sessions'], ['mfe20', 'Best, 20'], ['mae20', 'Worst, 20']];
+const GR_CLS = { bigUp: 'Big gap up', small: 'Small gap', bigDn: 'Big gap down' };
+async function enGrLoad() {
+  const el = $('#en-gr'); if (!el) return;
+  let v;
+  try { v = await api('/fund/gaprun'); } catch (e) { el.innerHTML = `<div class="bd loss">${esc(e.message)}</div>`; return; }
+  S.enGr = v;
+  const j = v.job || {}, run = j.status === 'running', r = v.res;
+  const pc = (x, k = 2) => x == null ? '—' : (x * 100).toFixed(k) + '%';
+  const fx = x => x == null ? '—' : Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 1 ? x.toFixed(2) : x.toFixed(3);
+  const ok = x => x.ok ? '<span class="win">✓ both halves</span>' : '<span class="dim">flips</span>';
+  const head = `<div class="bd">${run ? `<span class="dim">${esc(j.msg || 'Running…')}</span>` : j.status === 'error' ? `<span class="loss">${esc(j.msg || '')}</span>` : ''}
+    ${r ? `${r.n.toLocaleString('en-US')} releases ${esc(r.first)} → ${esc(r.last)} · big gap = ≥ ${r.big}× the stock's usual |gap| (median of its previous releases) · runs in the gap's direction, from the day-0 open · train = before ${esc(r.mid)}, test = after · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}` : '<span class="dim">not run yet</span>'}</div>`;
+  if (!r) { el.innerHTML = head; if (run) setTimeout(enGrLoad, 4000); return; }
+  const cls = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th></th><th class="r">Releases</th>${GR_M.map(m => `<th class="r">${m[1]}</th>`).join('')}<th class="r">Kept going, 5 sessions</th></tr></thead><tbody>
+    ${Object.entries(GR_CLS).map(([k, l]) => { const c = r.classes[k] || {}; return `<tr><td>${l}</td><td class="r">${c.n ?? '—'}</td>${GR_M.map(m => `<td class="r ${m[0].startsWith('mae') ? '' : cls_(c[m[0]])}">${pc(c[m[0]])}</td>`).join('')}<td class="r">${pc(c.cont5, 0)}</td></tr>`; }).join('')}</tbody></table></div>`;
+  const grade = (g, side) => !g || !g.grades ? `<div class="bd dim">${side}: no signal strong enough on the train half to grade.</div>` : `<div class="bd"><b>Grade, ${side}</b> <span class="dim">— picked and cut on the train half: ${g.pick.map(p => `${esc(p.label)} (${p.dir > 0 ? 'high' : 'low'} is better, t ${p.t})`).join(' · ')}</span></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Grade</th>${['train', 'test'].map(h => `<th class="r">${h}: n</th><th class="r">${h}: open→close</th><th class="r">${h}: 5 sessions</th><th class="r">${h}: 20 sessions</th><th class="r">${h}: best, 20</th><th class="r">${h}: positive</th>`).join('')}</tr></thead><tbody>
+    ${'ABCD'.split('').map(G => `<tr><td><b>${G}</b></td>${['train', 'test'].map(h => { const x = g.grades[h][G] || {}; return `<td class="r">${x.n ?? 0}</td><td class="r ${cls_(x.run0)}">${pc(x.run0)}</td><td class="r ${cls_(x.end5)}">${pc(x.end5)}</td><td class="r ${cls_(x.end20)}">${pc(x.end20)}</td><td class="r">${pc(x.mfe20)}</td><td class="r">${pc(x.pos, 0)}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const bef = `<div class="bd"><b>Before the release: who gaps a lot</b> <span class="dim">— base rates: big up ${pc(r.before.baseUp, 1)}, big down ${pc(r.before.baseDn, 1)}</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Signal</th><th class="r">Low third</th><th class="r">Middle</th><th class="r">High third</th><th class="r">Big gaps, high − low</th><th></th></tr></thead><tbody>
+    ${r.before.rows.slice(0, 15).map(x => `<tr><td>${esc(x.label)} <span class="dim mono" style="font-size:11px">cuts ${fx(x.cuts[0])} / ${fx(x.cuts[1])}</span></td>${x.th.map(t => `<td class="r">big ↑ ${pc(t.up, 0)} · big ↓ ${pc(t.dn, 0)}<br><span class="dim">|gap| ${pc(t.size, 1)} · ${fx(t.gx)}×</span></td>`).join('')}<td class="r ${cls_(x.bigSpread)}">${pc(x.bigSpread, 1)}</td><td>${ok(x)}</td></tr>`).join('')}</tbody></table></div>`;
+  const runT = (rows, side) => `<div class="bd"><b>After the open, ${side}: how far it runs</b> <span class="dim">— on ${esc((GR_M.find(m => m[0] === r.on) || [r.on, r.on])[1])}, by thirds of each signal</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Signal</th><th class="r">Low third</th><th class="r">Middle</th><th class="r">High third</th><th class="r">High − low</th><th class="r">t</th><th></th></tr></thead><tbody>
+    ${rows.slice(0, 15).map(x => `<tr><td>${esc(x.label)} <span class="dim mono" style="font-size:11px">cuts ${fx(x.cuts[0])} / ${fx(x.cuts[1])}</span></td>${x.th.map(t => `<td class="r"><span class="${cls_(t[r.on])}">${pc(t[r.on])}</span> <span class="dim">(${pc(t.pos, 0)} +)</span><br><span class="dim">open→close ${pc(t.run0)} · best 20 ${pc(t.mfe20)}</span></td>`).join('')}<td class="r ${cls_(x.spread)}">${pc(x.spread)}</td><td class="r">${x.t ?? '—'}</td><td>${ok(x)}</td></tr>`).join('')}</tbody></table></div>`;
+  el.innerHTML = head + cls + grade(r.gradeUp, 'up gaps') + grade(r.gradeDown, 'down gaps') + bef + runT(r.up, 'up gaps') + runT(r.down, 'down gaps') +
+    `<p class="note" style="padding:6px 16px 12px">Runs are measured in the gap's direction from the day-0 open (a long after an up gap, a short after a down gap): positive = the move kept going. "Best" = the most favorable price reached, "worst" = the most adverse (both from the daily highs and lows). Before the release uses only what is known the evening before (no surprise, guidance or call); after the open adds those and the gap itself. Options-flow signals count only for releases since Dec 2023 (once downloaded above). The grade: up to ${4} signals that are significant on the train half (|t| ≥ 2), cut into thirds on the train half; +1 per signal in its good third, −1 in its bad third; A ≥ 2, B = 1, C = 0, D < 0. The test columns are out of sample.</p>`;
+  if (run) setTimeout(enGrLoad, 4000);
+}
+function cls_(x) { return x == null ? '' : x > 0 ? 'win' : x < 0 ? 'loss' : ''; }
+async function enGrCsv() {
+  const r = (S.enGr || {}).res; if (!r) { toast('Run Gap & run first.'); return; }
+  const rel = await api('/fund/gaprun?rel=1');
+  const L = [], q = enQ;
+  L.push('# Gap & run'); L.push(['releases', 'first', 'last', 'test_from', 'big_gap_x', 'ranked_on'].join(',')); L.push([r.n, r.first, r.last, r.mid, r.big, r.on].map(q).join(','));
+  L.push(''); L.push('# Classes'); L.push(['class', 'n'].concat(GR_M.map(m => m[0]), ['kept_going_5']).join(','));
+  Object.keys(GR_CLS).forEach(k => { const c = r.classes[k] || {}; L.push([k, c.n].concat(GR_M.map(m => c[m[0]]), [c.cont5]).map(q).join(',')); });
+  [['up', r.gradeUp], ['down', r.gradeDown]].forEach(([side, g]) => {
+    L.push(''); L.push(`# Grade, ${side} gaps`);
+    if (!g || !g.grades) { L.push('none'); return; }
+    L.push('signal,better,cut_low,cut_high,t'); g.pick.forEach(p => L.push([p.label, p.dir > 0 ? 'high' : 'low', p.cuts[0], p.cuts[1], p.t].map(q).join(',')));
+    L.push(['half', 'grade', 'n'].concat(GR_M.map(m => m[0]), ['positive']).join(','));
+    ['train', 'test'].forEach(h => 'ABCD'.split('').forEach(G => { const x = g.grades[h][G] || {}; L.push([h, G, x.n].concat(GR_M.map(m => x[m[0]]), [x.pos]).map(q).join(',')); }));
+  });
+  L.push(''); L.push('# Before the release: big gaps by thirds');
+  L.push(['signal', 'n', 'cut1', 'cut2'].concat(...['low', 'mid', 'high'].map(t => [t + '_bigUp', t + '_bigDn', t + '_absGap', t + '_gapX']), ['big_spread', 'up_spread', 'down_spread', 'first_half', 'second_half', 'both_halves']).join(','));
+  r.before.rows.forEach(x => L.push([x.label, x.n, x.cuts[0], x.cuts[1]].concat(...x.th.map(t => [t.up, t.dn, t.size, t.gx]), [x.bigSpread, x.upSpread, x.dnSpread, x.h1, x.h2, x.ok ? 'yes' : 'flips']).map(q).join(',')));
+  [['up', r.up], ['down', r.down]].forEach(([side, rows]) => {
+    L.push(''); L.push(`# After the open, ${side} gaps: run by thirds (ranked on ${r.on})`);
+    L.push(['signal', 'n', 'cut1', 'cut2'].concat(...['low', 'mid', 'high'].map(t => GR_M.map(m => t + '_' + m[0]).concat([t + '_positive', t + '_n'])), ['spread', 't', 'first_half', 'second_half', 'both_halves']).join(','));
+    rows.forEach(x => L.push([x.label, x.n, x.cuts[0], x.cuts[1]].concat(...x.th.map(t => GR_M.map(m => t[m[0]]).concat([t.pos, t.n])), [x.spread, x.t, x.h1, x.h2, x.ok ? 'yes' : 'flips']).map(q).join(',')));
+  });
+  L.push(''); L.push('# Releases'); L.push(rel.cols.join(',')); rel.rows.forEach(x => L.push(x.map(q).join(',')));
+  enSave(L, `gap_and_run_${(r.at || '').slice(0, 10)}.csv`);
+}
+async function enFlowLoad() {
+  const el = $('#en-flow'); if (!el) return;
+  let r;
+  try { r = await api('/fund/earnflow'); } catch (e) { el.innerHTML = `<div class="bd loss">${esc(e.message)}</div>`; return; }
+  const j = r.job || {}, run = j.status === 'running' && !j.stale, s = r.summary || {};
+  const pc = (x, k = 2) => x == null ? '—' : (x * 100).toFixed(k) + '%';
+  const LAB = { ofLean: 'Lean of out-of-the-money buying (calls − puts)', ofFarLean: 'Lean of far, bought contracts (calls − puts)', ofLeanZ: 'Lean vs its previous releases (z)', ofFarLeanZ: 'Far lean vs its previous releases (z)', ofIvr: 'IV rank (1 year)', ofNetGex: 'Net gamma (calls − puts) ÷ total', ofCallWallImp: 'Call gamma wall ÷ implied move', ofPutWallImp: 'Put gamma wall ÷ implied move', ofIvRise10: 'IV rise over 10 sessions', ofIvVsBase: 'IV vs the stock\'s own baseline' };
+  const fx = v => Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2);
+  const tab = Object.keys(LAB).filter(k => s[k]).map(k => `<tr><td>${LAB[k]}</td>${s[k].map(t => `<td class="r"><span class="dim mono" style="font-size:11px">${fx(t.lo)} … ${fx(t.hi)} · ${t.n}</span><br>
+      size |gap| ${pc(t.absGap)} · ${t.rvi ?? '—'}× implied<br>gap <span class="${cls(t.gap)}">${pc(t.gap)}</span> <span class="dim">(${pc(t.gapUp, 0)} up)</span> · open→close <span class="${cls(t.o2c)}">${pc(t.o2c)}</span> <span class="dim">(${pc(t.o2cUp, 0)} up)</span></td>`).join('')}</tr>`).join('');
+  el.innerHTML = `<div class="bd">${run ? `<span class="dim">${esc(j.msg || 'Running…')}</span>` : j.status === 'error' ? `<span class="loss">${esc(j.msg || '')}</span>` : ''}
+      ${r.tried ? `${r.n.toLocaleString('en-US')} releases measured of ${r.tried.toLocaleString('en-US')} since Dec 2023${r.denied ? ` · ${r.denied} too old for your plan` : ''} · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}` : '<span class="dim">not downloaded yet — one Unusual Whales request per release and side (the base day\'s chains, cached)</span>'}
+      ${s.realizedVsImplied != null ? ` · the gap vs the implied move: median ${s.realizedVsImplied}× · beat it ${pc(s.beatImplied, 0)} of the time` : ''}
+      ${s.rviHighIvr != null || s.rviLowIvr != null ? `<br>gap ÷ implied move: IV rank ≥ 50 median ${s.rviHighIvr ?? '—'}× · IV rank < 50 median ${s.rviLowIvr ?? '—'}×` : ''}
+      ${s.callWallHeld != null ? `<br>gamma walls: up days closed at / below the call wall ${pc(s.callWallHeld, 0)} (${s.nUp}) · down days at / above the put wall ${pc(s.putWallHeld, 0)} (${s.nDn})` : ''}</div>
+    ${s.corr ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>IV before the release vs the size of the move (rank correlation ρ, t)</th><th class="r">|gap|</th><th class="r">1st half</th><th class="r">2nd half</th><th class="r">|base → day-0 close|</th><th class="r">|gap| ÷ implied</th></tr></thead><tbody>${s.corr.map(c => {
+      const f = x => x ? `<span class="${Math.abs(x.t) >= 2 ? (x.rho > 0 ? 'win' : 'loss') : 'dim'}">${x.rho.toFixed(2)}</span> <span class="dim" style="font-size:11px">t ${x.t} · ${x.n}</span>` : '—';
+      const L = { ofIvRise5: 'IV rise, 5 sessions', ofIvRise10: 'IV rise, 10 sessions', ofIvRise20: 'IV rise, 20 sessions', ofIvVsBase: "IV vs the stock's own baseline", ofIvr: 'IV rank', ofImplied: 'Implied move' };
+      return `<tr><td>${L[c.key] || c.key}</td><td class="r">${f(c.absGap)}</td><td class="r">${f(c.h1)}</td><td class="r">${f(c.h2)}</td><td class="r">${f(c.absR1)}</td><td class="r">${f(c.rvi)}</td></tr>`; }).join('')}</tbody></table></div>` : ''}
+    ${tab ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>By thirds of</th><th class="r">Low third (puts lean)</th><th class="r">Middle</th><th class="r">High third (calls lean)</th></tr></thead><tbody>${tab}</tbody></table></div>` : ''}
+    <p class="note" style="padding:6px 16px 12px">The base day = the last close before the reaction. Its chains (calls and puts expiring within 30 days): the <b>implied move</b> (at-the-money call + put of the first expiry after the release, ÷ the price); <b>far</b> = strikes beyond 1.5× that move, bought (ask-side ≥ 50%); the <b>lean</b> = (calls − puts) ÷ (calls + puts) of the premium bought; the same against the stock's previous releases (z); the <b>IV rank</b> of the base day; the <b>gamma walls</b>: each contract's gamma (implied volatility from its fill) × open interest, by strike — the call wall the strike above the price with the most call gamma, the put wall the one below with the most put gamma, as distances and ÷ the implied move; net gamma = (calls − puts) ÷ total; the <b>IV run-up</b>: the base day's IV vs 5 / 10 / 20 sessions before, and vs the stock's own baseline (median IV of the sessions 65 to 15 before). The correlation table: does a bigger run-up go with a bigger move, or does the market overprice it (|gap| ÷ implied falls)? ρ in colour when |t| ≥ 2. Here: the reaction by thirds of the lean — the gap, and the day-0 open → close (an entry at the open, after the IV crush). They also join the release rows as signals: run the backtest and "Price with real options" again to see them in "What separates winners from losers", train and test halves included.</p>`;
+  if (run) setTimeout(enFlowLoad, 5000);
 }
 async function enRealLoad() {
   const el = $('#en-real'); if (!el) return;
@@ -714,6 +795,9 @@ document.addEventListener('click', async e => {
       case 'bt-full': return enBtFull();
       case 'drv-csv': return enDrvCsv(el.dataset.drv);
       case 'real-full': return enRealFull(el);
+      case 'gr-run': el.disabled = true; await api('/fund/gaprun', { method: 'POST', body: { on: ($('#gr-on') || {}).value || 'end5' } }); toast('Gap & run: working…'); setTimeout(enGrLoad, 1500); el.disabled = false; return;
+      case 'gr-csv': await enGrCsv(); return;
+      case 'flow-run': el.disabled = true; await api('/fund/earnflow', { method: 'POST', body: {} }); toast('Downloading the options before each release…'); setTimeout(enFlowLoad, 1500); el.disabled = false; return;
       case 'real-run': el.disabled = true; await api('/fund/backtest/real', { method: 'POST', body: { cfg: S.en.bt } }); toast('Pricing the C / D trades with real options…'); setTimeout(enRealLoad, 1500); el.disabled = false; return;
       case 'real-csv': { const v = (S.enReal || {}).view; if (!v) return;
         const keys = ['leg', 'sym', 'release', 'entry', 'exit', 'plannedExit', 'contract', 'occ', 'expiry', 'strike', 'buy', 'sell', 'iv', 'stock', 'model', 'real', 'realMid', 'how', 'why'];

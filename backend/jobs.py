@@ -178,6 +178,16 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="Edge finder done.")
+        elif job == "earnflow":                         # options flow before each earnings release
+            import earnflow
+            if not earnflow.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Options before the releases: done (now signals of the backtest and real-option tables).")
+        elif job == "gaprun":                           # gap & run: which releases gap a lot, how far the move runs
+            import gaprun
+            gaprun.run_job(sub, prog, dl, p.get("on") or "end5")
+            set_status(sub, name, status="done", msg="Gap & run done.")
         elif job == "uoarev":                           # before the jumps: the option chains the day before
             import uoarev
             if not uoarev.run_job(sub, prog, dl):

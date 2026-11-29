@@ -847,7 +847,8 @@ def prepare(sub, prog=None, paths=True):
             store.put_json(f"{space.pre(sub)}/study", sd)
     if paths and not paths_ready(sub, rows):
         build_paths(sub, rows, prog)
-    return rows
+    import earnflow                                     # options flow before each release, as signals (when downloaded)
+    return earnflow.merge(sub, rows)
 
 
 def opt_job(sub, prog=None, deadline=None):
