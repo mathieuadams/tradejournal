@@ -51,6 +51,10 @@ EPS = ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted", "EarningsPe
 NI = ["NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"]
 CFO = ["NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"]
 ASSETS = ["Assets"]
+BUYBACK = ["PaymentsForRepurchaseOfCommonStock", "PaymentsForRepurchaseOfEquity"]
+DIL_SHARES = ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+              "WeightedAverageNumberOfSharesOutstandingBasic"]
+QV = 2                                                # the quarters' fields (2: buybacks and the diluted share count)
 
 # ---------------------------------------------------------------- SEC access
 
@@ -215,8 +219,11 @@ def _instants(vals):
 def build_quarters(facts):
     """The company's quarters, oldest first: [{end, start, rev, eps, ni, cfo, assets, d: [derived fields]}]."""
     series = {"rev": _quarters(_vals(facts, REV, "USD")), "eps": _quarters(_vals(facts, EPS, "USD/shares")),
-              "ni": _quarters(_vals(facts, NI, "USD")), "cfo": _quarters(_vals(facts, CFO, "USD"))}
+              "ni": _quarters(_vals(facts, NI, "USD")), "cfo": _quarters(_vals(facts, CFO, "USD")),
+              "bb": _quarters(_vals(facts, BUYBACK, "USD"))}
     assets = _instants(_vals(facts, ASSETS, "USD"))
+    # the diluted share count: an average over the period, so only 3-month figures (no year-to-date subtraction)
+    shares = {_d(e): v for (st_, e), v in _vals(facts, DIL_SHARES, "shares").items() if st_ and 80 <= (_d(e) - _d(st_)).days <= 100}
     ends = sorted(set(series["rev"]) | set(series["eps"]) | set(series["ni"]))
     rows = []
     for e in ends:
@@ -234,6 +241,11 @@ def build_quarters(facts):
         a = [v for x, v in assets.items() if abs((x - e).days) <= 6]
         if a:
             r["assets"] = a[0]
+        sh = [v for x, v in shares.items() if abs((x - e).days) <= 6]
+        if sh:
+            r["shares"] = sh[0]
+        if "bb" not in r and "cfo" in r:              # a cash flow statement with no repurchase line: no buyback
+            r["bb"] = 0
         rows.append(r)
     out = []
     for r in rows:                                     # the same quarter found twice a few days apart: keep one
@@ -283,9 +295,11 @@ def metrics(qs):
         q["revQoQ"] = _g(q.get("rev"), qs[p].get("rev")) if p is not None else None
         q["revYoY"] = _g(q.get("rev"), qs[y].get("rev")) if y is not None else None
         q["epsYoY"] = _g(q.get("eps"), qs[y].get("eps")) if y is not None else None
-        for k in ("rev", "eps", "ni", "cfo"):
+        for k in ("rev", "eps", "ni", "cfo", "bb"):
             q[k + "TTM"] = _ttm(qs, i, k)
         ly = qs[y] if y is not None else {}
+        q["bbGrowth"] = _g(q["bbTTM"], ly.get("bbTTM")) if ly.get("bbTTM") else None
+        q["shrYoY"] = _g(q.get("shares"), ly.get("shares"))
         q["revTTMYoY"] = _g(q["revTTM"], ly.get("revTTM"))
         q["epsTTMYoY"] = _g(q["epsTTM"], ly.get("epsTTM"))
         t3 = qs[y3].get("revTTM") if y3 is not None else None
@@ -374,7 +388,7 @@ def company(sub, sym, max_age_h=20, force=False):
     sym = check_sym(sym)
     key = "fund/co/" + sym
     c = store.get_json(key)
-    if c and not force and c.get("at", "") > iso(now_ny() - timedelta(hours=max_age_h)):
+    if c and not force and c.get("qv") == QV and c.get("at", "") > iso(now_ny() - timedelta(hours=max_age_h)):
         return c
     cik, name = lookup(sub, sym)
     ua, ck = _ua(sub), f"CIK{cik:010d}"
@@ -389,7 +403,7 @@ def company(sub, sym, max_age_h=20, force=False):
         except Exception as e:
             print("sec page failed", sym, e)
     qs = metrics(build_quarters(facts))
-    c = {"sym": sym, "cik": cik, "name": subs.get("name") or name, "at": iso(now_ny()), "fiscalYearEnd": subs.get("fiscalYearEnd"),
+    c = {"sym": sym, "cik": cik, "name": subs.get("name") or name, "at": iso(now_ny()), "qv": QV, "fiscalYearEnd": subs.get("fiscalYearEnd"),
          "quarters": qs[-48:], "releases": earnings_filings(subs, pages),
          "sic": subs.get("sic"), "industry": subs.get("sicDescription")}
     store.put_json(key, c)
@@ -883,7 +897,24 @@ NUM_SIGNALS = [("pe", "P/E (quarter-end, FMP)"), ("ey", "Earnings yield (1 / P/E
                ("spyVol20", "Market volatility (20d)"), ("gradeNet90", "Analyst upgrades − downgrades, 90 days before"),
                ("gradeNet30", "Analyst upgrades − downgrades, 30 days before"), ("txTone", "Call tone"), ("txToneQA", "Call tone, Q&A"),
                ("txToneChg", "Call tone change vs previous call"), ("txUncert", "Call uncertainty (per 1,000 words)"),
-               ("txGuide", "Call guidance score (raise − lower)"), ("prevTxTone", "Previous call tone (known before)")]
+               ("txGuide", "Call guidance score (raise − lower)"), ("prevTxTone", "Previous call tone (known before)"),
+               ("bbYield", "Buyback yield, last 4 quarters (known before)"), ("bbGrowth", "Buybacks, last 4 quarters vs the 4 before (known before)"),
+               ("shrYoY", "Diluted share count vs a year earlier (known before; negative = shrinking)"),
+               ("bbYieldNow", "Buyback yield incl. the reported quarter"), ("bbQNow", "Buybacks in the reported quarter × 4 ÷ market value")]
+# options flow before the release (earnflow.py; on the rows once that job has run)
+NUM_SIGNALS += [("ofLean", "Options before the release: lean of out-of-the-money buying (calls − puts)"),
+                ("ofFarLean", "Options before the release: lean of far, bought contracts (calls − puts)"),
+                ("ofFarCall", "Options before the release: far calls bought ($)"), ("ofFarPut", "Options before the release: far puts bought ($)"),
+                ("ofImplied", "Options before the release: implied move"), ("ofVolOi", "Options before the release: volume ÷ open interest, post-release expiry"),
+                ("ofLeanZ", "Options before the release: lean vs its previous releases (z)"),
+                ("ofFarLeanZ", "Options before the release: far lean vs its previous releases (z)"),
+                ("ofFarZ", "Options before the release: far premium vs its previous releases (z)"),
+                ("ofIvr", "Options before the release: IV rank (1 year)"), ("ofIv", "Options before the release: implied volatility"),
+                ("ofNetGex", "Options before the release: net gamma (calls − puts) ÷ total"),
+                ("ofCallWall", "Options before the release: call gamma wall, distance above"), ("ofPutWall", "Options before the release: put gamma wall, distance below"),
+                ("ofCallWallImp", "Options before the release: call wall ÷ implied move"), ("ofPutWallImp", "Options before the release: put wall ÷ implied move"),
+                ("ofIvRise5", "Options before the release: IV rise over 5 sessions"), ("ofIvRise10", "Options before the release: IV rise over 10 sessions"),
+                ("ofIvRise20", "Options before the release: IV rise over 20 sessions"), ("ofIvVsBase", "Options before the release: IV vs the stock's own baseline")]
 CAT_SIGNALS = [("regime", "Market regime"), ("range52", "52-week range"), ("rangeVol", "52-week range × 6-month volume trend"),
                ("rangeFlow", "52-week range × 6-month buying / selling"), ("setup", "Beat / raise"), ("guide", "Guidance (CSV, else from the call)"), ("timing", "Release timing"), ("quality", "Earnings quality"),
                ("inflection", "EPS inflection"), ("revDir", "Revenue growth direction"), ("sector", "Sector (SIC)")]
@@ -1022,6 +1053,25 @@ def _surprises(e):
         e["revSurpriseOff"] = e.pop("revSurprise")     # the estimate is on another basis (REITs, insurers): not a surprise
 
 
+def buyback_fields(q, pq, px):
+    """Buybacks: known before the release (the previous quarter's filing): bbYield = repurchases over the last 4 quarters
+    ÷ the market value (diluted shares × the base close), bbGrowth = those 4 quarters vs the 4 before, shrYoY = the
+    diluted share count vs a year earlier (negative: shrinking). In the reported quarter (out with the release):
+    bbYieldNow (the same yield including it), bbQNow (its repurchases × 4 ÷ the market value)."""
+    out = {}
+    pq = pq or {}
+    mc = lambda x: x.get("shares") * px if x.get("shares") and px else None
+    m0, m1 = mc(pq), mc(q)
+    if pq.get("bbTTM") is not None and m0:
+        out["bbYield"] = pq["bbTTM"] / m0
+    out["bbGrowth"], out["shrYoY"] = pq.get("bbGrowth"), pq.get("shrYoY")
+    if q.get("bbTTM") is not None and m1:
+        out["bbYieldNow"] = q["bbTTM"] / m1
+    if q.get("bb") is not None and m1:
+        out["bbQNow"] = q["bb"] * 4 / m1
+    return out
+
+
 def _prev_quarter(c, q):
     qs = (c or {}).get("quarters") or []
     for k, x in enumerate(qs):
@@ -1158,6 +1208,8 @@ def build_rows(sub, opts, prog=None, deadline=None):
                 if pq:
                     for k2 in ("revYoY", "revAccel", "epsYoY", "accruals"):
                         row["prev" + k2[0].upper() + k2[1:]] = pq.get(k2)
+                px0 = next((b[4] for b in reversed(bars) if b[0] <= (row.get("base") or e["date"])), None)
+                row.update(buyback_fields(q, pq, px0))
             # consensus growth expected going in: estimate vs the actual four releases earlier (FMP's own basis)
             if e.get("epsEst") is not None or e.get("revEst") is not None:
                 before = [x for x in fdates if x < (_d(e["date"]) - timedelta(days=300)).isoformat()]
@@ -1275,7 +1327,8 @@ EXPORT_KEYS = ["sym", "date", "timing", "src", "sector", "base", "day0", "qEnd",
                "relVol20", "cmf20", "obv20", "ownAbs", "ownMean", "prevR1ab", "gap", "vol0", "r1", "r1ab", "z1", "r5", "r5ab", "r20", "r20ab", "r40",
                "r40ab", "r60", "r60ab", "drift5", "drift20", "drift40", "drift60", "o2c", "after5", "t1", "t5", "t20", "t40", "t60",
                "offLow", "rangePos", "range52", "rangeVol", "rangeFlow", "volTrend42", "volTrend126", "udVol42", "udVol126", "cmf42", "cmf126",
-               "pre126", "pre126ab", "beta", "r1b", "r20b", "r40b", "drift20b", "drift40b", "spy21", "spy63", "spyVs200", "spyVol20", "regime", "postScore", "oosO2c"]
+               "pre126", "pre126ab", "beta", "r1b", "r20b", "r40b", "drift20b", "drift40b", "spy21", "spy63", "spyVs200", "spyVol20", "regime", "postScore", "oosO2c",
+               "bbYield", "bbGrowth", "shrYoY", "bbYieldNow", "bbQNow"]
 
 
 def _r6(v):
@@ -1513,7 +1566,7 @@ def project(sub, sym, k_nn=None):
     qs = c.get("quarters") or []
     q = qs[-1] if qs else {}
     now = {"prevRevYoY": q.get("revYoY"), "prevRevAccel": q.get("revAccel"), "prevEpsYoY": q.get("epsYoY"), "prevAccruals": q.get("accruals"),
-           "accruals": q.get("accruals")}
+           "accruals": q.get("accruals"), **{k: v for k, v in buyback_fields({}, q, bars[-1][4] if bars else None).items() if k in ("bbYield", "bbGrowth", "shrYoY")}}
     now.update(pre_signals(bars, bmap, len(bars) - 1))
     now.update(volume_patterns(now))
     now["asOf"], now["close"] = bars[-1][0], bars[-1][4]

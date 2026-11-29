@@ -571,11 +571,12 @@ def _sec_facts(sym):
     from datetime import date as _dt
     cik, name, rev0, g, eps0 = SEC_COS[sym]
     rnd = random.Random(sym)
-    rev, eps, ni, cfo, assets = [], [], [], [], []
+    rev, eps, ni, cfo, assets, bb, shs = [], [], [], [], [], [], []
     y0 = _dt.today().year - 6
+    nsh = 100e6
     qrev, qeps = rev0 / 4, eps0 / 4
     for y in range(y0, _dt.today().year):
-        ytd = {"rev": 0, "eps": 0, "ni": 0, "cfo": 0}
+        ytd = {"rev": 0, "eps": 0, "ni": 0, "cfo": 0, "bb": 0}
         starts = [_dt(y, 1, 1), _dt(y, 4, 1), _dt(y, 7, 1), _dt(y, 10, 1)]
         ends = [_dt(y, 3, 31), _dt(y, 6, 30), _dt(y, 9, 30), _dt(y, 12, 31)]
         for k in range(4):
@@ -583,7 +584,9 @@ def _sec_facts(sym):
             qeps = qeps + abs(eps0) * 0.04 + rnd.gauss(0, 0.01) if sym == "CCC" else qeps * (1 + g / 4 + rnd.gauss(0, 0.02))
             qni = qeps * 100e6
             qcfo = qni * (1.1 if sym != "CCC" else 0.5) + rnd.gauss(0, 1e6)
-            ytd = {"rev": ytd["rev"] + qrev, "eps": ytd["eps"] + qeps, "ni": ytd["ni"] + qni, "cfo": ytd["cfo"] + qcfo}
+            qbb = qni * 0.5 if sym == "AAA" else 0          # AAA buys back half its earnings: its share count shrinks
+            nsh *= 0.99 if sym == "AAA" else 1.0
+            ytd = {"rev": ytd["rev"] + qrev, "eps": ytd["eps"] + qeps, "ni": ytd["ni"] + qni, "cfo": ytd["cfo"] + qcfo, "bb": ytd["bb"] + qbb}
             filed = (ends[k] + timedelta(days=35)).isoformat()
             form = "10-K" if k == 3 else "10-Q"
             s0, e0 = starts[k].isoformat(), ends[k].isoformat()
@@ -592,6 +595,9 @@ def _sec_facts(sym):
                 rev.append({"start": s0, "end": e0, "val": round(qrev), "form": form, "filed": filed})
                 eps.append({"start": s0, "end": e0, "val": round(qeps, 2), "form": form, "filed": filed})
                 ni.append({"start": s0, "end": e0, "val": round(qni), "form": form, "filed": filed})
+            shs.append({"start": s0, "end": e0, "val": round(nsh), "form": form, "filed": filed})
+            if sym == "AAA":
+                bb.append({"start": fy0, "end": e0, "val": round(ytd["bb"]), "form": form, "filed": filed})
             for arr, kk in ((rev, "rev"), (ni, "ni"), (cfo, "cfo")):
                 if k > 0 or kk == "cfo":
                     arr.append({"start": fy0, "end": e0, "val": round(ytd[kk]), "form": form, "filed": filed})
@@ -601,7 +607,8 @@ def _sec_facts(sym):
     U = lambda rows, u="USD": {"units": {u: rows}}
     return {"cik": cik, "entityName": name, "facts": {"us-gaap": {
         "RevenueFromContractWithCustomerExcludingAssessedTax": U(rev), "EarningsPerShareDiluted": U(eps, "USD/shares"),
-        "NetIncomeLoss": U(ni), "NetCashProvidedByUsedInOperatingActivities": U(cfo), "Assets": U(assets)}}}
+        "NetIncomeLoss": U(ni), "NetCashProvidedByUsedInOperatingActivities": U(cfo), "Assets": U(assets),
+        "PaymentsForRepurchaseOfCommonStock": U(bb), "WeightedAverageNumberOfDilutedSharesOutstanding": U(shs, "shares")}}}
 
 
 def _sec_subs(sym):

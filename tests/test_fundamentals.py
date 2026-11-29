@@ -284,6 +284,10 @@ def test_api_flow():
     assert {"o2c", "after5"} <= {t["key"] for t in s["model"]["targets"]} and any(x.get("o2c") is not None for x in s["rows"])
     assert any(x.get("regime") and x.get("range52") and x.get("beta") is not None and x.get("drift40b") is not None for x in s["rows"])
     assert any(x.get("rangeVol") and x.get("udVol126") is not None for x in s["rows"])
+    aaa = [x for x in s["rows"] if x["sym"] == "AAA" and x.get("bbYield") is not None]
+    assert aaa and all(x["bbYield"] > 0 and x["shrYoY"] < -0.03 for x in aaa if x.get("shrYoY") is not None), aaa[:2]
+    assert any(x.get("bbYieldNow") for x in aaa) and any(x.get("shrYoY") is not None for x in aaa)
+    assert all(x.get("bbYield") in (0, None) for x in s["rows"] if x["sym"] == "BBB")
     assert {"Market regime", "52-week range"} <= {g["label"] for g in s["groups"]} and "score_drift40b" in {t["key"] for t in s["model"]["targets"]}
     from datetime import date as _date, timedelta as _td
     d = _date(_date.today().year, 7, 28)
@@ -346,6 +350,9 @@ def test_api_flow():
     assert st == 200 and r["status"] == "done", r
     st, o = call("GET", "/fund/backtest/opt", None, {"on": "alpha"})
     assert o["opt"]["complete"] and set("ABCD") <= set(o["opt"]["legs"]) and {"C4", "D4", "C2", "D2", "C3", "D3"} <= set(o["opt"]["legs"]) and o["opt"]["cfg"]["stake"] == 500, o
+    st, r = call("POST", "/fund/gaprun", {"on": "end5"})          # 3 stocks: not enough releases, said so
+    st, g = call("GET", "/fund/gaprun")
+    assert g["job"]["status"] in ("error", "done"), g["job"]
     st, r = call("POST", "/fund/universe", {"tickers": []})
     assert r["universe"] == []
 
@@ -1001,6 +1008,105 @@ def test_uoa_rev():
     st, v = call("GET", "/uoa/rev")
     fvp = next(m for m in v["res"]["measures"] if m["key"] == "farVol")
     assert fvp["jumps"] == 0 or fvp["jumps"] <= fvp["ctrl"] * 3
+
+
+def test_uoa_rev_earnflow():
+    from datetime import date, timedelta
+    import earnflow as EF
+    import store
+    import backtest as B
+    call("PUT", "/fmp", {"key": "k" * 32})
+    call("PUT", "/uw", {"token": "uw_" + "t" * 30})
+    m = EF.measures([["a", "2026-01-16", 100, 10, 20, 8, 3.0, 0], ["b", "2026-01-16", 120, 50, 10, 40, 0.2, 0]],
+                    [["c", "2026-01-16", 100, 10, 20, 8, 2.0, 0], ["d", "2026-01-16", 80, 5, 10, 1, 0.1, 0]], 100, "2026-01-15")
+    assert abs(m["ofImplied"] - 0.05) < 1e-9 and m["ofFarCall"] == 1000 and m["ofFarPut"] == 0 and m["ofFarLean"] == 1, m
+    assert EF._z(3, [1, 2, 1, 2]) > 2 and EF._z(3, [1, 2]) is None
+    from ivcrush import bs
+    assert abs(EF._iv(bs(100, 105, 0.1, 0.4, EF.R, True), 100, 105, 0.1, True) - 0.4) < 1e-4
+    C = [["a", "2026-01-16", K, 10, oi, 5, bs(100, K, 2 / 365, 0.5, EF.R, True), 0] for K, oi in ((100, 100), (105, 5000), (110, 100))]
+    P = [["b", "2026-01-16", K, 10, oi, 5, bs(100, K, 2 / 365, 0.5, EF.R, False), 0] for K, oi in ((95, 4000), (90, 100))]
+    cw, pw, gc, gp = EF.gamma_walls(C, P, 100, "2026-01-14")
+    assert cw == 105 and pw == 95 and gc > 0 and gp > 0, (cw, pw)
+    m2 = EF.measures(C, P, 100, "2026-01-15", "2026-01-14", {"ofIvr": 72.0, "ofIv": 0.5})
+    assert m2["ofIvr"] == 72 and m2["ofCallWall"] == 0.05 and m2["ofPutWall"] == -0.05 and m2["ofCallWallImp"] > 0 and m2["ofNetGex"] is not None, m2
+    o = EF.ivr_on([["2026-01-12", 1, 40, 0.3], ["2026-01-13", 1, 45, 0.31]], "2026-01-14")
+    assert o["ofIvr"] == 45 and o["ofIv"] == 0.31 and o["ofIvRise5"] is None and o["ofIvVsBase"] is None
+    ser = [[(date(2025, 1, 1) + timedelta(days=i)).isoformat(), 1, 50, 0.30] for i in range(90)] + [["2025-04-01", 1, 90, 0.45]]
+    o = EF.ivr_on(ser, "2025-04-01")
+    assert abs(o["ofIvVsBase"] - 0.5) < 1e-9 and abs(o["ofIvRise10"] - 0.5) < 1e-9, o
+    assert EF.spearman(list(range(30)), [x * 2 for x in range(30)])["rho"] == 1
+    key = f"fund/u/{SUB}/study_rows"
+    keep = store.get_json(key)
+    days = [d for d in sorted(store.get_json("ivc/px/AAPL")["c"]) if d >= "2024-01-02"] if store.get_json("ivc/px/AAPL") else None
+    rows = []
+    import ivcrush
+    for sym in ("AAPL", "MSFT"):
+        cl = ivcrush.stock_daily(SUB, sym, "2026-11-27")[1]
+        ds = [d for d in sorted(cl) if d >= "2024-01-02"]
+        for i in range(0, 60 * 10, 60):
+            rows.append({"sym": sym, "base": ds[i], "day0": ds[i + 1], "gap": 0.01 * ((i // 60) % 3 - 1), "r1": 0.02})
+    store.put_json(key, {"rows": rows})
+    try:
+        st, r = call("POST", "/fund/earnflow", {})
+        assert st == 200, r
+        st, v = call("GET", "/fund/earnflow")
+        assert v["job"]["status"] == "done" and v["tried"] == len(rows) and v["n"] > 0, v
+        out = EF.merge(SUB, [dict(x) for x in rows])
+        assert any("ofImplied" in x for x in out) and any(x.get("ofLeanZ") is not None for x in out)
+        assert any(x.get("ofIvr") is not None for x in out) and any(x.get("ofCallWall") is not None for x in out), out[:3]
+        assert all(v.get("v") == EF.VER for v in store.get_json(EF._key(SUB))["vals"].values())
+        assert any(x.get("ofIvRise10") is not None for x in out)
+        import fundamentals as F
+        assert "ofFarLeanZ" in [k for k, _ in F.NUM_SIGNALS]
+        st, v2 = call("POST", "/fund/earnflow", {})         # nothing new: no more requests, same values
+        assert call("GET", "/fund/earnflow")[1]["tried"] == len(rows)
+    finally:
+        store.put_json(key, keep) if keep else None
+
+
+def test_gaprun():
+    import array
+    import random
+    from datetime import date, timedelta
+    import backtest as B
+    import gaprun as G
+    rnd = random.Random(3)
+    rows, idx, P = [], {}, array.array("h")
+    for k in range(40):
+        sym = f"S{k}"
+        d = date(2015, 1, 5) + timedelta(days=k)
+        for q in range(36):
+            d0 = (d + timedelta(days=91 * q)).isoformat()
+            cmf = rnd.uniform(-1, 1)
+            vol = rnd.uniform(0.1, 0.6)
+            gap = rnd.gauss(0, 0.02 + 0.1 * vol) or 0.01               # planted: bigger gaps when vol20 is high
+            run = 0.03 * cmf + rnd.gauss(0, 0.01)                         # planted: the run after an up gap follows cmf126
+            s = 1 if gap > 0 else -1
+            r = {"sym": sym, "day0": d0, "gap": gap, "cmf126": cmf, "vol20": vol, "pe": rnd.uniform(5, 40)}
+            rows.append(r)
+            o = -0.004                                                   # day-0 open 0.4% under the day-0 close (bp basis)
+            path = []
+            for j in range(B.STEPS):
+                c = (run * min(j, 5) / 5 if s > 0 else -0.01 * min(j, 5) / 5) if j else (0.0)
+                c = (1 + o) * (1 + c) - 1 if j else 0.0
+                path += [j, B._bp(o) if j == 0 else B._bp(c), B._bp(max(c, o) + 0.005), B._bp(min(c, o) - 0.005), B._bp(c), 0]
+            idx[B.path_key(r)] = len(P)
+            P.extend(path)
+    lab = G.label(rows, (idx, P))
+    assert len(lab) > 1000 and {o["cls"] for _, o in lab} == {"bigUp", "bigDn", "small"}
+    r0, o0 = next((r, o) for r, o in lab if o["side"] == "up")
+    assert abs(o0["run0"] - (1 / (1 - 0.004) - 1)) < 2e-4 and o0["mfe0"] >= o0["run0"], o0
+    mid = lab[len(lab) // 2][0]["day0"]
+    sigs = G.signals(rows)
+    bt = G.before_table(lab, sigs, mid)
+    assert bt["rows"][0]["key"] == "vol20" and bt["rows"][0]["ok"] and bt["rows"][0]["bigSpread"] > 0, bt["rows"][:2]
+    assert all(r["key"] not in G.AFTER for r in bt["rows"])
+    up = G.run_table(lab, sigs, mid, "up")
+    assert up[0]["key"] == "cmf126" and up[0]["ok"] and up[0]["t"] > 5, up[:2]
+    gu = G.grade(lab, sigs, mid, "up")
+    assert gu["pick"] and gu["pick"][0]["key"] == "cmf126"
+    te = gu["grades"]["test"]
+    assert te["A"]["n"] and te["D"]["n"] and te["A"]["end5"] > te["D"]["end5"], te
 
 
 def test_ivcrush():
