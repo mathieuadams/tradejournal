@@ -1125,6 +1125,13 @@ def test_gaprun():
     assert live[0]["gr"]["end5"]["score"] > live[1]["gr"]["end5"]["score"] and live[0]["grBest"] < live[1]["grBest"], (live[0]["gr"], live[1]["gr"])
     assert live[0]["gr"]["end5"]["test"]["n"] and live[0]["gapX"] > 0 and live[0]["grSide"] == "long"
     assert "gr" not in live[2] and "gr" not in live[3]                    # no down-gap grade picked; no gap yet
+    cols = ["sym", "day0", "timing", "gap", "gapX", "class", "score"] + G.RUNS
+    mk = lambda d, gap, sc, e20: ["X", d, "amc", gap, 2.0, "bigUp", sc] + [0.01 if m == "run0" else e20 if m == "end20" else 0.0 for m in G.RUNS]
+    store.put_json(G._key("live") + "_rel_end20", {"cols": cols, "on": "end20", "at": "x", "rows": [
+        mk("2026-01-05", 0.05, 3, 0.10), mk("2026-10-01", 0.05, 2, 0.04), mk("2026-10-02", -0.05, 0, -0.02), mk("2026-11-01", 0.05, -1, 0.5), mk("2026-11-02", 0.05, 1, None)]})
+    rc = G.recent("live", "end20", "AB", 3)
+    assert rc["all"]["n"] == 2 and abs(rc["all"]["end20"] - 0.04) < 1e-9 and rc["all"]["end20N"] == 1 and rc["byGrade"]["B"]["n"] == 1, rc["all"]
+    assert G.recent("live", "end20", "ABC", 3, "short")["all"]["n"] == 1 and G.recent("live", "end20", "A", 12)["all"]["n"] == 2
     gu = G.grade(lab, sigs, mid, "up")
     assert gu["pick"] and gu["pick"][0]["key"] == "cmf126"
     te = gu["grades"]["test"]

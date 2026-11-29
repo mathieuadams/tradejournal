@@ -309,7 +309,9 @@ def run_job(sub, prog, deadline, on="end5"):
     picks = store.get_json(_key(sub) + "_picks") or {}           # the grade of each horizon ranked on, for the live list
     picks[on] = _r({"at": res["at"], "up": res["gradeUp"], "down": res["gradeDown"]})
     store.put_json(_key(sub) + "_picks", picks)
-    store.put_json(_key(sub) + "_rel", {"cols": ["sym", "day0", "timing", "gap", "gapX", "class", "score"] + RUNS, "rows": _r(rel)})
+    relj = {"cols": ["sym", "day0", "timing", "gap", "gapX", "class", "score"] + RUNS, "rows": _r(rel), "at": res["at"], "on": on}
+    store.put_json(_key(sub) + "_rel", relj)
+    store.put_json(_key(sub) + "_rel_" + on, relj)              # per horizon ranked on: the recent check uses its grades
     return True
 
 
@@ -365,6 +367,51 @@ def apply(sub, rows, study_rows=None):
             r["grSide"] = "long" if side == "up" else "short"
             r["grBest"] = min(v["grade"] for v in out.values())
     return rows
+
+
+def recent(sub, on="end20", grades="ABC", months=3, side="both"):
+    """How the chosen grades (of the run ranked on `on`) did over the last `months` months: every release graded with
+    the picks of that run (cut on the train half: the recent months are out of sample), the runs net of the benchmark.
+    {"from", "to", "on", "all": stats, "bySide", "byGrade", "byMonth", "trades"}."""
+    from datetime import date, timedelta
+    rel = store.get_json(_key(sub) + "_rel_" + on) or (lambda x: x if x and x.get("on") == on else None)(store.get_json(_key(sub) + "_rel"))
+    if not rel or not rel.get("rows"):
+        raise BadRequest(f"Run Gap & run ranked on {HORIZONS.get(on, on)} first.")
+    cols = rel["cols"]
+    ix = {c: i for i, c in enumerate(cols)}
+    last = max(r[ix["day0"]] for r in rel["rows"])
+    frm = (date.fromisoformat(last) - timedelta(days=int(round(months * 30.44)))).isoformat()
+    G = lambda sc: None if sc is None else "A" if sc >= 2 else "B" if sc == 1 else "C" if sc == 0 else "D"
+    want = set(grades.upper())
+    trades = []
+    for r in rel["rows"]:
+        if r[ix["day0"]] <= frm:
+            continue
+        g = G(r[ix["score"]])
+        sd = "long" if r[ix["gap"]] > 0 else "short"
+        if g not in want or (side != "both" and sd != side):
+            continue
+        trades.append({"sym": r[ix["sym"]], "day0": r[ix["day0"]], "timing": r[ix["timing"]], "side": sd, "grade": g, "gap": r[ix["gap"]],
+                       "gapX": r[ix["gapX"]], "class": r[ix["class"]], **{m: r[ix[m]] for m in RUNS if m in ix}})
+    trades.sort(key=lambda t: t["day0"], reverse=True)
+
+    def st(ts):
+        o = {"n": len(ts)}
+        for m in RUNS:
+            v = [t[m] for t in ts if t.get(m) is not None]
+            o[m] = sum(v) / len(v) if v else None
+            if m in ("run0", "end5", "end20"):
+                o[m + "N"] = len(v)
+                o[m + "Pos"] = sum(1 for x in v if x > 0) / len(v) if v else None
+                o[m + "Sum"] = sum(v) if v else None
+        return o
+    by_month = {}
+    for t in trades:
+        by_month.setdefault(t["day0"][:7], []).append(t)
+    return _r({"on": on, "label": HORIZONS.get(on, on), "grades": "".join(sorted(want)), "months": months, "side": side, "from": frm, "to": last,
+               "at": rel.get("at"), "all": st(trades), "bySide": {k: st([t for t in trades if t["side"] == k]) for k in ("long", "short")},
+               "byGrade": {g: st([t for t in trades if t["grade"] == g]) for g in sorted(want)},
+               "byMonth": [{"month": k, **st(v)} for k, v in sorted(by_month.items(), reverse=True)], "trades": trades[:500]})
 
 
 def view(sub, rel=False):

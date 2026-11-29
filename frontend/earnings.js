@@ -341,9 +341,40 @@ async function enGrLoad() {
     ${r.before.rows.slice(0, 15).map(x => `<tr><td>${esc(x.label)}${x.market ? ' <span class="dim">(market)</span>' : ''} <span class="dim mono" style="font-size:11px">cuts ${fx(x.cuts[0])} / ${fx(x.cuts[1])}</span></td>${x.th.map(t => `<td class="r">big ↑ ${pc(t.up, 0)} · big ↓ ${pc(t.dn, 0)}<br><span class="dim">|gap| ${pc(t.size, 1)} · ${fx(t.gx)}×</span></td>`).join('')}<td class="r ${cls_(x.bigSpread)}">${pc(x.bigSpread, 1)}</td><td>${ok(x)}</td></tr>`).join('')}</tbody></table></div>`;
   const runT = (rows, side) => `<div class="bd"><b>After the open, ${side}: how far it runs</b> <span class="dim">— on ${esc((GR_M.find(m => m[0] === r.on) || [r.on, r.on])[1])}, by thirds of each signal</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Signal</th><th class="r">Low third</th><th class="r">Middle</th><th class="r">High third</th><th class="r">High − low</th><th class="r">t</th><th></th></tr></thead><tbody>
     ${rows.slice(0, 15).map(x => `<tr><td>${esc(x.label)}${x.market ? ' <span class="dim">(market — not graded)</span>' : ''} <span class="dim mono" style="font-size:11px">cuts ${fx(x.cuts[0])} / ${fx(x.cuts[1])}</span></td>${x.th.map(t => `<td class="r"><span class="${cls_(t[r.on])}">${pc(t[r.on])}</span> <span class="dim">(${pc(t.pos, 0)} +)</span><br><span class="dim">open→close ${pc(t.run0)} · best 20 ${pc(t.mfe20)}</span></td>`).join('')}<td class="r ${cls_(x.spread)}">${pc(x.spread)}</td><td class="r">${x.t ?? '—'}</td><td>${ok(x)}</td></tr>`).join('')}</tbody></table></div>`;
-  el.innerHTML = head + cls + grade(r.gradeUp, 'up gaps') + grade(r.gradeDown, 'down gaps') + bef + runT(r.up, 'up gaps') + runT(r.down, 'down gaps') +
+  const R = S.en.grRec || (S.en.grRec = { grades: 'A', months: 3, on: 'end20', side: 'both' });
+  const recBox = `<div class="bd" style="display:flex;gap:12px;flex-wrap:wrap;align-items:end;border-top:1px solid var(--line2)"><b>Recent check</b>
+      <span>${'ABCD'.split('').map(g => `<label style="margin-right:6px"><input type="checkbox" data-grg="${g}" ${R.grades.includes(g) ? 'checked' : ''}> ${g}</label>`).join('')}</span>
+      <label class="f">Last<select id="grr-m">${[1, 3, 6, 12].map(m => `<option value="${m}" ${+R.months === m ? 'selected' : ''}>${m} month${m > 1 ? 's' : ''}</option>`).join('')}</select></label>
+      <label class="f">Grade of<select id="grr-on">${[['run0', 'day 0'], ['end5', '5 sessions'], ['end20', '20 sessions'], ['mfe5', 'best, 5'], ['mfe20', 'best, 20']].map(([k, l]) => `<option value="${k}" ${R.on === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="f">Side<select id="grr-side">${[['both', 'long + short'], ['long', 'long (gap up)'], ['short', 'short (gap down)']].map(([k, l]) => `<option value="${k}" ${R.side === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <button class="btn primary" data-en="grr-run">Show</button></div><div id="en-gr-rec"></div>`;
+  el.innerHTML = head + recBox + cls + grade(r.gradeUp, 'up gaps') + grade(r.gradeDown, 'down gaps') + bef + runT(r.up, 'up gaps') + runT(r.down, 'down gaps') +
     `<p class="note" style="padding:6px 16px 12px">${r.net ? 'Runs are net of the benchmark (its move from its own day-0 open over the same span), so a market rally or sell-off is taken out; "raw" columns are the stock alone. t counts each date once (releases on the same day move together). Market signals are shown but never picked for the grade. ' : '<b>An older run: not net of the benchmark — run again.</b> '}Runs are measured in the gap's direction from the day-0 open (a long after an up gap, a short after a down gap): positive = the move kept going. "Best" = the most favorable price reached, "worst" = the most adverse (both from the daily highs and lows). Before the release uses only what is known the evening before (no surprise, guidance or call); after the open adds those and the gap itself. Options-flow signals count only for releases since Dec 2023 (once downloaded above). The grade: up to ${4} signals that are significant on the train half (|t| ≥ 2), cut into thirds on the train half; +1 per signal in its good third, −1 in its bad third; A ≥ 2, B = 1, C = 0, D < 0. The test columns are out of sample.</p>`;
   if (run) setTimeout(enGrLoad, 4000);
+}
+async function enGrRec() {
+  const el = $('#en-gr-rec'); if (!el) return;
+  const R = S.en.grRec;
+  R.grades = [...document.querySelectorAll('[data-grg]')].filter(c => c.checked).map(c => c.dataset.grg).join('') || 'A';
+  R.months = +($('#grr-m') || {}).value || 3; R.on = ($('#grr-on') || {}).value || 'end20'; R.side = ($('#grr-side') || {}).value || 'both';
+  el.innerHTML = '<div class="bd dim">Loading…</div>';
+  let v;
+  try { v = await api(`/fund/gaprun/recent?grades=${R.grades}&months=${R.months}&on=${R.on}&side=${R.side}`); }
+  catch (e) { el.innerHTML = `<div class="bd loss">${esc(e.message)}</div>`; return; }
+  el.innerHTML = enGrRecHtml(v);
+}
+function enGrRecHtml(v) {
+  const pc = (x, k = 2) => x == null ? '—' : (x > 0 ? '+' : '') + (x * 100).toFixed(k) + '%';
+  const c3 = (o, m) => `<td class="r ${cls_(o[m])}">${pc(o[m])} <span class="dim" style="font-size:11px">${o[m + 'Pos'] == null ? '' : (o[m + 'Pos'] * 100).toFixed(0) + '% + · ' + o[m + 'N']}</span></td>`;
+  const row = (name, o) => `<tr><td>${name}</td><td class="r">${o.n}</td>${c3(o, 'run0')}${c3(o, 'end5')}${c3(o, 'end20')}<td class="r">${pc(o.raw20)}</td><td class="r">${pc(o.mfe20)}</td><td class="r loss">${o.mae20 == null ? '—' : '−' + (o.mae20 * 100).toFixed(2) + '%'}</td><td class="r ${cls_(o.end20Sum)}">${pc(o.end20Sum, 1)}</td></tr>`;
+  const head = `<thead><tr><th></th><th class="r">Trades</th><th class="r">Day 0 open→close vs SPY</th><th class="r">5 sessions vs SPY</th><th class="r">20 sessions vs SPY</th><th class="r">20 sessions raw</th><th class="r">Best, 20</th><th class="r">Worst, 20</th><th class="r">Sum, 20 vs SPY</th></tr></thead>`;
+  const a = v.all;
+  return `<div class="bd">Grades ${esc(v.grades)} of the ${esc(v.label)} run · releases ${esc(v.from)} → ${esc(v.to)} (out of sample: the grade's signals and cuts come from the train half) · ${v.side === 'both' ? 'long after an up gap, short after a down gap' : esc(v.side)}</div>
+    <div class="tbl-wrap"><table class="tbl">${head}<tbody>${row('<b>All selected</b>', a)}${v.side === 'both' ? row('Long (gap up)', v.bySide.long) + row('Short (gap down)', v.bySide.short) : ''}
+      ${Object.entries(v.byGrade).map(([g, o]) => row('Grade ' + g, o)).join('')}</tbody></table></div>
+    <div class="tbl-wrap"><table class="tbl">${head.replace('<th></th>', '<th>Month</th>')}<tbody>${v.byMonth.map(m => row(esc(m.month), m)).join('')}</tbody></table></div>
+    <details style="padding:0 16px 10px"><summary class="dim">${v.trades.length} trades</summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ticker</th><th>Day 0</th><th>Side</th><th>Grade</th><th class="r">Gap</th><th class="r">× usual</th><th class="r">Day 0 vs SPY</th><th class="r">5 vs SPY</th><th class="r">20 vs SPY</th><th class="r">Best 20</th><th class="r">Worst 20</th></tr></thead><tbody>
+      ${v.trades.map(t => `<tr><td>${esc(t.sym)}</td><td class="mono">${esc(t.day0)}</td><td>${esc(t.side)}</td><td><b>${esc(t.grade)}</b></td><td class="r ${cls_(t.gap)}">${pc(t.gap, 1)}</td><td class="r">${t.gapX == null ? '—' : t.gapX.toFixed(1)}</td><td class="r ${cls_(t.run0)}">${pc(t.run0)}</td><td class="r ${cls_(t.end5)}">${pc(t.end5)}</td><td class="r ${cls_(t.end20)}">${pc(t.end20)}</td><td class="r">${pc(t.mfe20)}</td><td class="r loss">${t.mae20 == null ? '—' : '−' + (t.mae20 * 100).toFixed(1) + '%'}</td></tr>`).join('')}</tbody></table></div></details>`;
 }
 function cls_(x) { return x == null ? '' : x > 0 ? 'win' : x < 0 ? 'loss' : ''; }
 async function enGrCsv() {
@@ -810,6 +841,7 @@ document.addEventListener('click', async e => {
       case 'real-full': return enRealFull(el);
       case 'gr-run': el.disabled = true; await api('/fund/gaprun', { method: 'POST', body: { on: ($('#gr-on') || {}).value || 'end5' } }); toast('Gap & run: working…'); setTimeout(enGrLoad, 1500); el.disabled = false; return;
       case 'gr-csv': await enGrCsv(); return;
+      case 'grr-run': await enGrRec(); return;
       case 'flow-run': el.disabled = true; await api('/fund/earnflow', { method: 'POST', body: {} }); toast('Downloading the options before each release…'); setTimeout(enFlowLoad, 1500); el.disabled = false; return;
       case 'real-run': el.disabled = true; await api('/fund/backtest/real', { method: 'POST', body: { cfg: S.en.bt } }); toast('Pricing the C / D trades with real options…'); setTimeout(enRealLoad, 1500); el.disabled = false; return;
       case 'real-csv': { const v = (S.enReal || {}).view; if (!v) return;

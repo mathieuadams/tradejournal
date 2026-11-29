@@ -946,6 +946,16 @@ def fund_gaprun_view(sub, claims, body, q):
     return gaprun.view(sub, rel=bool(q.get("rel")))
 
 
+@route("GET", "/fund/gaprun/recent")
+def fund_gaprun_recent(sub, claims, body, q):
+    import gaprun
+    try:
+        months = float(q.get("months") or 3)
+    except ValueError:
+        raise BadRequest("months: a number.")
+    return gaprun.recent(sub, q.get("on") or "end20", q.get("grades") or "ABC", months, q.get("side") or "both")
+
+
 @route("POST", "/fund/gaprun")
 def fund_gaprun_run(sub, claims, body, q):
     import gaprun
