@@ -102,7 +102,7 @@ function uoMineHtml(r) {
   const rows = r.rules.map((x, i) => { const ok = best != null && x.tVsAll > best && (x.testVsAll || 0) >= 2;
     return `<tr${ok ? ' style="background:rgba(34,197,94,.08)"' : ''}><td>${i + 1}</td><td style="font-size:12px;line-height:1.5">${x.rule.map(cond).join('<br>+ ')}</td>${st(x.train)}<td class="r"><b>${x.tVsAll}</b></td>${st(x.test)}<td class="r ${(x.testVsAll || 0) >= 2 ? 'gain' : ''}"><b>${x.testVsAll ?? '—'}</b></td><td>${ok ? '✓ above chance, holds on test' : ''}</td></tr>`; }).join('');
   const b = r.base;
-  return `<section class="panel"><div class="hd"><h2>Edge finder · ${r.cfg.side === 'put' ? 'puts' : 'calls'} · ${esc(r.outLabel)}</h2><span class="dim" style="font-size:13px">${r.contracts.toLocaleString('en-US')} contracts · ${esc(r.from)} → ${esc(r.to)} · test from ${esc(r.split)} · ${r.rulesTried.toLocaleString('en-US')} rules tried · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
+  return `<section class="panel"><div class="hd"><h2>Edge finder · ${r.cfg.side === 'put' ? 'puts' : 'calls'} · ${esc(r.outLabel)}</h2><button class="btn sm" data-uo="minecsv" style="margin-left:8px">Export for review (CSV)</button><span class="dim" style="font-size:13px">${r.contracts.toLocaleString('en-US')} contracts · ${esc(r.from)} → ${esc(r.to)} · test from ${esc(r.split)} · ${r.rulesTried.toLocaleString('en-US')} rules tried · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
       <div class="bd">Every contract: train ${val(b.train.avg)} (t ${b.train.t ?? '—'}, ${b.train.n.toLocaleString('en-US')} stock-days) · test ${val(b.test.avg)} (t ${b.test.t ?? '—'}). <b>Chance:</b> the best rule on shuffled outcomes reached t ${ch.length ? ch.join(' / ') : '—'} — a rule's "t vs all" must clear ${best != null ? best : 'that'} to mean anything.</div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Rule (ranges from the train days)</th><th class="r">Train stock-days</th><th class="r">Avg</th><th class="r">Win</th><th class="r">t</th><th class="r">t vs all</th><th class="r">Test stock-days</th><th class="r">Avg</th><th class="r">Win</th><th class="r">t</th><th class="r">t vs all</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
@@ -132,7 +132,7 @@ function uoRevHtml(r) {
     <td class="r">${t.pl && t.pl.reach2 != null ? pc(t.pl.reach2) + ' / ' + pc(t.pl.reach5) : '—'}</td>
     <td class="r ${cls(g(t.pl))}"><b>${$m(g(t.pl))}</b></td><td class="r"><span class="${cls(g(t.plTrain))}">${$m(g(t.plTrain))}</span> / <span class="${cls(g(t.plTest))}">${$m(g(t.plTest))}</span></td></tr>`).join('');
   const jl = r.jumps.slice().reverse().slice(0, 200).map(x => `<tr><td><b>${esc(x.sym)}</b></td><td class="mono">${esc(x.day)}</td><td class="r ${cls(x.move)}">${pc(x.move)}</td><td class="r">$${x.S.toFixed(2)}</td><td class="r">${v(x.farVol)}</td><td class="r">${pc(x.farShare, 0)}</td><td class="r">$${v(x.farPrem)}</td><td class="r">${x.ladder}</td><td class="r">${v(x.farVolOi)}</td><td class="r">${pc(x.otmAsk, 0)}</td><td class="r">${pc(x.sideShare, 0)}</td><td class="r">${x.pl ? x.pl.bestX + '×' : '—'}</td><td class="r ${x.pl ? cls(x.pl.hold) : ''}">${x.pl ? $m(x.pl.hold) : '—'}</td><td>${x.top ? `${esc(x.top[0])} ${x.top[1]} · ${v(x.top[2])} vs OI ${v(x.top[3])} · $${x.top[4]}` : ''}</td></tr>`).join('');
-  return `<section class="panel"><div class="hd"><h2>Before the jumps · ${r.cfg.side === 'put' ? 'down' : 'up'} ≥ ${pc(r.cfg.jump, 0)}</h2><span class="dim" style="font-size:13px">${r.nJumps} jumps (not earnings) · ${r.nCtrl} control days · ${r.stocks} stocks · ${esc(r.first)} → ${esc(r.last)} · jump days are ${pc(r.base, 2)} of all stock-days${r.denied ? ` · ${r.denied} too old for your plan` : ''} · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
+  return `<section class="panel"><div class="hd"><h2>Before the jumps · ${r.cfg.side === 'put' ? 'down' : 'up'} ≥ ${pc(r.cfg.jump, 0)}</h2><button class="btn sm" data-uo="revcsv" style="margin-left:8px">Export for review (CSV)</button><span class="dim" style="font-size:13px">${r.nJumps} jumps (not earnings) · ${r.nCtrl} control days · ${r.stocks} stocks · ${esc(r.first)} → ${esc(r.last)} · jump days are ${pc(r.base, 2)} of all stock-days${r.denied ? ` · ${r.denied} too old for your plan` : ''} · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
       <div class="bd"><b>The money test:</b> on each flagged day, $1,000 split over its (up to 3) largest far, cheap, bought contracts at their average fill, held to expiry (payoff from the stock's close); ordinary days weighted to their real frequency (each control day stands for ${r.w} ordinary days). Every day with any far, cheap, bought contract: ${Object.keys(EXL).map(e => `${EXL[e]} <b class="${cls(g(r.plAny, e))}">${$m(g(r.plAny, e))}</b>`).join(' · ')} per $1,000${r.plAny && r.plAny.reach2 != null ? ` · reached 2× at some point on ${pc(r.plAny.reach2)} of days, 5× on ${pc(r.plAny.reach5)}` : ''}.
       <div style="margin-top:8px"><label class="f" style="display:inline-flex">Exit for the table<select data-uoexit>${Object.entries(EXL).map(([k, l]) => `<option value="${k}"${k === E ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
       <div class="dim" style="font-size:12px;margin-top:6px">Path from the stock's daily bars: a contract's value at a day's high (calls) or low (puts) is taken as its intrinsic value there — a floor, since time value is left out, so a take-profit really fills at least that early. "Best moment" sells at the best intraday point: the ceiling, perfect timing. A flag is worth trading only if the P/L is positive on both the train and test days.</div></div>
@@ -140,7 +140,7 @@ function uoRevHtml(r) {
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Before jumps</th><th class="r">Ordinary days</th><th class="r">Jumps, 90th</th><th class="r">Ordinary, 90th</th></tr></thead><tbody>${comp}</tbody></table></div></section>
     <section class="panel" style="margin-top:12px"><div class="hd"><h2>Which flag works</h2><span class="dim" style="font-size:12px">highest lift first · a lift that holds on the train and test days is the one to trust · hit rate = the share of flags followed by a jump, at the real frequency of jumps</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Threshold</th><th class="r">Jumps flagged</th><th class="r">Ordinary days flagged</th><th class="r">Lift</th><th class="r">Train / test lift</th><th class="r">Hit rate</th><th class="r">Reached 2× / 5× at some point</th><th class="r">P/L per flag ($1,000) · ${esc(EXL[E])}</th><th class="r">Train / test</th></tr></thead><tbody>${tab}</tbody></table></div></section>
-    <section class="panel" style="margin-top:12px"><div class="hd"><h2>The jumps and the day before</h2><span class="dim" style="font-size:13px">the latest ${Math.min(200, r.jumps.length)}</span></div>
+    <section class="panel" style="margin-top:12px"><div class="hd"><h2>The jumps and the day before</h2><span class="dim" style="font-size:13px">the latest ${Math.min(200, r.jumps.length)} of ${r.jumps.length.toLocaleString('en-US')} (all in the export)</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Stock</th><th>Jump day</th><th class="r">Move</th><th class="r">Price before</th><th class="r">Far contracts</th><th class="r">Far share</th><th class="r">Far premium</th><th class="r">Ladder</th><th class="r">Far vol ÷ OI</th><th class="r">OTM ask</th><th class="r">Side share</th><th class="r">Best reached</th><th class="r">Held to expiry ($1,000)</th><th>Most traded contract</th></tr></thead><tbody>${jl}</tbody></table></div></section>`;
 }
 
@@ -231,10 +231,47 @@ document.addEventListener('click', async ev => {
     if (a === 'today') { el.disabled = true; el.textContent = 'Downloading…'; S.uo.list = await api('/uoa/list', { method: 'POST', body: {} }); return uoLoad(); }
     if (a === 'mine') { el.disabled = true; await api('/uoa/mine', { method: 'POST', body: { cfg: U.mcfg } }); toast('Edge finder started.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'rev') { el.disabled = true; await api('/uoa/rev', { method: 'POST', body: { cfg: U.rcfg } }); toast('Study started: one Unusual Whales request per stock-day, in the background.'); setTimeout(uoLoad, 1500); return; }
+    if (a === 'revcsv' || a === 'minecsv') {
+      const q = v => v == null ? '' : typeof v === 'object' ? q(JSON.stringify(v)) : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+      const out = [];
+      if (a === 'revcsv') {
+        const r = U.rv && U.rv.res; if (!r) return;
+        const E = r.exits || ['hold'];
+        out.push('# PARAMETERS', 'parameter,value', ...Object.entries(r.cfg).map(([k, v]) => q(k) + ',' + q(v)),
+          '', '# SUMMARY', 'figure,value', ...[['jumps', r.nJumps], ['control_days', r.nCtrl], ['stocks', r.stocks], ['from', r.first], ['to', r.last], ['test_from', r.split],
+            ['jump_share_of_stock_days', r.base], ['control_weight', r.w], ['too_old_for_plan', r.denied]].map(([k, v]) => q(k) + ',' + q(v)),
+          '', '# ANY DAY WITH FAR CHEAP BOUGHT CONTRACTS: P/L PER $1,000', 'exit,pl', ...E.map(e => q(e) + ',' + q(r.plAny && r.plAny[e])),
+          'reached_2x,' + q(r.plAny && r.plAny.reach2), 'reached_5x,' + q(r.plAny && r.plAny.reach5),
+          '', '# THE DAY BEFORE: JUMPS VS ORDINARY DAYS', 'measure,key,days_with_it,jumps_median,ordinary_median,jumps_p90,ordinary_p90',
+          ...r.measures.map(m => [m.label, m.key, m.have, m.jumps, m.ctrl, m.jumpsP90, m.ctrlP90].map(q).join(',')),
+          '', '# WHICH FLAG WORKS', ['measure', 'key', 'threshold', 'jumps_flagged', 'ordinary_flagged', 'lift', 'lift_train', 'lift_test', 'hit_rate', 'reached_2x', 'reached_5x',
+            ...E.flatMap(e => ['pl_' + e, 'pl_' + e + '_train', 'pl_' + e + '_test'])].join(','),
+          ...r.table.map(t => [t.label, t.key, t.at, t.jumps, t.ctrl, t.lift, t.liftTrain, t.liftTest, t.precision, t.pl && t.pl.reach2, t.pl && t.pl.reach5,
+            ...E.flatMap(e => [t.pl && t.pl[e], t.plTrain && t.plTrain[e], t.plTest && t.plTest[e]])].map(q).join(',')));
+        const keys = ['sym', 'day', 'pday', 'move', 'S', 'farVol', 'farShare', 'farPrem', 'ladder', 'farVolOi', 'otmAsk', 'otmVolOi', 'sideShare', 'otmSweep', 'farRel', 'premRel', 'volRel', 'askRel'];
+        out.push('', '# THE JUMPS AND THE DAY BEFORE (' + r.jumps.length + ')', [...keys, 'best_reached_x', 'best_close_x', ...E.map(e => 'pl_' + e), 'top_contract_exp', 'top_strike', 'top_volume', 'top_oi', 'top_avg_price'].join(','));
+        r.jumps.forEach(x => out.push([...keys.map(k => x[k]), x.pl && x.pl.bestX, x.pl && x.pl.bestCloseX, ...E.map(e => x.pl && x.pl[e]), ...(x.top || ['', '', '', '', ''])].map(q).join(',')));
+        var name = `before_the_jumps_${r.cfg.side}_${(r.last || '').slice(0, 10)}.csv`;
+      } else {
+        const r = U.mv && U.mv.res; if (!r) return;
+        out.push('# PARAMETERS', 'parameter,value', ...Object.entries(r.cfg).map(([k, v]) => q(k) + ',' + q(v)),
+          '', '# SUMMARY', 'figure,value', ...[['outcome', r.outLabel], ['contracts', r.contracts], ['train_contracts', r.trainN], ['test_contracts', r.testN], ['from', r.from], ['to', r.to],
+            ['test_from', r.split], ['rules_tried', r.rulesTried], ['chance_best_t', (r.chance || []).join(' / ')],
+            ['all_train_avg', r.base.train.avg], ['all_train_t', r.base.train.t], ['all_test_avg', r.base.test.avg], ['all_test_t', r.base.test.t]].map(([k, v]) => q(k) + ',' + q(v)),
+          '', '# FIFTHS (cut points from the train days)', 'measure,key,p20,p40,p60,p80', ...Object.entries(r.cuts).map(([k, c]) => [r.labels[k], k, ...(c || [])].map(q).join(',')),
+          '', '# RULES', 'rank,rule,t_vs_all_train,train_stock_days,train_contracts,train_avg,train_win,train_t,test_stock_days,test_contracts,test_avg,test_win,test_t,t_vs_all_test');
+        r.rules.forEach((x, i) => out.push([i + 1, x.rule.map(([k, l]) => `${r.labels[k]}: ${l}`).join(' + '), x.tVsAll, x.train.n, x.train.contracts, x.train.avg, x.train.win, x.train.t,
+          x.test.n, x.test.contracts, x.test.avg, x.test.win, x.test.t, x.testVsAll].map(q).join(',')));
+        var name = `edge_finder_${r.cfg.side}_${r.cfg.outcome}_${(r.to || '').slice(0, 10)}.csv`;
+      }
+      const b = new Blob([out.join('\n')], { type: 'text/csv' }), l = document.createElement('a');
+      l.href = URL.createObjectURL(b); l.download = name; l.click(); URL.revokeObjectURL(l.href);
+      return;
+    }
     if (a === 'jcsv') {
       const r = U.v && U.v.res; if (!r) return;
       const q = v => v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-      const keys = ['day', 'sym', 'S', 'K', 'exp', 'td', 'otm', 'dist', 'px', 'vol', 'oi', 'volOi', 'ask', 'prem', 'er', 'Sx', 'mult', 'best'];
+      const keys = ['day', 'sym', 'S', 'K', 'exp', 'td', 'otm', 'dist', 'px', 'vol', 'oi', 'volOi', 'ask', 'prem', 'er', 'Sx', 'mult', 'bestX', 'best'];
       const out = ['# PARAMETERS', 'parameter,value', ...Object.entries(r.cfg).map(([k, v]) => q(k) + ',' + q(v)), '', '# FLAGGED CONTRACTS', keys.join(',')];
       r.trades.forEach(x => out.push(keys.map(k => q(x[k])).join(',')));
       const b = new Blob([out.join('\n')], { type: 'text/csv' }), l = document.createElement('a');

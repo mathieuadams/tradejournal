@@ -426,7 +426,7 @@ def result(c, ev, done, cal):
     return {"cfg": c, "at": iso(now_ny()), "nJumps": len(J), "nCtrl": len(C), "denied": denied, "base": round(base, 5), "split": split, "plAny": allpl,
             "w": round(w, 2),
             "stocks": len(syms), "measures": comp, "table": tab[:80],
-            "exits": EXITS, "jumps": [{k: v for k, v in x.items() if k != "far"} for x in sorted(J, key=lambda x: x["day"])[-400:]], "first": min((x["day"] for x in rows), default=None),
+            "exits": EXITS, "jumps": [{k: v for k, v in x.items() if k != "far"} for x in sorted(J, key=lambda x: x["day"])], "first": min((x["day"] for x in rows), default=None),
             "last": max((x["day"] for x in rows), default=None)}
 
 
