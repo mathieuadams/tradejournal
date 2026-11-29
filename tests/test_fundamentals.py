@@ -1114,6 +1114,17 @@ def test_gaprun():
     up2 = G.run_table(lab, G.signals(rows), mid, "up")
     assert any(x["key"] == "spy63" and x["market"] for x in up2)
     assert G.grade(lab, G.signals(rows), mid, "up")["pick"][0]["key"] == "cmf126"
+    import store
+    import space
+    gg = G.grade(lab, G.signals(rows), mid, "up")
+    store.put_json(G._key("live") + "_picks", G._r({"end5": {"at": "x", "up": {k: v for k, v in gg.items() if k != "scoreOf"}, "down": {"pick": []}}}))
+    space.set("spy")
+    live = [{"sym": "S1", "day0": "2030-01-02", "gap": 0.08, "cmf126": 0.9}, {"sym": "S1", "day0": "2030-01-02", "gap": 0.08, "cmf126": -0.9},
+            {"sym": "S2", "day0": "2030-01-02", "gap": -0.05, "cmf126": 0.9}, {"sym": "S3", "day0": "2030-01-02"}]
+    G.apply("live", live, rows)
+    assert live[0]["gr"]["end5"]["score"] > live[1]["gr"]["end5"]["score"] and live[0]["grBest"] < live[1]["grBest"], (live[0]["gr"], live[1]["gr"])
+    assert live[0]["gr"]["end5"]["test"]["n"] and live[0]["gapX"] > 0 and live[0]["grSide"] == "long"
+    assert "gr" not in live[2] and "gr" not in live[3]                    # no down-gap grade picked; no gap yet
     gu = G.grade(lab, sigs, mid, "up")
     assert gu["pick"] and gu["pick"][0]["key"] == "cmf126"
     te = gu["grades"]["test"]

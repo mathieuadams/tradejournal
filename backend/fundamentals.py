@@ -1725,6 +1725,10 @@ def today_list(sub, day, prog=None, deadline=None):
     pdays = [d for d in sorted(mctx) if d < day]
     market = {**mctx[pdays[-1]], "asOf": pdays[-1], "regime": regime_of(mctx[pdays[-1]])} if pdays else None
     c_alp = alpaca.creds(sub)
+    srows = (store.get_json(f"{space.pre(sub)}/study_rows") or {}).get("rows") or []
+    own_rows = {}
+    for x in sorted((x for x in srows if x.get("day0")), key=lambda x: x["day0"]):
+        own_rows.setdefault(x["sym"], []).append(x)
     rows, notes = [], []
     seen = set()
     for n, r in enumerate(cal):
@@ -1779,6 +1783,20 @@ def today_list(sub, day, prog=None, deadline=None):
                 notes.append(f"{s} call: {str(ex)[:80]}")
             _tx_fields(e, [i for i in items if i["date"] <= day])
             e["callBeforeOpen"] = timing == "amc"
+            e["day0"] = day
+            try:                                       # the rest of the study's signals: valuation, buybacks, own history
+                e.update({k2: v for k2, v in _ratio_fields(fmp.ratios(sub, s), r["date"]).items() if v is not None})
+            except Exception as ex:
+                notes.append(f"{s} ratios: {str(ex)[:60]}")
+            co = cached(s)
+            if co:
+                cut = (_d(r["date"]) - timedelta(days=60)).isoformat()
+                pq = next((q for q in reversed(co.get("quarters") or []) if q["end"] <= cut), None)
+                if pq:
+                    e.update({k2: v for k2, v in buyback_fields({}, pq, bars[base][4]).items() if k2 in ("bbYield", "bbGrowth", "shrYoY") and v is not None})
+            past_ = [x for x in own_rows.get(s, []) if x.get("r1ab") is not None and x["day0"] < day][-12:]
+            if past_:
+                e["ownAbs"] = sum(abs(x["r1ab"]) for x in past_) / len(past_)
             e["setup"] = setup_of(e)
             if mdl.get("ref"):
                 snap = model.rank_snapshot(e, mdl["ref"])
@@ -1795,7 +1813,12 @@ def today_list(sub, day, prog=None, deadline=None):
             rows.append(e)
         except Exception as ex:
             notes.append(f"{s}: {str(ex)[:100]}")
-    rows.sort(key=lambda x: (x.get("flag") is None, -(abs(x.get("gap") or 0))))
+    try:                                               # the Gap & run grade (after the open: the gap is known)
+        import gaprun
+        gaprun.apply(sub, rows, srows)
+    except Exception as ex:
+        notes.append(f"grade: {str(ex)[:100]}")
+    rows.sort(key=lambda x: (x.get("grBest") or "Z", x.get("flag") is None, -(abs(x.get("gap") or 0))))
     calls = {t["key"]: {k: t.get(k) for k in ("verdict", "hit", "hitBase", "icQ", "spread", "n")} for t in mdl.get("targets") or [] if t.get("kind") == "call"}
     out = {"day": day, "at": iso(now_ny()), "bench": bench_sym, "rows": rows, "notes": notes[:30], "cuts": cuts, "models": calls, "market": market,
            "studyAt": sd.get("at")}

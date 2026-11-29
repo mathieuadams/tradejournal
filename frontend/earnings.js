@@ -213,6 +213,19 @@ function enRange(x) {
   const p = Math.max(0, Math.min(1, x.rangePos)) * 100;
   return `<span title="${pct(x.offLow)} above the 52w low · ${pct(x.offHigh)} from the 52w high" style="display:inline-flex;align-items:center;gap:6px"><span style="position:relative;display:inline-block;width:70px;height:6px;background:var(--line2);border-radius:3px"><i style="position:absolute;left:calc(${p.toFixed(0)}% - 4px);top:-2px;width:8px;height:10px;border-radius:2px;background:${p < 20 ? 'var(--sellT)' : p > 80 ? 'var(--buyT)' : 'var(--fg)'}"></i></span><span class="dim">${p.toFixed(0)}%</span></span>`;
 }
+function enGrCell(x) {                               // the Gap & run grade of each horizon, with what that grade did out of sample
+  if (!x.gr) return x.gap == null ? '<span class="dim">after the open</span>' : '<span class="dim">run Gap &amp; run</span>';
+  const P = { A: 'ok', B: '', C: 'dim', D: 'warn' };
+  const order = ['run0', 'end5', 'end20', 'mfe5', 'mfe20'];
+  const key = { run0: 'run0', end5: 'end5', end20: 'end20', mfe5: 'mfe5', mfe20: 'mfe20' };
+  const cell = Object.entries(x.gr).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])).map(([on, g]) => {
+    const t = g.test || {}, v = t[key[on]];
+    const tip = `${g.label}: grade ${g.grade} (score ${g.score})\n` + g.why.map(w => `${w[1] == null ? '·' : w[1] > 0 ? '+' : w[1] < 0 ? '−' : '0'} ${w[0]}${w[2] == null ? ' (n/a)' : ''}`).join('\n') +
+      `\nThis grade in the test half: ${t.n ?? 0} trades, ${g.label} ${v == null ? '—' : (v * 100).toFixed(2) + '%'}${on.startsWith('mfe') ? '' : ' vs bench'}, positive ${t.pos == null ? '—' : (t.pos * 100).toFixed(0) + '%'}, worst 20 sessions ${t.mae20 == null ? '—' : (t.mae20 * 100).toFixed(1) + '%'}`;
+    return `<span class="pill ${P[g.grade]}" title="${esc(tip)}"><b>${g.grade}</b> ${esc(on === 'run0' ? 'day 0' : on === 'end5' ? '5d' : on === 'end20' ? '20d' : on === 'mfe5' ? 'best 5d' : 'best 20d')}${v == null ? '' : ` <span class="${v > 0 ? 'gain' : 'loss'}">${v > 0 ? '+' : ''}${(v * 100).toFixed(1)}%</span>`}</span>`;
+  }).join(' ');
+  return `<span class="dim">${esc(x.grSide)}${x.gapClass ? ' · ' + ({ bigUp: 'big gap ↑', bigDn: 'big gap ↓', small: 'small gap' })[x.gapClass] : ''}</span><br>${cell}`;
+}
 function enTodayHtml(r) {
   if (!r.rows) return `<div class="panel"><div class="empty">No list for ${esc(r.day)} yet: <b>Build the list</b>.</div></div>`;
   const VER = { edge: ['ok', 'tested edge'], weak: ['', 'weak'], none: ['loss', 'no tested edge'] };
@@ -225,17 +238,17 @@ function enTodayHtml(r) {
       <div><div class="k">vs 200-day average</div><div class="v ${cls(r.market.spyVs200)}">${pct(r.market.spyVs200)}</div></div><div><div class="k">Daily volatility (20d)</div><div class="v">${pct(r.market.spyVol20, 2)}</div></div></div>
       <div class="note">History: after a 3-month market drop, top-fifth releases drifted +2.2% over 2 months; after a rising market, bottom-fifth releases lagged most (−1.0 to −1.4%). In a sharp selloff during the 2 months, the top fifth fell harder than the market.</div></div>` : ''}
     <div class="bd" style="padding-bottom:0"><div class="note">History: “bad news + gap up” (bottom-fifth score, gap above +2%) averaged −0.72% from the open to the close, down 58% of the time; “good news + gap down” (top fifth, gap below −2%) +0.39%. After the call model — ${mh || 'run the event study to train it'}.</div></div>
-    <div class="tbl-wrap"><table class="tbl" style="min-width:1450px"><thead><tr><th>Ticker</th><th>Release</th><th>Flag</th><th>Score</th><th class="r">EPS surp.</th><th class="r">Rev surp.</th><th class="r">Rev YoY</th><th class="r">YoY change</th>
+    <div class="tbl-wrap"><table class="tbl" style="min-width:1450px"><thead><tr><th>Ticker</th><th>Grade after the open</th><th>Release</th><th>Flag</th><th>Score</th><th class="r">EPS surp.</th><th class="r">Rev surp.</th><th class="r">Rev YoY</th><th class="r">YoY change</th>
       <th class="r">Call tone</th><th class="r">Tone change</th><th>Guidance</th><th class="r">Gap</th><th class="r">Open → now vs bench</th><th class="r">Model: open → close</th><th class="r">Model: 5 days</th><th class="r">1m before</th><th>52-week range</th><th class="r">Volume 6m</th><th class="r">Up-day vol. 6m</th><th class="r">Beta</th></tr></thead><tbody>
-    ${r.rows.map(x => `<tr><td><a class="name" href="#earnings" data-enco="${esc(x.sym)}">${esc(x.sym)}</a></td><td class="mono" style="white-space:nowrap">${esc(x.date)} ${esc(x.timing)}</td><td>${flag(x.flag)}</td><td>${band(x.scoreBand)}</td>
+    ${r.rows.map(x => `<tr><td><a class="name" href="#earnings" data-enco="${esc(x.sym)}">${esc(x.sym)}</a></td><td style="white-space:nowrap">${enGrCell(x)}</td><td class="mono" style="white-space:nowrap">${esc(x.date)} ${esc(x.timing)}</td><td>${flag(x.flag)}</td><td>${band(x.scoreBand)}</td>
       <td class="r ${cls(x.epsSurprise)}">${x.epsSurprise == null ? '—' : sgn(x.epsSurprise, 1, '%')}</td><td class="r ${cls(x.revSurprise)}">${x.revSurprise == null ? '—' : sgn(x.revSurprise, 1, '%')}</td>
       <td class="r ${cls(x.revYoY)}">${pct(x.revYoY)}</td><td class="r ${cls(x.revAccel)}">${pp(x.revAccel)}</td>
       <td class="r ${cls(x.txTone)}">${x.txTone == null ? '—' : x.txTone.toFixed(2)}${x.timing !== 'amc' && x.txTone != null ? ' <span class="dim" title="morning call: may end after the open">*</span>' : ''}</td><td class="r ${cls(x.txToneChg)}">${x.txToneChg == null ? '—' : (x.txToneChg > 0 ? '+' : '') + x.txToneChg.toFixed(2)}</td>
       <td>${x.txGuideDir ? esc(x.txGuideDir) : '—'}</td><td class="r ${cls(x.gap)}"><b>${pct(x.gap)}</b>${x.indicated ? ' <span class="dim" title="pre-market">pm</span>' : ''}</td><td class="r ${cls(x.o2cSoFar)}">${pct(x.o2cSoFar, 2)}</td>
       <td class="r ${cls(x.pred_o2c)}">${pct(x.pred_o2c, 2)}</td><td class="r ${cls(x.pred_after5)}">${pct(x.pred_after5, 2)}</td><td class="r ${cls(x.pre21ab)}">${pct(x.pre21ab)}</td><td>${enRange(x)}</td><td class="r ${x.volTrend126 > 1.15 ? 'gain' : x.volTrend126 < 0.87 ? 'dim' : ''}" title="2 months: ${x.volTrend42 == null ? '—' : x.volTrend42.toFixed(2) + '×'}">${x.volTrend126 == null ? '—' : x.volTrend126.toFixed(2) + '×'}</td>
-      <td class="r ${x.udVol126 > 0.52 ? 'gain' : x.udVol126 < 0.48 ? 'loss' : ''}">${x.udVol126 == null ? '—' : (x.udVol126 * 100).toFixed(0) + '%'}</td><td class="r">${x.beta == null ? '—' : x.beta.toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="20" class="dim">No release of the study universe reacts on this day.</td></tr>'}</tbody></table></div>
+      <td class="r ${x.udVol126 > 0.52 ? 'gain' : x.udVol126 < 0.48 ? 'loss' : ''}">${x.udVol126 == null ? '—' : (x.udVol126 * 100).toFixed(0) + '%'}</td><td class="r">${x.beta == null ? '—' : x.beta.toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="21" class="dim">No release of the study universe reacts on this day.</td></tr>'}</tbody></table></div>
     ${(r.notes || []).length ? `<div class="note" style="padding:8px 16px">${r.notes.map(esc).join(' · ')}</div>` : ''}
-    <div class="note" style="padding:8px 16px 14px">Score = the post-release score (EPS and revenue surprise, call tone, tone change, revenue acceleration) ranked against the last year's releases; growth from FMP's reported actuals. * a morning call may still be running at the open: the model ignores those call scores.</div></section>`;
+    <div class="note" style="padding:8px 16px 14px">Grade after the open = the Gap &amp; run grade of each horizon you ranked it on (run it on day 0, 5 and 20 sessions to get all three): long after an up gap, short after a down gap; A = in the good third of most of the picked signals, D = the bad third. The % next to each grade = what that grade did in the test half (out of sample, net of the benchmark); hover for the signals and the worst drawdown. The list is sorted best grade first. Options-flow signals aren't measured live, so a grade that uses them counts them as missing. Score = the post-release score (EPS and revenue surprise, call tone, tone change, revenue acceleration) ranked against the last year's releases; growth from FMP's reported actuals. * a morning call may still be running at the open: the model ignores those call scores.</div></section>`;
 }
 
 /* ---------- Strategy backtest ---------- */

@@ -306,8 +306,65 @@ def run_job(sub, prog, deadline, on="end5"):
            "classes": classes(lab), "before": before, "up": up[:40], "down": dn[:40],
            "gradeUp": {k: v for k, v in gu.items() if k != "scoreOf"}, "gradeDown": {k: v for k, v in gd.items() if k != "scoreOf"}}
     store.put_json(_key(sub), _r(res))
+    picks = store.get_json(_key(sub) + "_picks") or {}           # the grade of each horizon ranked on, for the live list
+    picks[on] = _r({"at": res["at"], "up": res["gradeUp"], "down": res["gradeDown"]})
+    store.put_json(_key(sub) + "_picks", picks)
     store.put_json(_key(sub) + "_rel", {"cols": ["sym", "day0", "timing", "gap", "gapX", "class", "score"] + RUNS, "rows": _r(rel)})
     return True
+
+
+HORIZONS = {"run0": "open → close", "end5": "5 sessions", "end20": "20 sessions", "mfe5": "best, 5 sessions", "mfe20": "best, 20 sessions"}
+
+
+def score_of(pick, row):
+    """(score, [[label, +1 / −1 / 0, value]]): +dir per signal in its good third, −dir in its bad third (train cuts)."""
+    s, why = 0, []
+    for p in pick:
+        v = _get(row, row, p["key"]) if p["key"] != "gapX" else row.get("gapX")
+        if v is None:
+            why.append([p["label"], None, None])
+            continue
+        d = p["dir"] if v >= p["cuts"][1] else -p["dir"] if v < p["cuts"][0] else 0
+        s += d
+        why.append([p["label"], d, v])
+    return s, why
+
+
+def apply(sub, rows, study_rows=None):
+    """Today's releases (after the open: the gap is known): the grade of each horizon the Gap & run study was ranked on,
+    with what that grade did in the test half (out of sample). Adds row["gr"] = {horizon: {...}} and row["grBest"]."""
+    picks = store.get_json(_key(sub) + "_picks") or {}
+    if not picks:
+        return rows
+    prev = {}
+    for r in study_rows or (store.get_json(f"{space.pre(sub)}/study_rows") or {}).get("rows") or []:
+        if r.get("day0") and isinstance(r.get("gap"), (int, float)):
+            prev.setdefault(r["sym"], []).append((r["day0"], abs(r["gap"])))
+    for r in rows:
+        g = r.get("gap")
+        if not isinstance(g, (int, float)) or not g:
+            continue
+        past = sorted(x for x in prev.get(r["sym"], []) if x[0] < (r.get("day0") or "9999"))[-8:]
+        med = sorted(v for _, v in past)[len(past) // 2] if len(past) >= MIN_PRIOR else None
+        if med:
+            r["gapX"] = abs(g) / med
+            r["gapClass"] = ("bigUp" if g > 0 else "bigDn") if r["gapX"] >= BIG else "small"
+        side = "up" if g > 0 else "down"
+        out = {}
+        for on, pk in picks.items():
+            gd = pk.get(side) or {}
+            if not gd.get("pick"):
+                continue
+            sc, why = score_of(gd["pick"], {**r, "gapX": r.get("gapX"), "absGap": abs(g)})
+            G = "A" if sc >= 2 else "B" if sc == 1 else "C" if sc == 0 else "D"
+            te = ((gd.get("grades") or {}).get("test") or {}).get(G) or {}
+            out[on] = {"grade": G, "score": sc, "why": why, "test": {k: te.get(k) for k in ("n", "run0", "end5", "end20", "mfe5", "mae5", "mfe20", "mae20", "pos")},
+                       "label": HORIZONS.get(on, on)}
+        if out:
+            r["gr"] = out
+            r["grSide"] = "long" if side == "up" else "short"
+            r["grBest"] = min(v["grade"] for v in out.values())
+    return rows
 
 
 def view(sub, rel=False):
