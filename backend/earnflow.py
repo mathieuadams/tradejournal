@@ -281,7 +281,7 @@ def summary(rows):
     out["rviHighIvr"], out["rviLowIvr"] = med(hi), med(lo)
     out["corr"] = corr(xs)
     for k in ("ofLean", "ofFarLean", "ofLeanZ", "ofFarLeanZ", "ofIvr", "ofNetGex", "ofCallWallImp", "ofPutWallImp", "ofIvRise10", "ofIvVsBase"):
-        ps = sorted((r[k], r) for r in xs if r.get(k) is not None)
+        ps = sorted(((r[k], r) for r in xs if r.get(k) is not None), key=lambda p: p[0])
         if len(ps) < 30:
             continue
         n = len(ps)
