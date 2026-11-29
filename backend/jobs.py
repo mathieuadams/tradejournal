@@ -172,6 +172,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="Whole market downloaded.")
+        elif job == "uoamine":                          # unusual options: the edge finder
+            import uoamine
+            if not uoamine.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Edge finder done.")
         elif job == "uoarev":                           # before the jumps: the option chains the day before
             import uoarev
             if not uoarev.run_job(sub, prog, dl):

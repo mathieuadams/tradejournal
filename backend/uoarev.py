@@ -29,7 +29,9 @@ MEASURES = [("farVol", "Far, cheap, bought: contracts"), ("farShare", "Far, chea
             ("farPrem", "Far, cheap, bought: premium ($)"), ("ladder", "Ladder: far strikes at >= 5× open interest"),
             ("farVolOi", "Far, cheap, bought: volume ÷ open interest"), ("otmAsk", "Out of the money: ask-side share"),
             ("otmVolOi", "Out of the money: volume ÷ open interest"), ("sideShare", "Side's share of all short-dated volume"),
-            ("otmSweep", "Out of the money: sweep share")]
+            ("otmSweep", "Out of the money: sweep share"), ("farRel", "Far, cheap, bought premium ÷ the stock's usual daily premium (20 d)"),
+            ("premRel", "Side's premium ÷ its 20-day average"), ("volRel", "Side's volume ÷ its 20-day average"),
+            ("askRel", "Side's ask-side volume ÷ its 20-day average")]
 
 
 def clean(cfg):
@@ -99,6 +101,62 @@ def chain_day(tok, sym, day, typ, max_dte):
     return out
 
 
+import threading
+_OV, _OVL = {}, threading.Lock()
+
+
+def ov_history(tok, sym):
+    """One fetch per stock per run (worker threads share it)."""
+    with _OVL:
+        lk = _OV.setdefault(sym, [threading.Lock(), None])
+    with lk[0]:
+        if lk[1] is None:
+            lk[1] = _ov_history(tok, sym)
+        return lk[1]
+
+
+def _ov_history(tok, sym):
+    """{date: [call vol, put vol, call ask vol, put ask vol, call premium, put premium]} — Unusual Whales options-volume,
+    500 trading days a request (then asked again with a date before the oldest, in case the endpoint takes one)."""
+    import uwhales
+    key = f"uoa/ov/{sym}"
+    hit = store.get_json(key, max_age=24 * 3600)
+    if hit is not None:
+        return hit
+    out, before = {}, None
+    for _ in range(3):
+        p = {"limit": 500, **({"date": before} if before else {})}
+        try:
+            r = uwhales._get_retry(tok, f"stock/{sym.replace('-', '.')}/options-volume", p)
+        except BadRequest as e:
+            print("uoarev ov", sym, e)
+            break
+        n0 = len(out)
+        for x in (r.get("data") if isinstance(r, dict) else r) or []:
+            d = str(x.get("date") or "")[:10]
+            if d:
+                out[d] = [_n(x.get(k)) or 0 for k in ("call_volume", "put_volume", "call_volume_ask_side", "put_volume_ask_side", "call_premium", "put_premium")]
+        if len(out) == n0 or not out:
+            break
+        before = (date.fromisoformat(min(out)) - timedelta(days=1)).isoformat()
+    store.put_json(key, out)
+    return out
+
+
+def relative(ov, pday, far_prem, c):
+    """The day before vs the stock's own previous 20 trading days (options-volume): the side's volume, ask-side volume and
+    premium, and the far-cheap premium as a share of a usual day's premium."""
+    ks = sorted(k for k in ov if k <= pday)
+    if not ks or ks[-1] != pday or len(ks) < 21:
+        return {"volRel": None, "askRel": None, "premRel": None, "farRel": None}
+    j = 0 if c["side"] == "call" else 1
+    prev = [ov[k] for k in ks[-21:-1]]
+    m = lambda i: sum(x[i] for x in prev) / len(prev)
+    t = ov[pday]
+    q = lambda a, b: round(a / b, 3) if b else None
+    return {"volRel": q(t[j], m(j)), "askRel": q(t[2 + j], m(2 + j)), "premRel": q(t[4 + j], m(4 + j)), "farRel": q(far_prem, m(4 + j))}
+
+
 def measures(rows, other_vol, S, sd, day, cal_i, cal, c):
     """The day-before measures of one side's chain (see the module notes)."""
     call = c["side"] == "call"
@@ -112,15 +170,16 @@ def measures(rows, other_vol, S, sd, day, cal_i, cal, c):
         otm.append((vol, oi, ask, avg, sweep))
         dist = o / (sd * math.sqrt(td)) if sd else 0
         if dist >= c["farSd"] and 0 < avg <= c["cheap"] and vol and ask / vol >= 0.5:
-            far.append((vol, oi, ask, avg))
+            far.append((vol, oi, ask, avg, K, exp))
     fv = sum(v for v, *_ in far)
     foi = sum(o for _, o, *_ in far)
     ov = sum(v for v, *_ in otm)
     ooi = sum(o for _, o, *_ in otm)
-    return {"farVol": fv, "farShare": round(fv / tot, 4) if tot else 0, "farPrem": round(sum(v * a * 100 for v, _, _, a in far)),
+    return {"farVol": fv, "farShare": round(fv / tot, 4) if tot else 0, "farPrem": round(sum(v * a * 100 for v, _, _, a, *_ in far)),
             "ladder": sum(1 for v, o, *_ in far if v >= 5 * max(o, 1) and v >= 500), "farVolOi": round(fv / foi, 2) if foi else (99.0 if fv else 0),
             "otmAsk": round(sum(a for _, _, a, *_ in otm) / ov, 3) if ov else 0, "otmVolOi": round(ov / ooi, 2) if ooi else (99.0 if ov else 0),
-            "sideShare": round(tot / (tot + other_vol), 3) if tot + other_vol else 0, "otmSweep": round(sum(s for *_, s in otm) / ov, 3) if ov else 0}
+            "sideShare": round(tot / (tot + other_vol), 3) if tot + other_vol else 0, "otmSweep": round(sum(s for *_, s in otm) / ov, 3) if ov else 0,
+            "far": [[K, exp, round(a, 3), v] for v, _, _, a, K, exp in sorted(far, key=lambda f: -f[0] * f[3])[:3]]}
 
 
 def events(sub, c, syms, px, earn):
@@ -169,6 +228,7 @@ def run_job(sub, prog, deadline):
     import uwhales
     tok = uwhales.token(sub)
     key = f"uoa/rev/run/{sub}"
+    _OV.clear()
     st = store.get_json(key) or {}
     c = clean(st.get("cfg"))
     last = now_ny().strftime("%Y-%m-%d")
@@ -232,6 +292,10 @@ def run_job(sub, prog, deadline):
         m = sum(r) / len(r)
         sd = math.sqrt(sum((x - m) ** 2 for x in r) / (len(r) - 1))
         mv = measures(rows, sum(x[3] for x in orows), S, sd, pday, ci[pday], cal, c)
+        try:
+            mv.update(relative(ov_history(tok, s), pday, mv["farPrem"], c))
+        except Exception as ex_:
+            print("uoarev relative", s, ex_)
         top = max(rows, key=lambda x: x[3] * x[6], default=None)
         return e, {**mv, "S": S, "move": round(cl[d] / S - 1, 4) if d in cl else None, "pday": pday,
                    "top": [top[1], top[2], top[3], top[4], round(top[6], 2)] if top else None}
@@ -289,13 +353,53 @@ def result(c, ev, done, cal):
                         "precision": round(prec, 4) if prec is not None else None,
                         "liftTrain": round(trn[0] / trn[1], 2) if trn[1] else None, "liftTest": round(tst[0] / tst[1], 2) if tst[1] else None})
     tab.sort(key=lambda x: -(x["lift"] or 0))
-    med = lambda xs, k: sorted(x[k] for x in xs)[len(xs) // 2] if xs else None
-    comp = [{"key": k, "label": lab, "jumps": med(J, k), "ctrl": med(C, k),
-             "jumpsP90": sorted(x[k] for x in J)[int(len(J) * 0.9)] if len(J) >= 10 else None,
-             "ctrlP90": sorted(x[k] for x in C)[int(len(C) * 0.9)] if len(C) >= 10 else None} for k, lab in MEASURES]
-    return {"cfg": c, "at": iso(now_ny()), "nJumps": len(J), "nCtrl": len(C), "denied": denied, "base": round(base, 5), "split": split,
+    # the money test: $1,000 split over the (up to 3) largest far, cheap, bought contracts of each flagged day, held to
+    # expiry; ordinary days weighted to their real frequency (each control stands for w ordinary days)
+    pxs = {}
+
+    def payoff(x):
+        if not x.get("far"):
+            return None
+        cl = pxs.get(x["sym"])
+        if cl is None:
+            cl = pxs[x["sym"]] = (store.get_json(f"ivc/px/{x['sym']}") or {}).get("c") or {}
+        ks = sorted(cl)
+        if not ks:
+            return None
+        mults = []
+        for K, exp, avg, _ in x["far"]:
+            if exp > ks[-1] or avg <= 0:
+                return None
+            ends = [k for k in ks if x["pday"] < k <= exp]
+            if not ends:
+                return None
+            Sx = cl[ends[-1]]
+            mults.append((max(0.0, Sx - K) if c["side"] == "call" else max(0.0, K - Sx)) / avg)
+        return 1000 * (sum(mults) / len(mults) - 1)
+    for x in J + C:
+        x["pl"] = payoff(x)
+    w = (nj / base - nj) / max(1, sum(1 for e in ev if e[2] == "ctrl")) if base else 1
+
+    def money(t_, xs_j, xs_c):
+        pj = [x["pl"] for x in xs_j if (x.get(t_[0]) or 0) >= t_[1] and x["pl"] is not None]
+        pc_ = [x["pl"] for x in xs_c if (x.get(t_[0]) or 0) >= t_[1] and x["pl"] is not None]
+        den = len(pj) + w * len(pc_)
+        return round((sum(pj) + w * sum(pc_)) / den, 2) if den else None
+    for t in tab:
+        k_ = (t["key"], t["at"])
+        t["pl"] = money(k_, J, C)
+        t["plTrain"] = money(k_, [x for x in J if x["day"] < split], [x for x in C if x["day"] < split])
+        t["plTest"] = money(k_, [x for x in J if x["day"] >= split], [x for x in C if x["day"] >= split])
+    allpl = money(("farVol", 1e-9), J, C)
+    def q(xs, k, p):
+        v = sorted(x[k] for x in xs if x.get(k) is not None)
+        return v[int(len(v) * p)] if len(v) >= 10 else None
+    comp = [{"key": k, "label": lab, "jumps": q(J, k, 0.5), "ctrl": q(C, k, 0.5), "jumpsP90": q(J, k, 0.9), "ctrlP90": q(C, k, 0.9),
+             "have": sum(1 for x in J + C if x.get(k) is not None)} for k, lab in MEASURES]
+    return {"cfg": c, "at": iso(now_ny()), "nJumps": len(J), "nCtrl": len(C), "denied": denied, "base": round(base, 5), "split": split, "plAny": allpl,
+            "w": round(w, 2),
             "stocks": len(syms), "measures": comp, "table": tab[:80],
-            "jumps": sorted(J, key=lambda x: x["day"])[-400:], "first": min((x["day"] for x in rows), default=None),
+            "jumps": [{k: v for k, v in x.items() if k != "far"} for x in sorted(J, key=lambda x: x["day"])[-400:]], "first": min((x["day"] for x in rows), default=None),
             "last": max((x["day"] for x in rows), default=None)}
 
 

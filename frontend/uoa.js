@@ -5,16 +5,17 @@ S.uo = S.uo || { cfg: null, from: '2023-01-01', mode: 'list', sort: 'prem', q: '
 async function uoLoad() {
   const el = $('#sw-body'); if (!el) return;
   let r;
-  try { r = await api('/uoa'); S.uo.rv = await api('/uoa/rev'); } catch (e) { el.innerHTML = `<div class="panel"><div class="bd loss">${esc(e.message)}</div></div>`; return; }
+  try { r = await api('/uoa'); S.uo.rv = await api('/uoa/rev'); S.uo.mv = await api('/uoa/mine'); } catch (e) { el.innerHTML = `<div class="panel"><div class="bd loss">${esc(e.message)}</div></div>`; return; }
   S.uo.v = r;
   if (!S.uo.rcfg) S.uo.rcfg = { ...S.uo.rv.cfg };
+  if (!S.uo.mcfg) S.uo.mcfg = { ...S.uo.mv.cfg };
   if (S.uo.mode === 'list' && !S.uo.list) { try { S.uo.list = await api('/uoa/list'); } catch (e) { S.uo.list = { rows: [], days: [], err: e.message }; } }
   if (!S.uo.cfg) S.uo.cfg = { ...r.cfg };
   if (S.sw.kind !== 'uoa' || !$('#sw-body')) return;
   $('#sw-body').innerHTML = uoShell(r);
   clearTimeout(uoLoad.h);
-  const rj = S.uo.rv && S.uo.rv.job;
-  if ((r.job && r.job.status === 'running' && !r.job.stale) || (rj && rj.status === 'running' && !rj.stale)) uoLoad.h = setTimeout(() => S.sw.kind === 'uoa' && uoLoad(), 5000);
+  const rj = S.uo.rv && S.uo.rv.job, mj = S.uo.mv && S.uo.mv.job, on = x => x && x.status === 'running' && !x.stale;
+  if (on(r.job) || on(rj) || on(mj)) uoLoad.h = setTimeout(() => S.sw.kind === 'uoa' && uoLoad(), 5000);
 }
 
 function uoShell(r) {
@@ -30,8 +31,8 @@ function uoShell(r) {
     <div class="bd" style="display:flex;gap:12px;flex-wrap:wrap;align-items:end;border-top:1px solid var(--line)">
       <label class="f">View<select data-uomode>${[['list', 'List — every unusual contract, no filter'], ['study', 'Studies']].map(([v, t]) => `<option value="${v}"${S.uo.mode === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
       ${S.uo.mode === 'list' ? uoListHtml() : `
-      <label class="f">Study${sel('mode', [['flow', 'Stock flow (z-score vs its own days)'], ['jump', 'Jump bets (far out of the money, about to expire)'], ['rev', 'Before the jumps (work backward)']])}</label>
-      ${c.mode === 'rev' ? uoRevForm() : `
+      <label class="f">Study${sel('mode', [['mine', 'Edge finder (search the measures, check honestly)'], ['flow', 'Stock flow (z-score vs its own days)'], ['jump', 'Jump bets (far out of the money, about to expire)'], ['rev', 'Before the jumps (work backward)']])}</label>
+      ${c.mode === 'mine' ? uoMineForm() : c.mode === 'rev' ? uoRevForm() : `
       <label class="f">Side${sel('side', [['call', 'Calls (bullish)'], ['put', 'Puts (bearish)']])}</label>
       ${c.mode === 'jump' ? `<label class="f">Distance ≥ (std devs)${num('jDist', 0.25)}</label><label class="f">Trading days to expiry ≤${num('jDays', 1)}</label>
       <label class="f">Price paid ≤ ($)${num('jPx', 0.05)}</label><label class="f">Contracts ≥${num('jVol', 500, 100)}</label><label class="f">Premium ≥ ($)${num('jPrem', 10000, 110)}</label>
@@ -75,6 +76,37 @@ function uoListHtml() {
       <tbody>${body || '<tr><td colspan="16" class="dim">no data for this day — download first (Data above)</td></tr>'}</tbody></table></div></section>`;
 }
 
+function uoMineForm() {
+  const c = S.uo.mcfg, mv = S.uo.mv || {}, j = mv.job || {}, run = j.status === 'running' && !j.stale;
+  const sel = (key, opts) => `<select data-uom="${key}">${opts.map(([v, t]) => `<option value="${v}"${String(c[key]) === String(v) ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  const num = (key, step, w = 90) => `<input type="number" step="${step}" data-uom="${key}" value="${c[key]}" style="width:${w}px">`;
+  return `<label class="f">Side${sel('side', [['call', 'Calls'], ['put', 'Puts']])}</label>
+      <label class="f">Outcome${sel('outcome', [['x5', 'Stock − SPY, 5 sessions'], ['x10', 'Stock − SPY, 10 sessions'], ['x20', 'Stock − SPY, 20 sessions'], ['opt', 'The option, held to expiry']])}</label>
+      <label class="f">Min stock-days per rule${num('minN', 10)}</label><label class="f">Chance checks${num('shuffles', 1)}</label><label class="f">Cap per $1 (option)${num('cap', 1)}</label>
+      <label class="f">From<input type="date" data-uom="from" value="${esc(c.from)}"></label>
+      <button class="btn primary" data-uo="mine" ${run ? 'disabled' : ''}>Search</button></div>
+    ${j.status === 'error' ? `<div class="bd loss">Last run failed: ${esc(j.msg || '')}</div>` : j.msg ? `<div class="bd dim">${esc(j.msg)}</div>` : ''}
+    <p class="note" style="padding:0 16px 14px"><b>Edge finder</b>: every contract of the screen (one side) with 16 measures known that day — how far out of the money (% and std devs), days to expiry, fill, premium, contracts, volume ÷ open interest, ask / sweep / multi-leg shares, share of the stock's options volume, other flagged contracts that day, days to earnings, the stock's last 5 and 20 sessions, SPY's last 20 — and the outcome. On the <b>train days only</b>, each measure is cut in fifths and every range (bottom, bottom two, middle, top two, top) is tried alone and in pairs: ~3,000 rules. Each rule is scored by how much it beats the average contract (t-stat counting each stock-day once). <b>Two honest checks</b>: the test days, never used to choose; and the same search on outcomes shuffled between stock-days — the best t found there is what chance alone gives with this many rules. Worth a look: train t well above chance <i>and</i> test t ≥ 2.</p></section>
+    <div style="margin-top:12px">${mv.res ? uoMineHtml(mv.res) : ''}</div>`;
+}
+
+function uoMineHtml(r) {
+  const pc = (x, k = 2) => x == null ? '—' : (x * 100).toFixed(k) + '%';
+  const val = x => x == null ? '—' : r.cfg.outcome === 'opt' ? (x >= 0 ? '+' : '') + x.toFixed(2) + ' per $1' : pc(x);
+  const fx = v => Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : Math.abs(v) >= 10 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3);
+  const RG = { 'bottom fifth': [0, 0], 'bottom two fifths': [0, 1], 'middle': [1, 3], 'top two fifths': [3, 4], 'top fifth': [4, 4] };
+  const cond = ([k, lab]) => { const cut = r.cuts[k], [lo, hi] = RG[lab]; const a = lo > 0 ? fx(cut[lo - 1]) : null, b = hi < 4 ? fx(cut[hi]) : null;
+    return `${esc(r.labels[k])} <span class="dim">${a && b ? `${a} … ${b}` : a ? `> ${a}` : `≤ ${b}`}</span>`; };
+  const ch = r.chance.filter(x => x != null), best = ch.length ? Math.max(...ch) : null;
+  const st = s => !s || !s.n ? '<td class="r dim" colspan="4">—</td>' : `<td class="r">${s.n.toLocaleString('en-US')}</td><td class="r ${cls(s.avg)}">${val(s.avg)}</td><td class="r">${pc(s.win, 0)}</td><td class="r">${s.t ?? '—'}</td>`;
+  const rows = r.rules.map((x, i) => { const ok = best != null && x.tVsAll > best && (x.testVsAll || 0) >= 2;
+    return `<tr${ok ? ' style="background:rgba(34,197,94,.08)"' : ''}><td>${i + 1}</td><td style="font-size:12px;line-height:1.5">${x.rule.map(cond).join('<br>+ ')}</td>${st(x.train)}<td class="r"><b>${x.tVsAll}</b></td>${st(x.test)}<td class="r ${(x.testVsAll || 0) >= 2 ? 'gain' : ''}"><b>${x.testVsAll ?? '—'}</b></td><td>${ok ? '✓ above chance, holds on test' : ''}</td></tr>`; }).join('');
+  const b = r.base;
+  return `<section class="panel"><div class="hd"><h2>Edge finder · ${r.cfg.side === 'put' ? 'puts' : 'calls'} · ${esc(r.outLabel)}</h2><span class="dim" style="font-size:13px">${r.contracts.toLocaleString('en-US')} contracts · ${esc(r.from)} → ${esc(r.to)} · test from ${esc(r.split)} · ${r.rulesTried.toLocaleString('en-US')} rules tried · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
+      <div class="bd">Every contract: train ${val(b.train.avg)} (t ${b.train.t ?? '—'}, ${b.train.n.toLocaleString('en-US')} stock-days) · test ${val(b.test.avg)} (t ${b.test.t ?? '—'}). <b>Chance:</b> the best rule on shuffled outcomes reached t ${ch.length ? ch.join(' / ') : '—'} — a rule's "t vs all" must clear ${best != null ? best : 'that'} to mean anything.</div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Rule (ranges from the train days)</th><th class="r">Train stock-days</th><th class="r">Avg</th><th class="r">Win</th><th class="r">t</th><th class="r">t vs all</th><th class="r">Test stock-days</th><th class="r">Avg</th><th class="r">Win</th><th class="r">t</th><th class="r">t vs all</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+
 function uoRevForm() {
   const c = S.uo.rcfg, rv = S.uo.rv || {}, j = rv.job || {}, run = j.status === 'running' && !j.stale;
   const sel = (key, opts) => `<select data-uor="${key}">${opts.map(([v, t]) => `<option value="${v}"${String(c[key]) === String(v) ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
@@ -85,21 +117,24 @@ function uoRevForm() {
       <label class="f">Control days per jump${num('ctrl', 1)}</label><label class="f">From<input type="date" data-uor="from" value="${esc(c.from)}"></label>
       <button class="btn primary" data-uo="rev" ${run ? 'disabled' : ''}>Run study</button></div>
     ${j.status === 'error' ? `<div class="bd loss">Last run failed: ${esc(j.msg || '')}</div>` : j.msg ? `<div class="bd dim">${esc(j.msg)}</div>` : ''}
-    <p class="note" style="padding:0 16px 14px"><b>Before the jumps</b>: every day a stock closed ≥ the jump above (or below) the day before — not within a day of earnings (FMP dates) — and, for each, ordinary days of the same stock picked at random (controls). For the trading day before each, the option chain of that side expiring within the set days (Unusual Whales, by date; one request per stock-day, cached): far (≥ the std devs, the stock's 20-day volatility × √ days left), cheap, bought (ask-side ≥ 50%) — contracts, share of the side's volume, premium, volume ÷ open interest, the ladder of strikes at ≥ 5× their open interest; and the same for all out-of-the-money contracts. For each measure and threshold: the share of jumps it flags, the share of ordinary days it flags, the <b>lift</b> (how much more often before a jump) on the train and test days, and the <b>hit rate</b> scaled to the real share of jump days — what you'd get trading every flag.</p></section>
+    <p class="note" style="padding:0 16px 14px"><b>Before the jumps</b>: every day a stock closed ≥ the jump above (or below) the day before — not within a day of earnings (FMP dates) — and, for each, ordinary days of the same stock picked at random (controls). For the trading day before each, the option chain of that side expiring within the set days (Unusual Whales, by date; one request per stock-day, cached): far (≥ the std devs, the stock's 20-day volatility × √ days left), cheap, bought (ask-side ≥ 50%) — contracts, share of the side's volume, premium, volume ÷ open interest, the ladder of strikes at ≥ 5× their open interest; and the same for all out-of-the-money contracts; and against the stock's own previous 20 days (Unusual Whales options-volume): the side's volume, ask-side volume and premium vs their 20-day average, and the far premium vs a usual day's premium — so a stock that's simply busy isn't taken for a tip. For each measure and threshold: the share of jumps it flags, the share of ordinary days it flags, the <b>lift</b> (how much more often before a jump) on the train and test days, and the <b>hit rate</b> scaled to the real share of jump days — what you'd get trading every flag.</p></section>
     <div style="margin-top:12px">${rv.res ? uoRevHtml(rv.res) : ''}</div>`;
 }
 
 function uoRevHtml(r) {
   const pc = (x, k = 1) => x == null ? '—' : (x * 100).toFixed(k) + '%';
   const v = x => x == null ? '—' : Math.abs(x) >= 1e6 ? (x / 1e6).toFixed(1) + 'M' : Math.abs(x) >= 1e3 ? (x / 1e3).toFixed(1) + 'k' : Math.abs(x) < 1 ? x.toFixed(3) : (+x).toFixed(2);
-  const comp = r.measures.map(m => `<tr><td>${esc(m.label)}</td><td class="r">${v(m.jumps)}</td><td class="r">${v(m.ctrl)}</td><td class="r">${v(m.jumpsP90)}</td><td class="r">${v(m.ctrlP90)}</td></tr>`).join('');
-  const tab = r.table.map(t => `<tr><td>${esc(t.label)}</td><td class="r">≥ ${v(t.at)}</td><td class="r">${pc(t.jumps)}</td><td class="r">${pc(t.ctrl)}</td><td class="r"><b>${t.lift ?? '—'}×</b></td><td class="r">${t.liftTrain ?? '—'}× / ${t.liftTest ?? '—'}×</td><td class="r">${pc(t.precision, 2)}</td></tr>`).join('');
+  const $m = x => x == null ? '—' : (x < 0 ? '−$' : '+$') + Math.abs(Math.round(x)).toLocaleString('en-US');
+  const comp = r.measures.map(m => `<tr><td>${esc(m.label)}${m.have != null ? `<div class="dim" style="font-size:11px">${m.have.toLocaleString('en-US')} days with it</div>` : ''}</td><td class="r">${v(m.jumps)}</td><td class="r">${v(m.ctrl)}</td><td class="r">${v(m.jumpsP90)}</td><td class="r">${v(m.ctrlP90)}</td></tr>`).join('');
+  const tab = r.table.map(t => `<tr><td>${esc(t.label)}</td><td class="r">≥ ${v(t.at)}</td><td class="r">${pc(t.jumps)}</td><td class="r">${pc(t.ctrl)}</td><td class="r"><b>${t.lift ?? '—'}×</b></td><td class="r">${t.liftTrain ?? '—'}× / ${t.liftTest ?? '—'}×</td><td class="r">${pc(t.precision, 2)}</td>
+    <td class="r ${cls(t.pl)}"><b>${$m(t.pl)}</b></td><td class="r"><span class="${cls(t.plTrain)}">${$m(t.plTrain)}</span> / <span class="${cls(t.plTest)}">${$m(t.plTest)}</span></td></tr>`).join('');
   const jl = r.jumps.slice().reverse().slice(0, 200).map(x => `<tr><td><b>${esc(x.sym)}</b></td><td class="mono">${esc(x.day)}</td><td class="r ${cls(x.move)}">${pc(x.move)}</td><td class="r">$${x.S.toFixed(2)}</td><td class="r">${v(x.farVol)}</td><td class="r">${pc(x.farShare, 0)}</td><td class="r">$${v(x.farPrem)}</td><td class="r">${x.ladder}</td><td class="r">${v(x.farVolOi)}</td><td class="r">${pc(x.otmAsk, 0)}</td><td class="r">${pc(x.sideShare, 0)}</td><td>${x.top ? `${esc(x.top[0])} ${x.top[1]} · ${v(x.top[2])} vs OI ${v(x.top[3])} · $${x.top[4]}` : ''}</td></tr>`).join('');
   return `<section class="panel"><div class="hd"><h2>Before the jumps · ${r.cfg.side === 'put' ? 'down' : 'up'} ≥ ${pc(r.cfg.jump, 0)}</h2><span class="dim" style="font-size:13px">${r.nJumps} jumps (not earnings) · ${r.nCtrl} control days · ${r.stocks} stocks · ${esc(r.first)} → ${esc(r.last)} · jump days are ${pc(r.base, 2)} of all stock-days${r.denied ? ` · ${r.denied} too old for your plan` : ''} · ${esc((r.at || '').slice(0, 16).replace('T', ' '))}</span></div>
+      <div class="bd"><b>The money test:</b> on each flagged day, $1,000 split over its (up to 3) largest far, cheap, bought contracts at their average fill, held to expiry (payoff from the stock's close); ordinary days weighted to their real frequency (each control day stands for ${r.w} ordinary days). Every day with any far, cheap, bought contract: <b class="${cls(r.plAny)}">${$m(r.plAny)}</b> per $1,000. A flag is worth trading only if its P/L is positive on both the train and test days.</div>
       <div class="bd"><b>The day before: jumps vs ordinary days</b> <span class="dim">(median, and the 90th percentile)</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Before jumps</th><th class="r">Ordinary days</th><th class="r">Jumps, 90th</th><th class="r">Ordinary, 90th</th></tr></thead><tbody>${comp}</tbody></table></div></section>
     <section class="panel" style="margin-top:12px"><div class="hd"><h2>Which flag works</h2><span class="dim" style="font-size:12px">highest lift first · a lift that holds on the train and test days is the one to trust · hit rate = the share of flags followed by a jump, at the real frequency of jumps</span></div>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Threshold</th><th class="r">Jumps flagged</th><th class="r">Ordinary days flagged</th><th class="r">Lift</th><th class="r">Train / test lift</th><th class="r">Hit rate</th></tr></thead><tbody>${tab}</tbody></table></div></section>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Measure</th><th class="r">Threshold</th><th class="r">Jumps flagged</th><th class="r">Ordinary days flagged</th><th class="r">Lift</th><th class="r">Train / test lift</th><th class="r">Hit rate</th><th class="r">P/L per flag ($1,000)</th><th class="r">Train / test</th></tr></thead><tbody>${tab}</tbody></table></div></section>
     <section class="panel" style="margin-top:12px"><div class="hd"><h2>The jumps and the day before</h2><span class="dim" style="font-size:13px">the latest ${Math.min(200, r.jumps.length)}</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Stock</th><th>Jump day</th><th class="r">Move</th><th class="r">Price before</th><th class="r">Far contracts</th><th class="r">Far share</th><th class="r">Far premium</th><th class="r">Ladder</th><th class="r">Far vol ÷ OI</th><th class="r">OTM ask</th><th class="r">Side share</th><th>Most traded contract</th></tr></thead><tbody>${jl}</tbody></table></div></section>`;
 }
@@ -172,6 +207,7 @@ document.addEventListener('change', async ev => {
   if (t.dataset.uov) S.uo.cfg[t.dataset.uov] = ['side', 'from', 'mode'].includes(t.dataset.uov) ? t.value : +t.value;
   if (t.dataset.uov === 'mode' && S.uo.v && $('#sw-body')) $('#sw-body').innerHTML = uoShell(S.uo.v);
   if (t.dataset.uod) S.uo[t.dataset.uod] = t.value;
+  if (t.dataset.uom) S.uo.mcfg[t.dataset.uom] = ['side', 'from', 'outcome'].includes(t.dataset.uom) ? t.value : +t.value;
   if (t.dataset.uor) S.uo.rcfg[t.dataset.uor] = ['side', 'from', 'universe'].includes(t.dataset.uor) ? t.value : +t.value;
 });
 document.addEventListener('click', async ev => {
@@ -183,6 +219,7 @@ document.addEventListener('click', async ev => {
     if (a === 'data') { el.disabled = true; await api('/uoa/data', { method: 'POST', body: { from: U.from } }); toast('Download started: one request per trading day, in the background.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'run') { el.disabled = true; await api('/uoa', { method: 'POST', body: { cfg: U.cfg } }); toast('Study started.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'today') { el.disabled = true; el.textContent = 'Downloading…'; S.uo.list = await api('/uoa/list', { method: 'POST', body: {} }); return uoLoad(); }
+    if (a === 'mine') { el.disabled = true; await api('/uoa/mine', { method: 'POST', body: { cfg: U.mcfg } }); toast('Edge finder started.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'rev') { el.disabled = true; await api('/uoa/rev', { method: 'POST', body: { cfg: U.rcfg } }); toast('Study started: one Unusual Whales request per stock-day, in the background.'); setTimeout(uoLoad, 1500); return; }
     if (a === 'jcsv') {
       const r = U.v && U.v.res; if (!r) return;

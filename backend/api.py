@@ -677,6 +677,18 @@ def uoa_list_refresh(sub, claims, body, q):
     return uoa.refresh_today(sub)
 
 
+@route("GET", "/uoa/mine")
+def uoa_mine_view(sub, claims, body, q):
+    import uoamine
+    return uoamine.view(sub)
+
+
+@route("POST", "/uoa/mine")
+def uoa_mine_run(sub, claims, body, q):
+    import uoamine
+    return uoamine.start(sub, body.get("cfg") or {})
+
+
 @route("GET", "/uoa/rev")
 def uoa_rev_view(sub, claims, body, q):
     import uoarev

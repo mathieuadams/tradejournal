@@ -466,6 +466,15 @@ def fake_uw_get(token, path, params=None, timeout=60):
                             "volume": 100, "open_interest": 1000})
             d += timedelta(days=1)
         return {"chains": out}
+    if path.endswith("/options-volume"):                # daily options volume history (500 days, newest first)
+        bars = sorted(fake_fmp_get("k", "historical-price-eod/full", {"symbol": sym, "from": "2022-01-01"}), key=lambda r: r["date"], reverse=True)
+        out = []
+        for r in bars[:int(params.get("limit") or 1)]:
+            rnd = random.Random(f"ov{sym}{r['date']}")
+            cv, pv = rnd.randint(2000, 9000), rnd.randint(1500, 7000)
+            out.append({"date": r["date"], "call_volume": cv, "put_volume": pv, "call_volume_ask_side": int(cv * 0.5), "put_volume_ask_side": int(pv * 0.5),
+                        "call_premium": str(cv * 60), "put_premium": str(pv * 60)})
+        return {"data": out}
     if path.endswith("/option-contracts") and params.get("date") and "min_dte" not in params:     # before-the-jumps chains
         return {"data": _fake_rev_chain(sym, params)}
     if path.endswith("/option-contracts") and params.get("date"):
