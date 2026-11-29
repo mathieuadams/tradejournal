@@ -3,9 +3,13 @@
 Every release of the earnings study (10 years), from its daily path after day 0 (the backtest's price files):
   - the gap's size against the stock's own past: gapX = |gap| ÷ the median |gap| of its previous releases (4 to 8 of
     them). A big gap: gapX >= BIG (1.5). Classes: big up, big down, small;
-  - the run, in the gap's direction, from the day-0 OPEN (the entry after the IV crush): run0 = open -> close of day 0,
-    mfe0 = open -> the day's best (high for an up gap, low for a down gap), end5 / end20 = the close 5 / 20 sessions after
-    day 0, mfe5 / mfe20 = the best price through then, mae5 / mae20 = the worst against the gap.
+  - the run, in the gap's direction, from the day-0 OPEN (the entry after the IV crush), NET OF THE BENCHMARK (SPY /
+    QQQ over the same span, from its own day-0 open): run0 = open -> close of day 0, end5 / end20 = the close 5 / 20
+    sessions after day 0; raw5 / raw20 the same without the benchmark; mfe0 / mfe5 / mfe20 = the best price reached
+    (stock alone: what a target would see), mae5 / mae20 = the worst against the gap (what a stop would see).
+  - t values are counted per DATE, not per release: releases on the same day move together (the market), so each
+    day's average is one observation. Market signals (the benchmark's moves, volatility, regime) are shown but never
+    picked for the grade: they time the market, not the stock.
 
 Three tables:
   1. Before the release (what's known the evening before): each signal split in thirds -> the share of big up gaps, big
@@ -29,7 +33,8 @@ SIGS = 4
 AFTER = {"epsSurprise", "revSurprise", "revYoY", "revAccel", "revQoQ", "epsYoY", "epsAccel", "accruals", "cashConv",
          "txTone", "txToneQA", "txToneChg", "txUncert", "txGuide", "bbYieldNow", "bbQNow"}
 OUTCOMES = {"gap", "r1", "r1ab", "z1", "r5", "r5ab", "r20", "r20ab", "r40", "r1b", "r20b", "r40b", "postScore", "oosO2c", "vol0"}
-RUNS = ["run0", "mfe0", "end5", "mfe5", "mae5", "end20", "mfe20", "mae20"]
+RUNS = ["run0", "mfe0", "end5", "mfe5", "mae5", "end20", "mfe20", "mae20", "raw5", "raw20"]
+MARKET = {"spy21", "spy63", "spyVs200", "spyVol20", "regime"}
 
 
 def _key(sub):
@@ -41,26 +46,31 @@ def _job():
 
 
 def outcome(P, off, gap):
-    """The run in the gap's direction from the day-0 open (fractions), or None without the day-0 bars."""
+    """The run in the gap's direction from the day-0 open (fractions), net of the benchmark where it says so; None
+    without the day-0 bars or the benchmark's day-0 open."""
     import backtest as B
     W, M = B.W, B.MISSING
-    if P[off + 1] == M or not gap:
+    if P[off + 1] == M or P[off + 5] == M or not gap:
         return None
     s = 1 if gap > 0 else -1
     o = 1 + P[off + 1] / 1e4
+    bo = 1 + P[off + 5] / 1e4                         # the benchmark's day-0 open, vs its day-0 close
+    bench = lambda j: (1.0 if j == 0 else 1 + P[off + j * W + 5] / 1e4) / bo - 1
     fav = lambda j: ((1 + P[off + j * W + 2] / 1e4) / o - 1) if s > 0 else (1 - (1 + P[off + j * W + 3] / 1e4) / o)
     adv = lambda j: (1 - (1 + P[off + j * W + 3] / 1e4) / o) if s > 0 else ((1 + P[off + j * W + 2] / 1e4) / o - 1)
-    end = lambda j: s * ((1 + P[off + j * W + 4] / 1e4) / o - 1)
-    out = {"run0": end(0), "mfe0": fav(0)}
+    raw = lambda j: s * ((1 + P[off + j * W + 4] / 1e4) / o - 1)
+    net = lambda j: s * ((1 + P[off + j * W + 4] / 1e4) / o - 1 - bench(j))
+    out = {"run0": net(0), "mfe0": fav(0)}
     best, worst = out["mfe0"], adv(0)
     for j in range(1, 21):
         if P[off + j * W + 4] == M:
             break
         best, worst = max(best, fav(j)), max(worst, adv(j))
+        ok = P[off + j * W + 5] != M
         if j == 5:
-            out.update(end5=end(5), mfe5=best, mae5=worst)
+            out.update(end5=net(5) if ok else None, raw5=raw(5), mfe5=best, mae5=worst)
         if j == 20:
-            out.update(end20=end(20), mfe20=best, mae20=worst)
+            out.update(end20=net(20) if ok else None, raw20=raw(20), mfe20=best, mae20=worst)
     if "mae5" not in out:
         out["mae5"] = worst
     return out
@@ -106,6 +116,17 @@ def _t(a, b):
     vb = sum((x - mb) ** 2 for x in b) / (len(b) - 1)
     se = math.sqrt(va / len(a) + vb / len(b))
     return round((mb - ma) / se, 2) if se else None
+
+
+def _t_days(lo, hi, on):
+    """t of high − low, each date's average as one observation. lo / hi: [(row, outcome)]."""
+    def days(part):
+        by = {}
+        for r, o in part:
+            if o.get(on) is not None:
+                by.setdefault(r["day0"], []).append(o[on])
+        return [sum(v) / len(v) for v in by.values()]
+    return _t(days(lo), days(hi))
 
 
 def _val(r, o, k):
@@ -167,6 +188,7 @@ def before_table(lab, sigs, mid):
         row["upSpread"], row["dnSpread"] = hi["up"] - lo["up"], hi["dn"] - lo["dn"]
         row["h1"], row["h2"] = hv
         row["ok"] = hv[0] is not None and hv[1] is not None and (hv[0] > 0) == (hv[1] > 0) and (hv[0] > 0) == (row["bigSpread"] > 0)
+        row["market"] = k in MARKET
         out.append(row)
     out.sort(key=lambda r: (not r["ok"], -abs(r["bigSpread"])))
     return {"baseUp": base_up, "baseDn": base_dn, "rows": out}
@@ -186,7 +208,8 @@ def run_table(lab, sigs, mid, side, on="end5"):
             row["th"].append({"n": len(part), **{m: _mean([o[m] for _, o in part if o.get(m) is not None]) for m in RUNS},
                               "pos": _mean([1.0 if o[on] > 0 else 0.0 for _, o in part])})
         row["spread"] = row["th"][2][on] - row["th"][0][on]
-        row["t"] = _t([o[on] for _, o in th[0]], [o[on] for _, o in th[2]])
+        row["t"] = _t_days(th[0], th[2], on)
+        row["market"] = k in MARKET
         hv = []
         for half in (True, False):
             pp = [(v, (r, o)) for v, (r, o) in pr if (r["day0"] < mid) == half]
@@ -207,7 +230,7 @@ def grade(lab, sigs, mid, side, on="end5"):
     train = [(r, o) for r, o in lab if r["day0"] < mid]
     tbl = run_table(train, sigs, "9999", side, on)            # train only: halves not used here
     pick = []
-    for row in sorted((x for x in tbl if x["t"] is not None and abs(x["t"]) >= 2), key=lambda x: -abs(x["t"])):
+    for row in sorted((x for x in tbl if x["t"] is not None and abs(x["t"]) >= 2 and not x["market"]), key=lambda x: -abs(x["t"])):
         if len(pick) >= SIGS:
             break
         pick.append({"key": row["key"], "label": row["label"], "cuts": row["cuts"], "dir": 1 if row["spread"] > 0 else -1, "t": row["t"]})
@@ -240,7 +263,8 @@ def classes(lab):
     for c in ("bigUp", "small", "bigDn"):
         v = [o for _, o in lab if o["cls"] == c]
         out[c] = {"n": len(v), **{m: _mean([o[m] for o in v if o.get(m) is not None]) for m in RUNS},
-                  "cont5": _mean([1.0 if o["end5"] > 0 else 0.0 for o in v if o.get("end5") is not None])}
+                  "cont5": _mean([1.0 if o["end5"] > 0 else 0.0 for o in v if o.get("end5") is not None]),
+                  "cont20": _mean([1.0 if o["end20"] > 0 else 0.0 for o in v if o.get("end20") is not None])}
     return out
 
 
@@ -278,7 +302,7 @@ def run_job(sub, prog, deadline, on="end5"):
         gr = gu if o["side"] == "up" else gd
         s = gr["scoreOf"](r, o) if gr.get("scoreOf") else None
         rel.append([r["sym"], r["day0"], r.get("timing"), r["gap"], o["gapX"], o["cls"], s] + [o.get(m) for m in RUNS])
-    res = {"at": iso(now_ny()), "on": on, "big": BIG, "n": len(lab), "mid": mid, "first": lab[0][0]["day0"], "last": lab[-1][0]["day0"],
+    res = {"at": iso(now_ny()), "on": on, "net": True, "big": BIG, "n": len(lab), "mid": mid, "first": lab[0][0]["day0"], "last": lab[-1][0]["day0"],
            "classes": classes(lab), "before": before, "up": up[:40], "down": dn[:40],
            "gradeUp": {k: v for k, v in gu.items() if k != "scoreOf"}, "gradeDown": {k: v for k, v in gd.items() if k != "scoreOf"}}
     store.put_json(_key(sub), _r(res))

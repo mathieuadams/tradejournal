@@ -1095,7 +1095,13 @@ def test_gaprun():
     lab = G.label(rows, (idx, P))
     assert len(lab) > 1000 and {o["cls"] for _, o in lab} == {"bigUp", "bigDn", "small"}
     r0, o0 = next((r, o) for r, o in lab if o["side"] == "up")
-    assert abs(o0["run0"] - (1 / (1 - 0.004) - 1)) < 2e-4 and o0["mfe0"] >= o0["run0"], o0
+    assert abs(o0["run0"] - (1 / (1 - 0.004) - 1)) < 2e-4 and o0["mfe0"] >= o0["run0"], o0     # bench flat: net = raw
+    assert abs(o0["end5"] - o0["raw5"]) < 1e-9
+    pb = array.array("h", P[idx[B.path_key(r0)]:idx[B.path_key(r0)] + B.STEPS * B.W])
+    for j in range(1, B.STEPS):
+        pb[j * B.W + 5] = 100                                            # the benchmark up 1% after day 0
+    o1 = G.outcome(pb, 0, r0["gap"])
+    assert abs(o1["end5"] - (o1["raw5"] - 0.01)) < 1e-6, o1             # net of it
     mid = lab[len(lab) // 2][0]["day0"]
     sigs = G.signals(rows)
     bt = G.before_table(lab, sigs, mid)
@@ -1103,6 +1109,11 @@ def test_gaprun():
     assert all(r["key"] not in G.AFTER for r in bt["rows"])
     up = G.run_table(lab, sigs, mid, "up")
     assert up[0]["key"] == "cmf126" and up[0]["ok"] and up[0]["t"] > 5, up[:2]
+    for r in rows:                                                       # a market signal stronger than any: shown, never graded
+        r["spy63"] = r["cmf126"] * 2
+    up2 = G.run_table(lab, G.signals(rows), mid, "up")
+    assert any(x["key"] == "spy63" and x["market"] for x in up2)
+    assert G.grade(lab, G.signals(rows), mid, "up")["pick"][0]["key"] == "cmf126"
     gu = G.grade(lab, sigs, mid, "up")
     assert gu["pick"] and gu["pick"][0]["key"] == "cmf126"
     te = gu["grades"]["test"]
