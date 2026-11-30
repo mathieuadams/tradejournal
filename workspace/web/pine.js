@@ -634,6 +634,10 @@ const inp = (type) => (c, a, st, id, node) => {
     options: named.options ? named.options : undefined, minval: named.minval, maxval: named.maxval, step: named.step };
   c.out.inputs[idx] = spec;
   let v = c.inputValues && c.inputValues[idx] !== undefined ? c.inputValues[idx] : defval;
+  if (typeof v === 'string' && ['int', 'float', 'price', 'time'].includes(type)) {   // a value saved from a text field
+    const n = Number(v.trim());
+    v = v.trim() !== '' && Number.isFinite(n) ? n : type === 'time' && Number.isFinite(Date.parse(v)) ? Date.parse(v) : defval;
+  }
   if (type === 'int' && typeof v === 'number') v = Math.round(v);
   if (type === 'color') v = normColor(v);
   spec.value = v; st.has = true; st.v = v; return v;

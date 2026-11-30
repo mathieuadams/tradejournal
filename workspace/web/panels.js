@@ -275,6 +275,8 @@ export function indicatorSettings(id) {
     if (i.type === 'color') return `<label class="field"><span>${esc(i.title)}</span><input type="color" data-k="${i.idx}" value="${String(v).slice(0, 7)}"></label>`;
     if (i.type === 'source') return `<label class="field"><span>${esc(i.title)}</span><select data-k="${i.idx}">${['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4', 'hlcc4', 'volume'].map(s => `<option ${s === v ? 'selected' : ''}>${s}</option>`).join('')}</select></label>`;
     if (i.options) return `<label class="field"><span>${esc(i.title)}</span><select data-k="${i.idx}">${i.options.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>`;
+    if (i.type === 'time') { const ms = Number.isFinite(+v) ? +v : Date.parse(v); const d = Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
+      return `<label class="field"><span>${esc(i.title)}</span><input type="date" data-k="${i.idx}" data-time="1" value="${d}"></label>`; }
     if (i.type === 'int' || i.type === 'float' || i.type === 'price') return `<label class="field"><span>${esc(i.title)}</span><input type="number" data-k="${i.idx}" data-num="1" step="${i.step || (i.type === 'int' ? 1 : 'any')}" ${i.minval != null ? `min="${i.minval}"` : ''} ${i.maxval != null ? `max="${i.maxval}"` : ''} value="${v}"></label>`;
     return `<label class="field"><span>${esc(i.title)}</span><input data-k="${i.idx}" value="${esc(v)}"></label>`;
   };
@@ -284,7 +286,7 @@ export function indicatorSettings(id) {
   el.onclick = e => {
     const b = e.target.closest('[data-b]'); if (b) { const k = b.dataset.b, cur = vals[k] !== undefined ? vals[k] : ins.find(i => String(i.idx) === k).defval; vals[k] = !cur; b.classList.toggle('on', vals[k]); return; }
     const a = e.target.closest('[data-a]'); if (!a) return;
-    if (a.dataset.a === 'ok') { el.querySelectorAll('[data-k]').forEach(x => { const spec = ins.find(i => String(i.idx) === x.dataset.k); let v = x.dataset.num ? +x.value : x.value; if (spec && spec.type === 'color') { const orig = String(vals[x.dataset.k] ?? spec.defval); v = x.value === orig.slice(0, 7) ? orig : x.value + (orig.length === 9 ? orig.slice(7) : 'ff'); } vals[x.dataset.k] = v; }); W.updateIndicator(id, { inputs: vals }); }
+    if (a.dataset.a === 'ok') { el.querySelectorAll('[data-k]').forEach(x => { const spec = ins.find(i => String(i.idx) === x.dataset.k); let v = x.dataset.num ? +x.value : x.dataset.time ? (x.value ? Date.parse(x.value + 'T00:00:00Z') : spec.defval) : x.value; if (spec && spec.type === 'color') { const orig = String(vals[x.dataset.k] ?? spec.defval); v = x.value === orig.slice(0, 7) ? orig : x.value + (orig.length === 9 ? orig.slice(7) : 'ff'); } vals[x.dataset.k] = v; }); W.updateIndicator(id, { inputs: vals }); }
     if (a.dataset.a === 'def') W.updateIndicator(id, { inputs: {} });
     closeModal();
   };
