@@ -310,6 +310,7 @@ function enBtShell() {
       <div class="seg"><button data-enopton="alpha" aria-pressed="${S.en.optOn === 'alpha'}">Rank on profit beyond the market</button><button data-enopton="pnl" aria-pressed="${S.en.optOn === 'pnl'}">Rank on profit as traded</button></div>
       <button class="btn primary" data-en="opt-run" style="margin-left:8px">Run optimizer</button></div><div id="en-opt"><div class="bd dim">Loading…</div></div></section>
     <section class="panel" style="margin-top:12px"><div class="hd"><h2>Real option prices</h2><span class="dim" style="font-size:13px">legs C and D as calls / puts (their expiry and strike settings), priced with Unusual Whales' daily option history since 2022</span><div class="grow"></div>
+      <label class="dim" style="font-size:13px;margin-right:8px" title="For legs entering at the open: buy the option N minutes after 09:30 (volume-weighted fill of the 1-minute bars), once the IV crush and the opening spreads have settled">Buy at the open<select id="en-optdelay">${[[0, 'first trade'], [15, '+15 min'], [30, '+30 min'], [60, '+60 min']].map(([v, l]) => `<option value="${v}" ${+(S.en.optDelay || 0) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn primary" data-en="real-run">Price with real options</button></div><div id="en-real"><div class="bd dim">Loading…</div></div></section>
     <section class="panel" style="margin-top:12px"><div class="hd"><h2>Options flow before the release</h2><span class="dim" style="font-size:13px">who was positioned, and which way, the session before each release (Unusual Whales, since Dec 2023) — becomes signals of the tables above</span><div class="grow"></div>
       <button class="btn primary" data-en="flow-run">Download / update</button></div><div id="en-flow"><div class="bd dim">Loading…</div></div></section>
@@ -469,7 +470,7 @@ function enRealHtml(r) {
   const row = (lab, x) => `<tr><td>${lab}</td><td class="r">${(x.n || 0).toLocaleString('en-US')}</td><td class="r ${cls(x.model)}">${money(x.model)}</td><td class="r ${cls(x.real)}"><b>${money(x.real)}</b></td><td class="r ${cls(x.realMid)}">${money(x.realMid)}</td><td class="r">${x.win == null ? '—' : (x.win * 100).toFixed(1) + '%'}</td><td class="r gain">${money(x.best)}</td><td class="r loss">${money(x.worst)}</td></tr>`;
   const head = '<thead><tr><th></th><th class="r">Trades</th><th class="r">Model P/L</th><th class="r">Real P/L (ask → bid)</th><th class="r">Real at mid</th><th class="r">Win (real)</th><th class="r">Best</th><th class="r">Worst</th></tr></thead>';
   const miss = Object.entries(v.missing || {}).map(([k, n]) => `${n} ${esc(k)}`).join(' · ');
-  return `<div class="bd" style="padding-bottom:0"><div class="note">Same trades, same stake (${money(v.cfg.stake)}), since ${esc(v.from)}. ${esc((v.at || '').replace('T', ' ').slice(0, 16))}.
+  return `<div class="bd" style="padding-bottom:0"><div class="note">Same trades, same stake (${money(v.cfg.stake)}), since ${esc(v.from)}. Option bought at the open: ${v.cfg.optDelay ? `<b>${v.cfg.optDelay} min after 09:30</b> (volume-weighted fills)` : 'the first trade'} (legs entering at the open). ${esc((v.at || '').replace('T', ' ').slice(0, 16))}.
       ${v.ivRatio ? `Real implied volatility at entry = <b>${v.ivRatio.toFixed(2)} ×</b> the model's 20-day volatility (median): set <b>Option vol. ×</b> to ${v.ivRatio.toFixed(1)} for the years before 2022.` : ''}
       ${v.spreadMedian != null ? ` Real bid-ask spread at entry: <b>${(v.spreadMedian * 100).toFixed(1)}%</b> of the premium (median; the model uses ${(v.modelSpread * 100).toFixed(0)}% round trip).` : ''}
       ${miss ? `<br>Not priced: ${miss}.` : ''}</div></div>
@@ -843,7 +844,7 @@ document.addEventListener('click', async e => {
       case 'gr-csv': await enGrCsv(); return;
       case 'grr-run': await enGrRec(); return;
       case 'flow-run': el.disabled = true; await api('/fund/earnflow', { method: 'POST', body: {} }); toast('Downloading the options before each release…'); setTimeout(enFlowLoad, 1500); el.disabled = false; return;
-      case 'real-run': el.disabled = true; await api('/fund/backtest/real', { method: 'POST', body: { cfg: S.en.bt } }); toast('Pricing the C / D trades with real options…'); setTimeout(enRealLoad, 1500); el.disabled = false; return;
+      case 'real-run': el.disabled = true; S.en.optDelay = +(($('#en-optdelay') || {}).value || 0); await api('/fund/backtest/real', { method: 'POST', body: { cfg: { ...S.en.bt, optDelay: S.en.optDelay } } }); toast('Pricing the C / D trades with real options…'); setTimeout(enRealLoad, 1500); el.disabled = false; return;
       case 'real-csv': { const v = (S.enReal || {}).view; if (!v) return;
         const keys = ['leg', 'sym', 'release', 'entry', 'exit', 'plannedExit', 'contract', 'occ', 'expiry', 'strike', 'buy', 'sell', 'iv', 'stock', 'model', 'real', 'realMid', 'how', 'why'];
         const q = x => x == null ? '' : /[",\n]/.test(String(x)) ? '"' + String(x).replace(/"/g, '""') + '"' : String(x);

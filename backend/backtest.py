@@ -89,7 +89,9 @@ LEG_DEFAULT = {"A": {"on": True, "cut": 0.2},
                "D": {"on": True, "band": 0.2, "hold": 40, "hedge": "spy", "strong": True,
                      "calm": False, "gapDown": False, "miss": False, "notRaised": False,
                      "entry": "close", "stop": 0.0, "trail": 0.0, "target": 0.0, "d0stop": False, "ivCap": 0.0, "inst": "stock", "dte": 60, "mny": 0.0}}
-DEFAULT = {"stake": 1000.0, "costBps": 10.0, "borrowPct": 1.0, "ivMult": 1.0, "optSpreadPct": 5.0, "from": None, "to": None}
+DEFAULT = {"stake": 1000.0, "costBps": 10.0, "borrowPct": 1.0, "ivMult": 1.0, "optSpreadPct": 5.0, "from": None, "to": None,
+           "optDelay": 0}                             # real-option check: buy N minutes after the open (0 = the first trade)
+OPT_DELAYS = (0, 15, 30, 60)
 HOLDS = (5, 20, 40, 60)
 HEDGES = ("none", "spy", "beta")
 DTES = (30, 60, 90)
@@ -103,6 +105,10 @@ def clean(cfg):
     c["borrowPct"] = max(0.0, min(50.0, float(c["borrowPct"])))
     c["ivMult"] = max(0.3, min(3.0, float(c["ivMult"])))
     c["optSpreadPct"] = max(0.0, min(50.0, float(c["optSpreadPct"])))
+    try:
+        c["optDelay"] = int(c.get("optDelay") or 0) if int(c.get("optDelay") or 0) in OPT_DELAYS else 0
+    except (TypeError, ValueError):
+        c["optDelay"] = 0
     legs = {}
     old_legs, old_f = cfg.get("legs") or {}, cfg.get("filters") or {}
     for k, d in LEG_DEFAULT.items():

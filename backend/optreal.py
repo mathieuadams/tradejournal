@@ -10,7 +10,9 @@ For every C / D trade of the backtest (as a call for C, a put for D, with the le
      — what you'd really pay and get with market orders; the mid (bid + ask) / 2 is shown as well. A contract that
      expires before the exit is worth its intrinsic value at expiry (the stock's close that day).
 The daily rows have no intraday prices, so an exit by a stop / trailing stop / target is priced at that day's close
-quotes. How far back it goes depends on the Unusual Whales plan (the API's history starts in 2022); earlier trades are
+quotes. An entry at the open can wait `optDelay` minutes (15 / 30 / 60: the IV crush and the opening spreads have
+settled): then the buy is the volume-weighted average fill of the contract's 1-minute bars in the 5 minutes from that
+time (GET /api/option-contract/{OCC}/intraday?date=…; the first bar within 30 minutes if none), kept in S3. How far back it goes depends on the Unusual Whales plan (the API's history starts in 2022); earlier trades are
 left on the model price and counted apart.
 
 Results in fund/u/<sub>/optreal; a background job ("fundreal"), resumed across runs (1-3 calls per trade)."""
@@ -124,9 +126,53 @@ def history(tok, occ):
     return rows
 
 
+def intraday(tok, occ, day):
+    """The contract's 1-minute bars on `day`: [[utc start, avg fill, volume]] (kept: a past day is final)."""
+    import uwhales
+    ck = f"fund/uwintra/{occ}/{day}"
+    hit = store.get_json(ck)
+    if hit is not None:
+        return hit
+    r = uwhales._get_retry(tok, f"option-contract/{occ}/intraday", {"date": day})
+    out = []
+    for x in (r.get("data") if isinstance(r, dict) else r) or []:
+        if not isinstance(x, dict):
+            continue
+        v = sum(_n(x.get(k)) or 0 for k in ("volume_bid_side", "volume_ask_side", "volume_mid_side", "volume_no_side"))
+        p = _n(x.get("avg_price")) or _n(x.get("close"))
+        if x.get("start_time") and p and p > 0:
+            out.append([str(x["start_time"]), p, v])
+    out.sort()
+    if day < now_ny().date().isoformat():
+        store.put_json(ck, out)
+    return out
+
+
+def fill_after(bars, day, minutes, window=5, wait=30):
+    """The volume-weighted fill of the bars in `window` minutes from 09:30 New York + `minutes`; else the first bar
+    within `wait` minutes after that. None when nothing traded."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    t0 = datetime.fromisoformat(f"{day}T09:30:00").replace(tzinfo=ZoneInfo("America/New_York")) + timedelta(minutes=minutes)
+    t0 = t0.astimezone(timezone.utc)
+
+    def ts(s):
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    xs = [(ts(b[0]), b[1], b[2]) for b in bars]
+    win = [x for x in xs if t0 <= x[0] < t0 + timedelta(minutes=window)]
+    vw = sum(x[2] for x in win)
+    if win and vw > 0:
+        return sum(x[1] * x[2] for x in win) / vw
+    if win:
+        return win[0][1]
+    later = [x for x in xs if t0 <= x[0] < t0 + timedelta(minutes=wait)]
+    return later[0][1] if later else None
+
+
 # ---------------------------------------------------------------- one trade
 
-def price_trade(tok, t, L, close_px, close_on, adj_close, bars=None):
+def price_trade(tok, t, L, close_px, close_on, adj_close, bars=None, delay=0):
     """The real result of one C / D trade as an option. `close_px`: the stock's day-0 close (or open, for an entry at the
     open), `adj_close`: its day-0 close, `close_on(day)`: its close on a day (for an expiry before the exit) — all from
     split-ADJUSTED bars; the contract's own history gives the price as it traded then, and the strike is re-picked if a
@@ -155,7 +201,12 @@ def price_trade(tok, t, L, close_px, close_on, adj_close, bars=None):
             return {"err": f"skipped: implied vol above {cap:g}× the stock's 20-day vol", "occ": occ}
     at_open = L.get("entry") == "open"
     bid0, ask0 = e.get("nbbo_bid"), e.get("nbbo_ask")
-    if at_open:
+    if at_open and delay:
+        buy = fill_after(intraday(tok, occ, t["entry"]), t["entry"], delay)
+        if not buy:
+            return {"err": f"no fill {delay} min after the open", "occ": occ}
+        mid0 = buy
+    elif at_open:
         buy = e.get("open_price") or e.get("last_price")
         mid0 = buy
     else:
@@ -230,6 +281,7 @@ def start(sub, cfg):
     uwhales.token(sub)                                 # connected?
     st = store.get_json(key) or {}
     same = st.get("cfg") and {k: st["cfg"]["legs"][k] for k in "CD"} == {k: c["legs"][k] for k in "CD"} and st["cfg"]["stake"] == c["stake"]
+    same = same and (st["cfg"].get("optDelay") or 0) == c["optDelay"]
     same = same and st.get("v") == V
     store.put_json(key, {"v": V, "cfg": c, "done": st.get("done") if same else {}, "complete": False})
     return jobs.start(sub, "fund", "fundreal", {})
@@ -277,7 +329,7 @@ def run_job(sub, prog=None, deadline=None):
             continue
         try:
             res = price_trade(tok, {**t, "vol20": vol_by.get((t["sym"], t["entry"]))}, L, d0[1] if L.get("entry") == "open" else d0[4],
-                              lambda day: (b.get(day) or [None] * 5)[4], d0[4], b)
+                              lambda day: (b.get(day) or [None] * 5)[4], d0[4], b, cfg.get("optDelay") or 0)
         except BadRequest as ex:
             msg = str(ex)
             if "historic_data_access_missing" in msg or "403" in msg:

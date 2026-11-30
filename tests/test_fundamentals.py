@@ -334,6 +334,13 @@ def test_api_flow():
     sk = optreal.price_trade(tok, t, {**L, "ivCap": 1.0}, 101.0, lambda d: 100.0, 101.0)   # fake IV 42% vs 0.02×√252 ≈ 32%
     assert sk["err"].startswith("skipped: implied vol above 1"), sk
     assert "err" not in optreal.price_trade(tok, t, {**L, "ivCap": 1.5}, 101.0, lambda d: 100.0, 101.0)
+    rw = optreal.price_trade(tok, t, {**L, "entry": "open"}, 101.0, lambda d: 100.0, 101.0, None, 30)     # bought 30 min after the open
+    bars30 = optreal.intraday(tok, rw["occ"], "2024-03-04")
+    assert rw["buy"] == round(optreal.fill_after(bars30, "2024-03-04", 30), 4) and rw["buy"] > 0, rw
+    ex_ = [["2024-07-01T13:59:00Z", 1.0, 10], ["2024-07-01T14:00:00Z", 2.0, 10], ["2024-07-01T14:03:00Z", 4.0, 30], ["2024-07-01T14:05:00Z", 9.0, 5]]
+    assert optreal.fill_after(ex_, "2024-07-01", 30) == 3.5                    # 10:00-10:05 New York (summer: UTC−4)
+    assert abs(optreal.fill_after(ex_, "2024-07-01", 33) - 165 / 35) < 1e-9 and optreal.fill_after(ex_, "2024-07-01", 120) is None
+    assert backtest.clean({"optDelay": 30})["optDelay"] == 30 and backtest.clean({"optDelay": 7})["optDelay"] == 0
     t2 = {**t, "exit": "2024-08-01"}                   # past every listed expiry: intrinsic value then
     r2 = optreal.price_trade(tok, t2, L, 101.0, lambda d: 112.0, 101.0)
     assert r2["how"] == "expired" and abs(r2["sell"] - 12.0) < 1e-9, r2
