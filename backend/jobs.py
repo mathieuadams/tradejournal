@@ -188,6 +188,16 @@ def handler(event, ctx=None):
             import gaprun
             gaprun.run_job(sub, prog, dl, p.get("on") or "end5")
             set_status(sub, name, status="done", msg="Gap & run done.")
+        elif job == "qqqirun":                          # QQQ income: one run
+            import qqqi
+            qqqi.run_job(sub, prog, dl)
+            set_status(sub, name, status="done", msg="QQQ income: done.")
+        elif job == "qqqiopt":                          # QQQ income: the optimizer, until stopped
+            import qqqi
+            if not qqqi.opt_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Optimizer stopped.")
         elif job == "uoarev":                           # before the jumps: the option chains the day before
             import uoarev
             if not uoarev.run_job(sub, prog, dl):

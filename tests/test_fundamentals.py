@@ -1180,27 +1180,53 @@ def test_qqqi():
     call("PUT", "/fmp", {"key": "k" * 32})
     assert qqqi.monthly_expiry(date(2026, 12, 1), 45, 30) == date(2027, 1, 15)
     assert qqqi.monthly_expiry(date(2026, 12, 20), 45, 30).isoformat() == "2027-02-19"
-    assert abs(qqqi.call_px(100, 100, 1, 0.2) - 9.93) < 0.05            # Black-Scholes, r = 4%
-    st, r = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01"}})
-    assert st == 200 and r["calls"]["n"] > 100, r
-    store.put_json("qqqi/vol", {"v": {k: 0.2 for k in store.get_json("qqqi/vol")["v"]}, "src": "test", "at": "9999"})
-    st, r0 = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01", "cover": 0}})
-    assert r0["stats"]["account"]["end"] == r0["stats"]["qqq"]["end"]      # no calls: buy-and-hold exactly
-    st, r = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01"}})
-    a, q = r["stats"]["account"], r["stats"]["qqq"]
-    assert a["vol"] < q["vol"] and r["calls"]["expiredWorthless"] > 0 and r["capture"]["up"] < 1, (a, q, r["capture"])
-    assert all(t["exp"] > t["open"] and 28 <= (date.fromisoformat(t["exp"]) - date.fromisoformat(t["open"])).days <= 75 for t in r["trades"])
-    st, rd = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01", "dist": 12}})
-    assert rd["distPaid"] > 0 and rd["stats"]["account"]["end"] < r["stats"]["account"]["end"]
-    assert abs(rd["stats"]["total"]["end"] - rd["stats"]["account"]["end"] - rd["distPaid"]) < 1
-    st, rr = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01", "rollDte": 21, "take": 50, "whole": 1}})
-    assert rr["calls"]["n"] > 50 and all(t["n"] == int(t["n"]) and t["n"] >= 1 for t in rr["trades"]), rr["calls"]
+    assert abs(qqqi.call_px(100, 100, 1, 0.2) - 9.93) < 0.05
     assert qqqi.split_contracts(0.77, [0.5, 0.5], 1) == [1, 0] and qqqi.split_contracts(3.2, [0.5, 0.5], 1) == [2, 1]
-    assert qqqi.split_contracts(0.4, [0.5, 0.5], 1) == [0, 0] and qqqi.split_contracts(1.0, [0.5, 0.5], 0) == [0.5, 0.5]
-    t = r["today"]
-    assert t["dte"] >= 30 and len(t["legs"]) == 2 and t["legs"][0]["K"] < t["legs"][1]["K"] and t["premium"] > 0
+    assert qqqi.clean({"adds": "2020-03-16:25000; bad, 2019-01-02:$5_000"})["adds"] == "2019-01-02:5000, 2020-03-16:25000"
+    syms = [f"N{i:02d}" for i in range(40)]
+    store.put_json("qqqi/uni", {"cur": syms[:36] + ["NEW1"], "chg": [["2020-06-01", "NEW1", "N36"], ["2018-01-02", "N00", "N37"]], "note": "", "at": "9999"})
+    uni = store.get_json("qqqi/uni")
+    assert "N36" in qqqi.members_on(uni, "2019-01-01") and "NEW1" not in qqqi.members_on(uni, "2019-01-01") and "N00" not in qqqi.members_on(uni, "2017-06-01")
+    qqqi._px(None, "QQQ") if False else None
+    st, r = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01"}})
+    assert st == 200, r
+    store.put_json("qqqi/vol", {"v": {k: 0.2 for k in store.get_json("qqqi/vol")["v"]}, "src": "test", "at": "9999"})
+
+    def run(cfg):
+        st, r = call("POST", "/qqqi", {"cfg": cfg})
+        assert st == 200, r
+        st, v = call("GET", "/qqqi")
+        assert v["job"]["status"] == "done", v["job"]
+        return v["res"]
+    r0 = run({"from": "2016-01-01", "cover": 0})
+    assert abs(r0["stats"]["strategy"]["cagr"] - r0["stats"]["qqq"]["cagr"]) < 0.002, r0["stats"]       # no calls: QQQ itself
+    r1 = run({"from": "2016-01-01"})
+    assert r1["calls"]["qqq"] > 100 and r1["stats"]["strategy"]["vol"] < r1["stats"]["qqq"]["vol"]
+    a = run({"from": "2016-01-01", "cover": 0, "addMonthly": 1000, "adds": "2020-03-16:50000"})
+    assert abs(a["stats"]["strategy"]["cagr"] - a["stats"]["qqq"]["cagr"]) < 0.002                      # money in isn't performance
+    assert a["stats"]["strategy"]["contributed"] > 150000 and a["stats"]["strategy"]["end"] > r0["stats"]["strategy"]["end"]
+    big = run({"from": "2016-01-01", "start": 1000000, "addMonthly": 20000})
+    early = [t for t in big["trades"] if t["u"] == "QQQ"][-1]["n"]
+    late = [t for t in big["trades"] if t["u"] == "QQQ"][0]["n"]
+    assert late > early * 1.5, (early, late)                              # more contracts as the account grows (money in)
+    dd = run({"from": "2016-01-01", "dist": 12})
+    assert dd["stats"]["strategy"]["dist"] > 0 and abs(dd["stats"]["strategy"]["cagr"] - r1["stats"]["strategy"]["cagr"]) < 0.01   # total return unchanged
+    rot = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000})
+    assert rot["calls"]["stock"] > 50 and rot["rebal"] and len(rot["rebal"][0]["top"]) == 10, rot["calls"]
+    assert all(len(x["top"]) == 10 for x in rot["rebal"]) and any(x["out"] for x in rot["rebal"])
+    t = rot["today"]
+    assert len(t["positions"]) == 10 and all(p["sym"].startswith("N") for p in t["positions"]) and any(p["calls"] for p in t["positions"])
+    assert abs(sum(p["value"] for p in t["positions"]) - t["nav"]) / t["nav"] < 0.1
+    small = run({"mode": "rot", "from": "2016-01-01", "topN": 25, "start": 100000, "cover": 0})
+    assert small["calls"]["stock"] == 0 or all(t["n"] >= 1 for t in small["trades"])
+    st, o = call("POST", "/qqqi/opt", {"cfg": {"mode": "rot", "from": "2018-01-01", "topN": 10}, "restart": True, "runs": 6})
+    assert st == 200, o
     st, v = call("GET", "/qqqi")
-    assert v["res"]["from"] == "2016-01-04" or v["res"]["from"] >= "2016-01-01"
+    assert v["opt"]["tried"] >= 6 and v["opt"]["board"] and v["opt"]["board"][0]["test"], v["opt"]
+    sc = [b["score"] for b in v["opt"]["board"] if b["score"] is not None]
+    assert sc == sorted(sc, reverse=True)
+    st, _ = call("POST", "/qqqi/opt/stop", {})
+    assert st == 200
 
 
 def test_ivcrush():

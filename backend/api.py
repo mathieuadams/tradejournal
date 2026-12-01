@@ -774,7 +774,20 @@ def qqqi_view(sub, claims, body, q):
 @route("POST", "/qqqi")
 def qqqi_run(sub, claims, body, q):
     import qqqi
-    return qqqi.study(sub, (body or {}).get("cfg") or {})
+    return qqqi.run_start(sub, (body or {}).get("cfg") or {})
+
+
+@route("POST", "/qqqi/opt")
+def qqqi_opt(sub, claims, body, q):
+    import qqqi
+    b = body or {}
+    return qqqi.opt_start(sub, b.get("cfg") or {}, bool(b.get("restart")), b.get("by") or "sharpe", b.get("runs"))
+
+
+@route("POST", "/qqqi/opt/stop")
+def qqqi_opt_stop(sub, claims, body, q):
+    import qqqi
+    return qqqi.opt_stop(sub)
 
 
 @route("GET", "/holidays")
