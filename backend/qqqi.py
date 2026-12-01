@@ -37,9 +37,12 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
            "topN": 25, "lookback": 63, "every": "quarter", "rebal": 1, "whole": 0, "costBps": 2.0,
            "stockCalls": 1, "stockOtm": 5.0, "stockIv": 1.1,
            "cover": 50.0, "otm1": 2.0, "otm2": 4.5, "w1": 50.0, "dte": 45, "dteMin": 30, "rollDte": 0, "take": 0.0, "testPct": 0.0,
-           "ivMult": 1.0, "skew": 0.4, "spread": 2.0, "split": 0.6}
+           "ivMult": 1.0, "skew": 0.4, "spread": 2.0, "split": 0.6,
+           "maxContracts": 200, "maxPerStock": 5000000.0, "park": "SPY"}
 R = 0.04
-FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv")
+PARKS = ("SPY", "QQQI", "QQQ", "cash")
+FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv",
+         "maxContracts", "maxPerStock", "park")
 
 
 def clean(cfg):
@@ -52,7 +55,8 @@ def clean(cfg):
            "cover": f("cover", 0, 100), "otm1": f("otm1", -5, 30), "otm2": f("otm2", -5, 30), "w1": f("w1", 0, 100),
            "dte": int(f("dte", 7, 120)), "dteMin": int(f("dteMin", 1, 120)), "rollDte": int(f("rollDte", 0, 60)), "take": f("take", 0, 99),
            "testPct": f("testPct", 0, 30), "ivMult": f("ivMult", 0.3, 3), "skew": f("skew", 0, 3), "spread": f("spread", 0, 20),
-           "split": f("split", 0.3, 0.9)}
+           "split": f("split", 0.3, 0.9), "maxContracts": int(f("maxContracts", 0, 1e6)), "maxPerStock": f("maxPerStock", 0, 1e11),
+           "park": c["park"] if c["park"] in PARKS else "SPY"}
     try:
         out["from"] = date.fromisoformat(str(c["from"])[:10]).isoformat()
     except ValueError:
@@ -175,6 +179,16 @@ def load(sub, c, prog=lambda m: None):
         raise BadRequest("No QQQ history: connect FMP on the Data page.")
     vols, vsrc = _vol_series(sub, q)
     data = {"QQQ": q, "_vol": vols, "_vsrc": vsrc}
+    if c["mode"] == "rot" and c["park"] not in ("QQQ", "cash"):
+        p = _px(sub, c["park"])
+        if c["park"] == "QQQI" or len(p) < 300:         # QQQI trades since 2024: QQQ before, joined at its first day
+            first = min(p) if p else None
+            if first and first in q:
+                k = p[first] / q[first]
+                p = {**{d: v * k for d, v in q.items() if d < first}, **p}
+            elif not p:
+                p = dict(q)
+        data["_park"] = p
     if c["mode"] == "rot":
         uni = universe(sub)
         syms = set(uni["cur"]) | {x[2] for x in uni["chg"] if x[2]} | {x[1] for x in uni["chg"] if x[1]}
@@ -262,8 +276,12 @@ def run(c, data):
     rebal_log = []
     note = (data.get("_uni") or {}).get("note", "")
 
+    PARK = None if (not rot or c["park"] == "cash") else "QQQ" if c["park"] == "QQQ" else "_P"
+    cap = c["maxPerStock"] or float("inf")
+    basis, realized = {}, {}
+
     def px_of(s, d):
-        v = (q if s == "QQQ" else data.get(s) or {}).get(d)
+        v = (q if s == "QQQ" else data.get("_park", {}) if s == "_P" else data.get(s) or {}).get(d)
         if v:
             last_px[s] = v
         return last_px.get(s)
@@ -305,26 +323,47 @@ def run(c, data):
         """Buy (dn > 0) or sell shares; returns the cash change, costs included."""
         nonlocal cash
         p = px_of(s, d)
-        hold[s] = hold.get(s, 0.0) + dn
+        before = hold.get(s, 0.0)
+        if dn > 0:
+            basis[s] = basis.get(s, 0.0) + dn * p
+        elif before > 0:
+            f = min(1.0, -dn / before)
+            realized[s] = realized.get(s, 0.0) + (-dn) * p - basis.get(s, 0.0) * f
+            basis[s] = basis.get(s, 0.0) * (1 - f)
+        hold[s] = before + dn
         if abs(hold[s]) < 1e-9:
             del hold[s]
         cash -= dn * p + abs(dn) * p * cost
 
-    def invest(amount, d, targets=None):
-        """Put `amount` of cash into the holdings (QQQ in "qqq"; the current names at equal weight in "rot")."""
-        names = targets or ([s for s in hold] if rot else ["QQQ"])
-        names = [s for s in names if px_of(s, d)]
-        if not names or amount <= 0:
+    def buy(s, amount, d):
+        n = amount / px_of(s, d) / (1 + cost)
+        if c["whole"]:
+            n = math.floor(n)
+        if n > 0:
+            trade(s, n, d)
+
+    def invest(amount, d):
+        """Put `amount` of cash into the holdings: QQQ in "qqq"; in "rot" the stocks at equal shares, each up to the cap
+        per stock, the rest in the parking asset (SPY / QQQI / QQQ; or left in cash)."""
+        if amount <= 0:
             return
+        if not rot:
+            buy("QQQ", amount, d)
+            return
+        names = [s for s in hold if s != PARK and px_of(s, d)]
+        left = amount
         for s in names:
-            n = amount / len(names) / px_of(s, d) / (1 + cost)
-            if c["whole"]:
-                n = math.floor(n)
-            if n > 0:
-                trade(s, n, d)
+            room = max(0.0, cap - hold[s] * px_of(s, d))
+            a = min(amount / len(names), room)
+            if a > 0:
+                buy(s, a, d)
+                left -= a
+        if PARK and left > 1 and px_of(PARK, d):
+            buy(PARK, left, d)
 
     def rebalance(d, i):
         """Rotation: rank the members by their return over `lookback` sessions (to yesterday's close), hold the top N."""
+        nonlocal cash
         k = qi[d]
         if k - c["lookback"] - 1 < 0:
             return
@@ -349,24 +388,34 @@ def run(c, data):
         top = [s for _, s in sc[:c["topN"]]]
         if not top:
             return
-        out_ = [s for s in hold if s not in top]
-        for l in [l for l in legs if l["u"] in out_]:          # their calls first
-            close_leg(l, d, "left the list")
+        out_ = [s for s in hold if s not in top and s != PARK]
+        for l in [l for l in legs if l["u"] in out_]:          # their calls first (bought back: paid from the cash)
+            cash -= close_leg(l, d, "left the list")
         for s in out_:
             trade(s, -hold[s], d)
         nav = sum(n * px_of(s, d) for s, n in hold.items()) + cash - liab(d)
-        w = nav / len(top)
+        w = min(nav / len(top), cap)                    # equal weight, at most the cap per stock (the rest: parking)
+        moves = []
         for s in top:                                   # to equal weight (kept names only when `rebal`)
             cur = hold.get(s, 0.0) * px_of(s, d)
-            if s in hold and not c["rebal"]:
+            if s in hold and not c["rebal"] and cur <= cap:
                 continue
             dn = (w - cur) / px_of(s, d) / (1 + cost)
             if c["whole"]:
                 dn = math.floor(dn) if dn > 0 else -math.floor(-dn)
             if abs(dn) > 1e-9:
+                moves.append((s, dn))
+        for s, dn in moves:                             # sales first, then buys (the parking asset pays what's missing)
+            if dn < 0:
+                trade(s, dn, d)
+        need = sum(dn * px_of(s, d) * (1 + cost) for s, dn in moves if dn > 0)
+        if PARK and PARK in hold and need > cash:
+            trade(PARK, -min(hold[PARK], (need - cash) / px_of(PARK, d)), d)
+        for s, dn in moves:
+            if dn > 0:
                 trade(s, dn, d)
         for l in [l for l in legs if l["u"] != "QQQ" and hold.get(l["u"], 0) < 100 * l["n"] - 1e-6]:
-            close_leg(l, d, "fewer shares")
+            cash -= close_leg(l, d, "fewer shares")
         rebal_log.append({"date": d, "in": [s for s in top if s not in out_ and s not in (rebal_log[-1]["top"] if rebal_log else [])],
                           "out": out_, "top": top})
 
@@ -420,7 +469,9 @@ def run(c, data):
             covered = 0.0
             if rot and c["stockCalls"]:
                 for s, n in list(hold.items()):
-                    lots = int(n // 100) - int(sum(l["n"] for l in legs if l["u"] == s))
+                    if s == PARK:
+                        continue
+                    lots = min(int(n // 100), c["maxContracts"] or 10 ** 9) - int(sum(l["n"] for l in legs if l["u"] == s))
                     Su = px_of(s, d)
                     if lots >= 1 and Su:
                         iv0 = rv.get(s, {}).get(d) or 0.3
@@ -429,7 +480,7 @@ def run(c, data):
             if c["cover"] > 0 and not any(l["u"] == "QQQ" for l in legs):
                 nav = nav_of(d)
                 room = max(0.0, min(c["cover"] / 100 * nav, nav - covered))
-                for (otm, w), n in zip(tranches, split_contracts(room / (100 * S), [w for _, w in tranches], c["whole"])):
+                for (otm, w), n in zip(tranches, split_contracts(min(room / (100 * S), c["maxContracts"] or 10 ** 9), [w for _, w in tranches], c["whole"])):
                     if n > 0:
                         cash += sell_leg("QQQ", d, S, round(S * (1 + otm)), n, 0.2)
         if cash < -1e-6:                                # pay buy-backs / settlements by selling a slice of everything
@@ -441,7 +492,18 @@ def run(c, data):
         nav = nav_of(d)
         curve.append([d, round(nav, 2), round(nav / units, 6) if units else 1.0, round(bh_sh * S, 2), round(contributed, 2), round(dist_paid, 2)])
         prev_m = d[:7]
+    d = days[-1]
+    contrib = {}
+    for s2 in set(basis) | set(realized):
+        contrib[s2] = realized.get(s2, 0.0) + (hold.get(s2, 0.0) * (px_of(s2, d) or 0) - basis.get(s2, 0.0) if s2 in hold else 0.0)
+    for t in trades:
+        k = t["u"] if t["u"] != "QQQ" or PARK != "QQQ" else "QQQ"
+        contrib.setdefault(k, 0.0)
+    opt_pl = {}
+    for t in trades:
+        opt_pl[t["u"]] = opt_pl.get(t["u"], 0.0) + t["pl"]
     return {"curve": curve, "trades": trades, "legs": legs, "income": income, "dist": dist_paid, "contributed": contributed,
+            "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK,
             "hold": {s: n for s, n in hold.items()}, "cash": cash, "rebal": rebal_log, "note": note}
 
 
@@ -512,21 +574,23 @@ def today(c, data, r):
     T = (exp - date.fromisoformat(d)).days / 365
     nav = r["curve"][-1][1]
     pos = []
-    for s, n in sorted(r["hold"].items(), key=lambda x: -x[1] * (q[d] if x[0] == "QQQ" else (data.get(x[0]) or {}).get(d, 0))):
-        p = q[d] if s == "QQQ" else (data.get(s) or {}).get(d)
+    for s, n in sorted(r["hold"].items(), key=lambda x: -x[1] * (q[d] if x[0] == "QQQ" else (data.get("_park") or {}).get(d, 0) if x[0] == "_P" else (data.get(x[0]) or {}).get(d, 0))):
+        park = s == r.get("park")
+        p = q[d] if s == "QQQ" else (data.get("_park") or {}).get(d) if s == "_P" else (data.get(s) or {}).get(d)
         if not p:
             continue
-        lots = int(n // 100) if c["mode"] == "rot" and c["stockCalls"] else 0
+        lots = min(int(n // 100), c["maxContracts"] or 10 ** 9) if c["mode"] == "rot" and c["stockCalls"] and not park else 0
         K = round(p * (1 + c["stockOtm"] / 100), 2 if p < 25 else 0 if p > 200 else 1) if lots else None
         iv = (_realized(data[s], 126).get(d) or 0.3) * c["stockIv"] if lots else None
-        pos.append({"sym": s, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
+        pos.append({"sym": c["park"] if s == "_P" else s, "park": park, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
                     "calls": lots, "K": K, "callPx": round(call_px(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
     covered = sum(x["px"] * 100 * x["calls"] for x in pos)
     room = max(0.0, min(c["cover"] / 100 * nav, nav - covered))
     legs = []
     tr = ((c["otm1"] / 100, c["w1"] / 100), (c["otm2"] / 100, 1 - c["w1"] / 100))
-    exact = split_contracts(room / (100 * S), [w for _, w in tr], 0)
-    whole = split_contracts(room / (100 * S), [w for _, w in tr], 1)
+    mx = c["maxContracts"] or 10 ** 9
+    exact = split_contracts(min(room / (100 * S), mx), [w for _, w in tr], 0)
+    whole = split_contracts(min(room / (100 * S), mx), [w for _, w in tr], 1)
     for (otm, w), n, nw in zip(tr, exact, whole):
         if w <= 0 or c["cover"] <= 0:
             continue
@@ -571,7 +635,8 @@ def result(c, data, r):
                       "pl": round(sum(x["pl"] for x in t), 2), "plStock": round(sum(x["pl"] for x in t if x["u"] != "QQQ"), 2),
                       "plQqq": round(sum(x["pl"] for x in t if x["u"] == "QQQ"), 2)},
             "years": years, "curve": [[x[0], x[1], x[3], x[4], ui[x[0]][0], ui[x[0]][1]] for x in pick],
-            "trades": t[-500:][::-1], "rebal": r["rebal"][-40:][::-1], "today": today(c, data, r)}
+            "trades": t[-500:][::-1], "rebal": r["rebal"][-40:][::-1], "today": today(c, data, r),
+            "contrib": sorted(([c["park"] if k == "_P" else k, v[0], v[1]] for k, v in r["contrib"].items()), key=lambda x: -(x[1] + x[2]))}
 
 
 # ---------------------------------------------------------------- jobs: a run, the optimizer

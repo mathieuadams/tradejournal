@@ -20,9 +20,10 @@ const QI_GROUPS = [
   ['Money', [['start', 'Starting account ($)', 1000], ['from', 'From', null], ['addMonthly', 'Add each month ($)', 100], ['adds', 'One-off adds (date:amount, …)', 'text'],
     ['dist', 'Distribution (% a year, 0 = reinvest)', 0.5]]],
   ['Rotation (Nasdaq-100)', [['topN', 'Hold the top', 1], ['lookback', 'Ranked on the last (sessions)', 1], ['every', 'Rebalance', [['quarter', 'Every quarter'], ['month', 'Every month']]],
-    ['rebal', 'Kept names back to equal weight', [[1, 'Yes'], [0, 'No']]], ['costBps', 'Cost (bp a trade)', 0.5]], 'rot'],
+    ['rebal', 'Kept names back to equal weight', [[1, 'Yes'], [0, 'No']]], ['costBps', 'Cost (bp a trade)', 0.5],
+    ['maxPerStock', 'At most per stock ($, 0 = no limit)', 100000], ['park', 'Money over the limit in', [['SPY', 'SPY'], ['QQQI', 'QQQI (QQQ before 2024)'], ['QQQ', 'QQQ'], ['cash', 'Cash']]]], 'rot'],
   ['Calls on the stocks (each 100 shares)', [['stockCalls', 'Sell them', [[1, 'Yes'], [0, 'No']]], ['stockOtm', '% out of the money', 0.5], ['stockIv', 'Volatility × (20-day realized)', 0.05]], 'rot'],
-  ['QQQ calls', [['cover', 'On (% of the account)', 5], ['otm1', 'Tranche 1: % OTM', 0.5], ['otm2', 'Tranche 2: % OTM', 0.5], ['w1', 'Tranche 1 share (%)', 5],
+  ['QQQ calls', [['cover', 'On (% of the account)', 5], ['maxContracts', 'At most contracts per underlying', 10], ['otm1', 'Tranche 1: % OTM', 0.5], ['otm2', 'Tranche 2: % OTM', 0.5], ['w1', 'Tranche 1 share (%)', 5],
     ['ivMult', 'Volatility × (VXN)', 0.05], ['skew', 'Skew (vol pts per 1% OTM)', 0.1]]],
   ['Both kinds of calls', [['dte', 'Expiry: days out (monthly)', 1], ['dteMin', 'At least (days)', 1], ['rollDte', 'Roll at days left (0 = to expiry)', 1],
     ['take', 'Buy back at % kept (0 = off)', 5], ['testPct', 'Roll when % above strike (0 = off)', 0.5], ['spread', 'Fill (% from the model)', 0.5], ['split', 'Train share (optimizer)', 0.05]]]];
@@ -62,13 +63,17 @@ function qiResult(r) {
   const t = r.today, cl = r.calls, cap = r.capture;
   const sp = n => n ? `${n}` : '—';
   const pos = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Holding</th><th class="r">Shares</th><th class="r">Price</th><th class="r">Value</th><th class="r">Weight</th><th class="r">Calls to sell</th><th class="r">Strike</th><th class="r">Model price</th></tr></thead><tbody>
-    ${t.positions.map(p => `<tr><td><b>${esc(p.sym)}</b></td><td class="r">${p.shares}</td><td class="r">${p.px}</td><td class="r">${qm(p.value)}</td><td class="r">${pc(p.w)}</td><td class="r">${sp(p.calls)}</td><td class="r">${p.K ?? '—'}</td><td class="r">${p.callPx != null ? '$' + p.callPx.toFixed(2) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+    ${t.positions.map(p => `<tr><td><b>${esc(p.sym)}</b>${p.park ? ' <span class="dim">(over the limit)</span>' : ''}</td><td class="r">${p.shares}</td><td class="r">${p.px}</td><td class="r">${qm(p.value)}</td><td class="r">${pc(p.w)}</td><td class="r">${sp(p.calls)}</td><td class="r">${p.K ?? '—'}</td><td class="r">${p.callPx != null ? '$' + p.callPx.toFixed(2) : '—'}</td></tr>`).join('')}</tbody></table></div>`;
   const legs = t.legs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>QQQ call strike</th><th class="r">OTM</th><th class="r">Contracts (exact)</th><th class="r">Whole</th><th class="r">Model price</th><th class="r">Vol used</th><th class="r">Premium (exact)</th></tr></thead><tbody>
     ${t.legs.map(l => `<tr><td class="mono">${l.K}</td><td class="r">${pc(l.otm)}</td><td class="r">${l.n}</td><td class="r"><b>${l.whole}</b></td><td class="r">$${l.px.toFixed(2)}</td><td class="r">${pc(l.iv)}</td><td class="r">${qm(l.premium)}</td></tr>`).join('')}</tbody></table></div>` : '';
   const todayHtml = `<section class="panel" style="margin-top:12px"><div class="hd"><h2>Now: ${qm(t.nav)}</h2><span class="dim" style="font-size:13px">the run's account on ${esc(t.date)} · QQQ ${t.S} · VXN ${pc(t.vol)} · calls expiring <b>${esc(t.exp)}</b> (${t.dte} days)</span></div>
     ${pos}${legs}<div class="bd dim">Premium for the cycle: stocks ${qm(t.stockPremium)} · QQQ ${qm(t.premium)}.</div></section>`;
   const rb = r.rebal && r.rebal.length ? `<section class="panel" style="margin-top:12px"><div class="hd"><h2>Rebalances</h2><span class="dim" style="font-size:13px">the last ${r.rebal.length}, newest first</span></div><details style="padding:0 16px 10px"><summary class="dim">show</summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>In</th><th>Out</th><th>Holding</th></tr></thead><tbody>
     ${r.rebal.map(x => `<tr><td class="mono">${esc(x.date)}</td><td class="gain">${esc(x.in.join(' '))}</td><td class="loss">${esc(x.out.join(' '))}</td><td class="dim" style="font-size:11.5px">${esc(x.top.join(' '))}</td></tr>`).join('')}</tbody></table></div></details></section>` : '';
+  const cb = r.contrib || [], cbRow = x => `<tr><td><b>${esc(x[0])}</b></td><td class="r ${cls(x[1])}">${money(x[1])}</td><td class="r ${cls(x[2])}">${money(x[2])}</td><td class="r ${cls(x[1] + x[2])}"><b>${money(x[1] + x[2])}</b></td></tr>`;
+  const contrib = cb.length ? `<section class="panel" style="margin-top:12px"><div class="hd"><h2>Where the money came from</h2><span class="dim" style="font-size:13px">by holding: the shares (bought and sold, still held at the end) and the calls sold on them — check the top names: one stock or one bad price shouldn't carry the result</span></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Holding</th><th class="r">Shares P/L</th><th class="r">Calls P/L</th><th class="r">Total</th></tr></thead><tbody>${cb.slice(0, 15).map(cbRow).join('')}
+    ${cb.length > 25 ? '<tr><td colspan="4" class="dim">…</td></tr>' : ''}${cb.slice(Math.max(15, cb.length - 10)).map(cbRow).join('')}</tbody></table></div></section>` : '';
   const yrs = `<section class="panel" style="margin-top:12px"><div class="hd"><h2>By year</h2></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Year</th><th class="r">Strategy</th><th class="r">QQQ</th><th class="r">Difference</th><th class="r">Account at year end</th><th class="r">Net option income</th><th class="r">… of the account</th></tr></thead><tbody>
     ${r.years.map(y => `<tr><td>${y.year}</td><td class="r ${cls(y.strategy)}">${pc(y.strategy)}</td><td class="r ${cls(y.qqq)}">${pc(y.qqq)}</td><td class="r ${cls(y.strategy - y.qqq)}">${pc(y.strategy - y.qqq)}</td><td class="r">${qm(y.end)}</td><td class="r ${cls(y.income)}">${money(y.income)}</td><td class="r">${pc(y.incomePct)}</td></tr>`).join('')}</tbody></table></div></section>`;
   const trd = `<section class="panel" style="margin-top:12px"><div class="hd"><h2>Calls written</h2><span class="dim" style="font-size:13px">the last ${r.trades.length}, newest first</span></div><details style="padding:0 16px 10px"><summary class="dim">show</summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>On</th><th>Sold</th><th>Expiry</th><th class="r">Strike</th><th class="r">Price then</th><th class="r">Contracts</th><th class="r">Premium</th><th>Closed</th><th class="r">Price then</th><th class="r">Paid</th><th class="r">P/L</th><th>Why</th></tr></thead><tbody>
@@ -79,7 +84,7 @@ function qiResult(r) {
       ${row('<b>Strategy</b>', st.strategy, st.strategy.end)}${row('QQQ buy-and-hold', st.qqq, st.qqq.end)}
       ${row('<span class="dim">Strategy · train</span>', st.train)}${row('<span class="dim">QQQ · train</span>', st.qqqTrain)}${row('<span class="dim">Strategy · test</span>', st.test)}${row('<span class="dim">QQQ · test</span>', st.qqqTest)}</tbody></table></div>
     <div class="bd">Money in ${qm(st.strategy.contributed)}${st.strategy.dist ? ` · distributions paid ${qm(st.strategy.dist)}` : ''} · ${cl.n} calls (${cl.stock} on stocks, ${cl.qqq} on QQQ) · ${cl.expiredWorthless} expired worthless · option P/L <span class="${cls(cl.pl)}">${money(cl.pl)}</span> (stocks ${money(cl.plStock)}, QQQ ${money(cl.plQqq)}) · monthly capture vs QQQ: <b>${cap.up == null ? '—' : Math.round(cap.up * 100) + '%'}</b> up, <b>${cap.down == null ? '—' : Math.round(cap.down * 100) + '%'}</b> down</div>
-    ${chart}</section>` + todayHtml + rb + yrs + trd;
+    ${chart}</section>` + todayHtml + contrib + rb + yrs + trd;
 }
 
 function qiOpt() {
@@ -101,6 +106,7 @@ function qiCsv() {
     '# Result', 'line,total,cagr,vol,maxDD,sharpe,end', ...Object.entries(r.stats).map(([k, s]) => [k, s.total, s.cagr, s.vol, s.maxDD, s.sharpe, s.end].map(q).join(',')), '',
     '# By year', 'year,strategy,qqq,account_end,option_income,option_income_pct', ...r.years.map(y => [y.year, y.strategy, y.qqq, y.end, y.income, y.incomePct].map(q).join(',')), '',
     '# Now', 'sym,shares,price,value,weight,calls,strike,call_price', ...r.today.positions.map(p => [p.sym, p.shares, p.px, p.value, p.w, p.calls, p.K, p.callPx].map(q).join(',')), '',
+    '# Where the money came from', 'holding,shares_pl,calls_pl', ...(r.contrib || []).map(x => x.map(q).join(',')), '',
     '# Rebalances', 'date,in,out,top', ...(r.rebal || []).map(x => [x.date, x.in.join(' '), x.out.join(' '), x.top.join(' ')].map(q).join(',')), '',
     '# Calls (newest first)', 'on,sold,expiry,strike,price_then,contracts,premium,closed,price_then,paid,pl,why', ...r.trades.map(x => [x.u, x.open, x.exp, x.K, x.S0, x.n, x.prem, x.close, x.S1, x.paid, x.pl, x.why].map(q).join(',')), '',
     '# Daily (sampled)', 'date,account,qqq_account,money_in,strategy_unit,qqq_unit', ...r.curve.map(x => x.map(q).join(','))];
@@ -110,7 +116,7 @@ function qiCsv() {
 document.addEventListener('change', e => {
   const k = e.target.dataset && e.target.dataset.qi; if (!k || !S.qi.cfg) return;
   const c = S.qi.cfg;
-  c[k] = k === 'whole' ? (e.target.checked ? 1 : 0) : ['from', 'adds', 'mode', 'every'].includes(k) ? e.target.value : +e.target.value;
+  c[k] = k === 'whole' ? (e.target.checked ? 1 : 0) : ['from', 'adds', 'mode', 'every', 'park'].includes(k) ? e.target.value : +e.target.value;
   if (k === 'mode') $('#sw-body').innerHTML = qiHtml();
   if (e.target.id === 'qi-by') S.qi.by = e.target.value;
 });

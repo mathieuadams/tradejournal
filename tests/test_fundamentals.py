@@ -1222,6 +1222,19 @@ def test_qqqi():
     t = rot["today"]
     assert len(t["positions"]) == 10 and all(p["sym"].startswith("N") for p in t["positions"]) and any(p["calls"] for p in t["positions"])
     assert abs(sum(p["value"] for p in t["positions"]) - t["nav"]) / t["nav"] < 0.1
+    # the money adds up: end value − money in = stock P/L + option P/L (closed + open), with no costs
+    c = qqqi.clean({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "costBps": 0, "spread": 0, "cover": 30, "take": 50})
+    data = qqqi.load(SUB, c)
+    rr = qqqi.run(c, data)
+    last = rr["curve"][-1]
+    stock = sum(v[0] for k, v in rr["contrib"].items())
+    opt = sum(t["pl"] for t in rr["trades"]) + sum((l["prem"] - 0) * 100 * l["n"] for l in rr["legs"])
+    liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in rr["hold"].items()) + rr["cash"])
+    assert abs((last[1] - last[4]) - (stock + opt + liab)) < 5, (last[1] - last[4], stock, opt, liab)
+    capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
+    pos = capd["today"]["positions"]
+    assert any(p["park"] and p["sym"] == "SPY" and p["value"] > 300000 for p in pos), pos
+    assert all(p["value"] < 50000 * 1.6 for p in pos if not p["park"]) and all(t["n"] <= 1 for t in capd["trades"])
     small = run({"mode": "rot", "from": "2016-01-01", "topN": 25, "start": 100000, "cover": 0})
     assert small["calls"]["stock"] == 0 or all(t["n"] >= 1 for t in small["trades"])
     st, o = call("POST", "/qqqi/opt", {"cfg": {"mode": "rot", "from": "2018-01-01", "topN": 10}, "restart": True, "runs": 6})
