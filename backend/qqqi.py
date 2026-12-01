@@ -13,7 +13,9 @@ Modes:
 Calls (Black-Scholes, sold `spread` % under the model, bought back `spread` % over it, settled in cash at expiry for
 the intrinsic value — the shares stay):
   - stock calls ("rot"): on every whole 100 shares of a holding, `stockOtm` % out of the money, volatility = the
-    stock's 20-day realized × `stockIv`;
+    stock's 6-month realized × `stockIv` at the sale, then moved with the market's (VXN) until bought back — a short
+    realized window would swing with every jump and let the model sell high and buy back low, which a real option
+    chain doesn't allow;
   - QQQ calls: on `cover` % of the account (less what the stock calls already cover), two tranches (otm1 / otm2,
     weight w1), volatility = VXN (FMP ^VXN; else VIX × 1.2; else QQQ's 20-day realized × 1.1) × ivMult less `skew`
     points per 1% out of the money. Sized on the account's value at each sale, so the contracts grow with it;
@@ -241,7 +243,7 @@ def run(c, data):
     allq = sorted(q)
     qi = {d: i for i, d in enumerate(allq)}
     if rot and "_rv" not in data:                    # each stock's 20-day realized volatility (once per data load)
-        data["_rv"] = {s: _realized(px) for s, px in data.items() if not s.startswith("_") and s != "QQQ"}
+        data["_rv"] = {s: _realized(px, 126) for s, px in data.items() if not s.startswith("_") and s != "QQQ"}
     rv = data.get("_rv") or {}
     lastvol = [0.2]
 
@@ -270,8 +272,8 @@ def run(c, data):
         T = max(0.0, (date.fromisoformat(l["exp"]) - date.fromisoformat(d)).days / 365)
         if l["u"] == "QQQ":
             iv = max(0.03, qvol(d) * c["ivMult"] - c["skew"] / 100 * max(0.0, (l["K"] / S - 1) * 100))
-        else:
-            iv = max(0.05, (rv.get(l["u"], {}).get(d) or l["iv0"]) * c["stockIv"])
+        else:                                           # fixed at the sale, then moved with the market's volatility
+            iv = max(0.05, l["iv0"] * c["stockIv"] * (qvol(d) / l["v0"] if l.get("v0") else 1.0))
         return call_px(S, l["K"], T, iv)
 
     def liab(d):
@@ -293,7 +295,7 @@ def run(c, data):
 
     def sell_leg(u, d, S, K, n, iv0):
         exp = monthly_expiry(date.fromisoformat(d), c["dte"], c["dteMin"])
-        l = {"u": u, "open": d, "exp": exp.isoformat(), "K": K, "n": n, "S0": S, "iv0": iv0}
+        l = {"u": u, "open": d, "exp": exp.isoformat(), "K": K, "n": n, "S0": S, "iv0": iv0, "v0": qvol(d)}
         l["prem"] = leg_val(l, d, S) * (1 - sp)
         legs.append(l)
         income[d[:4]] = income.get(d[:4], 0.0) + l["prem"] * 100 * n
@@ -328,10 +330,19 @@ def run(c, data):
             return
         d1, d0 = allq[k - 1], allq[k - 1 - c["lookback"]]
         mem = members_on(data["_uni"], d)
+        if "_bad" not in data:                          # days a price jumps over 45%: most likely a split the data missed
+            data["_bad"] = {}
+            for s2, px2 in data.items():
+                if s2.startswith("_"):
+                    continue
+                ks = sorted(px2)
+                data["_bad"][s2] = [ks[j] for j in range(1, len(ks)) if px2[ks[j - 1]] > 0 and abs(px2[ks[j]] / px2[ks[j - 1]] - 1) > 0.45]
         sc = []
         for s in mem:
             px = data.get(s)
             if not px or d1 not in px or d0 not in px or d not in px or px[d0] <= 0:
+                continue
+            if any(d0 < b <= d for b in data["_bad"].get(s, ())):
                 continue
             sc.append((px[d1] / px[d0] - 1, s))
         sc.sort(reverse=True)
@@ -507,7 +518,7 @@ def today(c, data, r):
             continue
         lots = int(n // 100) if c["mode"] == "rot" and c["stockCalls"] else 0
         K = round(p * (1 + c["stockOtm"] / 100), 2 if p < 25 else 0 if p > 200 else 1) if lots else None
-        iv = (_realized(data[s]).get(d) or 0.3) * c["stockIv"] if lots else None
+        iv = (_realized(data[s], 126).get(d) or 0.3) * c["stockIv"] if lots else None
         pos.append({"sym": s, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
                     "calls": lots, "K": K, "callPx": round(call_px(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
     covered = sum(x["px"] * 100 * x["calls"] for x in pos)
@@ -545,7 +556,15 @@ def result(c, data, r):
     step = max(1, len(cv) // 900)
     pick = cv[::step] + ([cv[-1]] if (len(cv) - 1) % step else [])
     ui = {x[0]: (a, b) for x, a, b in zip(cv, u, bu)}
-    return {"cfg": c, "from": cv[0][0], "to": cv[-1][0], "split": split, "volSrc": data["_vsrc"], "note": r["note"], "stats": st,
+    warn = []
+    if (st["strategy"].get("cagr") or 0) > 0.4:
+        warn.append(f"{st['strategy']['cagr'] * 100:.0f}% a year is far beyond any fund on record: treat it as a model or data problem until "
+                    "the option prices are checked against real quotes.")
+    if cv[-1][1] > 2e8:
+        warn.append(f"The account ends at ${cv[-1][1] / 1e9:.1f}B: at that size the trades would move the stocks and the option markets "
+                    "(no liquidity limit is modelled).")
+    note = " ".join([r["note"]] + warn).strip()
+    return {"cfg": c, "from": cv[0][0], "to": cv[-1][0], "split": split, "volSrc": data["_vsrc"], "note": note, "stats": st,
             "capture": _capture(cv, u, bu),
             "calls": {"n": len(t), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
                       "expiredWorthless": sum(1 for x in t if x["why"] == "expiry" and x["paid"] == 0),

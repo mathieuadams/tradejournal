@@ -1214,6 +1214,11 @@ def test_qqqi():
     rot = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000})
     assert rot["calls"]["stock"] > 50 and rot["rebal"] and len(rot["rebal"][0]["top"]) == 10, rot["calls"]
     assert all(len(x["top"]) == 10 for x in rot["rebal"]) and any(x["out"] for x in rot["rebal"])
+    st_calls = [x for x in rot["trades"] if x["u"] != "QQQ"]
+    med = sorted(x["prem"] / x["S0"] for x in st_calls)[len(st_calls) // 2]
+    assert med < 0.04, med                                                # ~17% volatility stocks: a 5% OTM call is ~1% of the price
+    tk = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "take": 50, "cover": 0})
+    assert tk["stats"]["strategy"]["cagr"] < 0.4 and "far beyond" not in (tk["note"] or ""), tk["stats"]["strategy"]
     t = rot["today"]
     assert len(t["positions"]) == 10 and all(p["sym"].startswith("N") for p in t["positions"]) and any(p["calls"] for p in t["positions"])
     assert abs(sum(p["value"] for p in t["positions"]) - t["nav"]) / t["nav"] < 0.1
