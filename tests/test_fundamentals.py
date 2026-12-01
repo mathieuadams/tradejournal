@@ -1268,6 +1268,13 @@ def test_qqqi():
     assert tb["2023-12-29"] < 100 and tb["2023-12-28"] < tb["2023-12-29"]                 # T-bills before the fund
     bd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "park": "TLT"})
     assert any(p["park"] and p["sym"] == "TLT" for p in bd["today"]["positions"])
+    syms5 = [f"S{i:02d}" for i in range(30)]
+    store.put_json("qqqi/uni/spx", {"cur": syms5, "chg": [], "note": "", "at": "9999"})
+    store.put_json("qqqi/vol/spx", {"v": {k: 0.18 for k in store.get_json("qqqi/vol")["v"]}, "src": "test", "at": "9999"})
+    sx = run({"mode": "rot", "index": "spx", "from": "2016-01-01", "topN": 10, "start": 1000000, "cover": 30, "park": "SPY", "maxPerStock": 50000})
+    assert sx["etf"] == "SPY" and all(p["sym"].startswith("S") for p in sx["today"]["positions"]), sx["today"]["positions"]
+    assert any(t["u"] == "SPY" for t in sx["trades"]) and not any(t["u"] == "QQQ" for t in sx["trades"])
+    assert any(p["park"] and p["sym"] == "SPY" for p in sx["today"]["positions"])
     pos = capd["today"]["positions"]
     assert any(p["park"] and p["sym"] == "SPY" and p["value"] > 300000 for p in pos), pos
     assert all(p["value"] < 50000 * 1.6 for p in pos if not p["park"]) and all(t["n"] <= 1 for t in capd["trades"])

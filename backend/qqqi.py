@@ -45,7 +45,11 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
            "cover": 50.0, "otm1": 2.0, "otm2": 4.5, "w1": 50.0, "dte": 45, "dteMin": 30, "rollDte": 0, "take": 0.0, "testPct": 0.0,
            "ivMult": 1.0, "skew": 0.4, "spread": 2.0, "split": 0.6,
            "maxContracts": 200, "maxPerStock": 5000000.0, "park": "SPY",
-           "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0}
+           "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0, "index": "ndx"}
+INDEX = {"ndx": {"etf": "QQQ", "name": "Nasdaq-100", "now": "nasdaq-constituent", "hist": "historical-nasdaq-constituent",
+                 "vol": (("^VXN", 1.0, "VXN (Nasdaq-100 volatility index)"), ("^VIX", 1.2, "VIX × 1.2 (no VXN history)"))},
+         "spx": {"etf": "SPY", "name": "S&P 500", "now": "sp500-constituent", "hist": "historical-sp500-constituent",
+                 "vol": (("^VIX", 1.0, "VIX (S&P 500 volatility index)"),)}}
 # T-bill yield by year (approximate averages): cash earns it — the collateral of the puts, money waiting to be invested
 TBILL = {2005: 3.1, 2006: 4.7, 2007: 4.4, 2008: 1.4, 2009: 0.15, 2010: 0.14, 2011: 0.05, 2012: 0.09, 2013: 0.06, 2014: 0.03, 2015: 0.05,
          2016: 0.32, 2017: 0.93, 2018: 1.94, 2019: 2.06, 2020: 0.37, 2021: 0.05, 2022: 2.02, 2023: 5.07, 2024: 5.0, 2025: 4.2, 2026: 3.7}
@@ -53,7 +57,7 @@ R = 0.04
 PARKS = ("SPY", "QQQI", "QQQ", "BND", "AGG", "TLT", "IEF", "SHY", "SGOV", "cash")
 BONDS = ("BND", "AGG", "TLT", "IEF", "SHY", "SGOV")
 FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv",
-         "maxContracts", "maxPerStock", "park")
+         "maxContracts", "maxPerStock", "park", "index")
 
 
 def clean(cfg):
@@ -69,7 +73,8 @@ def clean(cfg):
            "split": f("split", 0.3, 0.9), "maxContracts": int(f("maxContracts", 0, 1e6)), "maxPerStock": f("maxPerStock", 0, 1e11),
            "park": c["park"] if c["park"] in PARKS else "SPY",
            "stockOpt": "put" if c.get("stockOpt") == "put" else "call", "stockDelta": f("stockDelta", 0, 0.6),
-           "qqqOpt": "put" if c.get("qqqOpt") == "put" else "call", "qqqDelta": f("qqqDelta", 0, 0.6)}
+           "qqqOpt": "put" if c.get("qqqOpt") == "put" else "call", "qqqDelta": f("qqqDelta", 0, 0.6),
+           "index": "spx" if c.get("index") == "spx" else "ndx"}
     try:
         out["from"] = date.fromisoformat(str(c["from"])[:10]).isoformat()
     except ValueError:
@@ -111,18 +116,19 @@ def _px(sub, sym, since="2005-01-01"):
     return c
 
 
-def universe(sub):
-    """The Nasdaq-100 through time: {"cur": [...], "chg": [[date, added, removed], ...]} (FMP), kept a week."""
-    k = "qqqi/uni"
+def universe(sub, idx="ndx"):
+    """The index's members through time: {"cur": [...], "chg": [[date, added, removed], ...]} (FMP), kept a week."""
+    I = INDEX[idx]
+    k = "qqqi/uni" if idx == "ndx" else f"qqqi/uni/{idx}"
     hit = store.get_json(k)
     if hit and hit.get("at", "") >= iso(now_ny() - timedelta(days=7)):
         return hit
     import fmp
     key = fmp._key(sub)
-    cur = sorted({str(r.get("symbol") or "").upper() for r in fmp._get(key, "nasdaq-constituent", {}) or [] if r.get("symbol")})
+    cur = sorted({str(r.get("symbol") or "").upper() for r in fmp._get(key, I["now"], {}) or [] if r.get("symbol")})
     chg, note = [], ""
     try:
-        for r in fmp._get(key, "historical-nasdaq-constituent", {}) or []:
+        for r in fmp._get(key, I["hist"], {}) or []:
             d = str(r.get("date") or r.get("dateAdded") or "")[:10]
             if d:
                 chg.append([d, str(r.get("symbol") or "").upper(), str(r.get("removedTicker") or "").upper()])
@@ -182,9 +188,9 @@ def mix_prices(sub, q):
     return {"SPY": spy or dict(q), "QQQI": qqqi, "since": min(_px(sub, "QQQI") or {"": ""}) or None}
 
 
-def _vol_series(sub, closes):
-    """{date: annual vol (fraction)} of the Nasdaq-100, and its source."""
-    k = "qqqi/vol"
+def _vol_series(sub, closes, idx="ndx"):
+    """{date: annual vol (fraction)} of the index, and its source."""
+    k = "qqqi/vol" if idx == "ndx" else f"qqqi/vol/{idx}"
     hit = store.get_json(k) or {}
     if hit.get("v") and hit.get("at", "") >= iso(now_ny() - timedelta(hours=20)):
         return hit["v"], hit["src"]
@@ -192,7 +198,7 @@ def _vol_series(sub, closes):
     try:
         import fmp
         key = fmp._key(sub)
-        for sym, mult, name in (("^VXN", 1.0, "VXN (Nasdaq-100 volatility index)"), ("^VIX", 1.2, "VIX × 1.2 (no VXN history)")):
+        for sym, mult, name in INDEX[idx]["vol"]:
             raw = fmp._get(key, "historical-price-eod/full", {"symbol": sym, "from": "2000-01-01"}) or []
             raw = raw if isinstance(raw, list) else (raw.get("historical") or [])
             v = {str(r["date"])[:10]: float(r["close"]) * mult / 100 for r in raw if r.get("date") and r.get("close")}
@@ -204,7 +210,7 @@ def _vol_series(sub, closes):
         v = {}
     if len(v) < 500:
         v = {d: x * 1.1 for d, x in _realized(closes).items()}
-        src = "20-day realized volatility of QQQ × 1.1 (no VXN / VIX from FMP)"
+        src = f"20-day realized volatility of {INDEX[idx]['etf']} × 1.1 (no volatility index from FMP)"
     store.put_json(k, {"v": v, "src": src, "at": iso(now_ny())})
     return v, src
 
@@ -222,13 +228,14 @@ def _realized(closes, n=20):
 
 def load(sub, c, prog=lambda m: None):
     """Everything a run needs: QQQ, its volatility, and (rotation) the members' prices and volatilities."""
-    q = _px(sub, "QQQ")
+    etf = INDEX[c["index"]]["etf"]                      # the index's ETF: kept under "QQQ" inside the run
+    q = _px(sub, etf)
     if len(q) < 300:
-        raise BadRequest("No QQQ history: connect FMP on the Data page.")
-    vols, vsrc = _vol_series(sub, q)
+        raise BadRequest(f"No {etf} history: connect FMP on the Data page.")
+    vols, vsrc = _vol_series(sub, q, c["index"])
     data = {"QQQ": q, "_vol": vols, "_vsrc": vsrc}
     data["_mix"] = mix_prices(sub, q)
-    if c["mode"] == "rot" and c["park"] not in ("QQQ", "cash"):
+    if c["mode"] == "rot" and c["park"] not in (etf, "cash"):
         p = _px(sub, c["park"])
         if c["park"] in BONDS:                          # a bond fund younger than the run (SGOV: 2020): T-bills before it
             p = _tbill_joined(p, q)
@@ -236,7 +243,7 @@ def load(sub, c, prog=lambda m: None):
             p = _joined(p, q)
         data["_park"] = p
     if c["mode"] == "rot":
-        uni = universe(sub)
+        uni = universe(sub, c["index"])
         syms = set(uni["cur"]) | {x[2] for x in uni["chg"] if x[2]} | {x[1] for x in uni["chg"] if x[1]}
         syms = sorted(s for s in syms if s)
         for i, s in enumerate(syms):
@@ -347,7 +354,7 @@ def run(c, data):
     rebal_log = []
     note = (data.get("_uni") or {}).get("note", "")
 
-    PARK = None if (not rot or c["park"] == "cash") else "QQQ" if c["park"] == "QQQ" else "_P"
+    PARK = None if (not rot or c["park"] == "cash") else "QQQ" if c["park"] == INDEX[c["index"]]["etf"] else "_P"
     cap = c["maxPerStock"] or float("inf")
     basis, realized = {}, {}
 
@@ -694,7 +701,7 @@ def today(c, data, r):
         K = None
         if lots:
             K = _round_k(p, strike_for_delta(p, T, iv, c["stockDelta"], put) if c["stockDelta"] else p * (1 - c["stockOtm"] / 100 if put else 1 + c["stockOtm"] / 100))
-        pos.append({"sym": c["park"] if s == "_P" else s, "park": park, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
+        pos.append({"sym": c["park"] if s == "_P" else INDEX[c["index"]]["etf"] if s == "QQQ" else s, "park": park, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
                     "calls": lots, "type": "put" if put else "call", "K": K,
                     "callPx": round((put_px if put else call_px)(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
     covered = sum(x["px"] * 100 * x["calls"] for x in pos if x["type"] == "call")
@@ -723,6 +730,7 @@ def today(c, data, r):
 
 
 def result(c, data, r):
+    etf = INDEX[c["index"]]["etf"]
     st, split, u, bu = stats(c, r)
     cv = r["curve"]
     years, prev = [], None
@@ -757,8 +765,9 @@ def result(c, data, r):
                       "plQqq": round(sum(x["pl"] for x in t if x["u"] == "QQQ"), 2)},
             "years": years, "curve": [[x[0], x[1], x[3], x[4], ui[x[0]][0], ui[x[0]][1], ui[x[0]][2]] for x in pick],
             "mixSince": (data.get("_mix") or {}).get("since"),
-            "trades": t[-500:][::-1], "rebal": r["rebal"][-40:][::-1], "today": today(c, data, r),
-            "contrib": sorted(([c["park"] if k == "_P" else k, v[0], v[1]] for k, v in r["contrib"].items()), key=lambda x: -(x[1] + x[2]))}
+            "trades": [{**x, "u": etf if x["u"] == "QQQ" else x["u"]} for x in t[-500:][::-1]], "rebal": r["rebal"][-40:][::-1], "today": today(c, data, r),
+            "etf": etf, "indexName": INDEX[c["index"]]["name"],
+            "contrib": sorted(([c["park"] if k == "_P" else etf if k == "QQQ" else k, v[0], v[1]] for k, v in r["contrib"].items()), key=lambda x: -(x[1] + x[2]))}
 
 
 # ---------------------------------------------------------------- jobs: a run, the optimizer
