@@ -144,6 +144,24 @@ def members_on(uni, d):
     return s
 
 
+def _joined(p, q):
+    """`p` with `q` (scaled to meet it) before its first day: QQQI only trades since 2024."""
+    if not p:
+        return dict(q)
+    first = min(p)
+    if first in q and q[first] > 0:
+        k = p[first] / q[first]
+        return {**{d: v * k for d, v in q.items() if d < first}, **p}
+    return p
+
+
+def mix_prices(sub, q):
+    """The baseline: SPY and QQQI (QQQ before QQQI's first day), dividend-adjusted (distributions reinvested)."""
+    spy = _px(sub, "SPY")
+    qqqi = _joined(_px(sub, "QQQI"), q)
+    return {"SPY": spy or dict(q), "QQQI": qqqi, "since": min(_px(sub, "QQQI") or {"": ""}) or None}
+
+
 def _vol_series(sub, closes):
     """{date: annual vol (fraction)} of the Nasdaq-100, and its source."""
     k = "qqqi/vol"
@@ -189,6 +207,7 @@ def load(sub, c, prog=lambda m: None):
         raise BadRequest("No QQQ history: connect FMP on the Data page.")
     vols, vsrc = _vol_series(sub, q)
     data = {"QQQ": q, "_vol": vols, "_vsrc": vsrc}
+    data["_mix"] = mix_prices(sub, q)
     if c["mode"] == "rot" and c["park"] not in ("QQQ", "cash"):
         p = _px(sub, c["park"])
         if c["park"] == "QQQI" or len(p) < 300:         # QQQI trades since 2024: QQQ before, joined at its first day
@@ -299,6 +318,14 @@ def run(c, data):
     last_px = {}
     cash, units, dist_paid, contributed, interest = 0.0, 0.0, 0.0, 0.0, 0.0
     bh_sh = 0.0
+    mix = data.get("_mix") or {}
+    mx_sh, mx_last = {"SPY": 0.0, "QQQI": 0.0}, {}
+
+    def mpx(k, d):
+        v = (mix.get(k) or {}).get(d)
+        if v:
+            mx_last[k] = v
+        return mx_last.get(k)
     legs, trades, curve, income = [], [], [], {}
     rebal_log = []
     note = (data.get("_uni") or {}).get("note", "")
@@ -472,6 +499,9 @@ def run(c, data):
             contributed += add
             cash += add
             bh_sh += add / S
+            for k in mx_sh:                             # the baseline: half and half
+                if mpx(k, d):
+                    mx_sh[k] += add / 2 / mpx(k, d)
         # distribution at each month start
         if new_m and i and c["dist"] > 0:
             nav0 = nav_of(d)
@@ -544,7 +574,11 @@ def run(c, data):
                 for s in list(hold):
                     trade(s, -hold[s] * f, d)
         nav = nav_of(d)
-        curve.append([d, round(nav, 2), round(nav / units, 6) if units else 1.0, round(bh_sh * S, 2), round(contributed, 2), round(dist_paid, 2)])
+        mv = sum(n * (mpx(k, d) or 0) for k, n in mx_sh.items())
+        if new_m and i and mv > 0 and all(mpx(k, d) for k in mx_sh):   # back to 50 / 50 each month
+            mx_sh = {k: mv / 2 / mpx(k, d) for k in mx_sh}
+        curve.append([d, round(nav, 2), round(nav / units, 6) if units else 1.0, round(bh_sh * S, 2), round(contributed, 2), round(dist_paid, 2),
+                      round(mv, 2)])
         prev_m = d[:7]
     d = days[-1]
     contrib = {}
@@ -579,16 +613,16 @@ def _ser_stats(vals, dates):
             "maxDD": round(dd, 4), "sharpe": round((m * 252 - R) / sd, 2) if sd else None}
 
 
-def _bh_units(curve):
-    """QQQ buy-and-hold, time-weighted: its value per unit with the same money in."""
+def _bh_units(curve, k=3):
+    """A benchmark (column k: QQQ, or the SPY / QQQI mix), time-weighted: its value per unit with the same money in."""
     out, units = [], 0.0
     for i, x in enumerate(curve):
         add = x[4] - (curve[i - 1][4] if i else 0.0)
-        val_before = x[3] - add
+        val_before = x[k] - add
         unit = val_before / units if units > 0 else 1.0
         if add:
             units += add / unit
-        out.append(x[3] / units if units else 1.0)
+        out.append(x[k] / units if units else 1.0)
     return out
 
 
@@ -603,6 +637,10 @@ def stats(c, r):
           "qqqTrain": _ser_stats(bu[:sp], ds[:sp]), "qqqTest": _ser_stats(bu[sp - 1:], ds[sp - 1:])}
     st["strategy"].update(end=cv[-1][1], contributed=cv[-1][4], dist=cv[-1][5])
     st["qqq"].update(end=cv[-1][3], contributed=cv[-1][4])
+    mu = _bh_units(cv, 6)
+    st.update(mix=_ser_stats(mu, ds), mixTrain=_ser_stats(mu[:sp], ds[:sp]), mixTest=_ser_stats(mu[sp - 1:], ds[sp - 1:]))
+    st["mix"].update(end=cv[-1][6], contributed=cv[-1][4])
+    r["_mu"] = mu
     return st, ds[sp] if sp < len(ds) else ds[-1], u, bu
 
 
@@ -672,18 +710,20 @@ def result(c, data, r):
     cv = r["curve"]
     years, prev = [], None
     by = {}
-    for x, a, b in zip(cv, u, bu):
-        by.setdefault(x[0][:4], [x, a, b, x, a, b])[3:] = [x, a, b]
+    mu = r["_mu"]
+    for x, a, b, m in zip(cv, u, bu, mu):
+        by.setdefault(x[0][:4], [x, a, b, m, x, a, b, m])[4:] = [x, a, b, m]
     for y in sorted(by):
         f = by[y]
-        base = prev or (f[0], 1.0, 1.0)
-        years.append({"year": y, "strategy": round(f[4] / base[1] - 1, 4), "qqq": round(f[5] / base[2] - 1, 4), "end": f[3][1],
-                      "income": round(r["income"].get(y, 0.0), 2), "incomePct": round(r["income"].get(y, 0.0) / f[0][1], 4) if f[0][1] else None})
-        prev = (f[3], f[4], f[5])
+        base = prev or (f[0], 1.0, 1.0, 1.0)
+        years.append({"year": y, "strategy": round(f[5] / base[1] - 1, 4), "qqq": round(f[6] / base[2] - 1, 4), "mix": round(f[7] / base[3] - 1, 4),
+                      "end": f[4][1], "income": round(r["income"].get(y, 0.0), 2),
+                      "incomePct": round(r["income"].get(y, 0.0) / f[0][1], 4) if f[0][1] else None})
+        prev = (f[4], f[5], f[6], f[7])
     t = r["trades"]
     step = max(1, len(cv) // 900)
     pick = cv[::step] + ([cv[-1]] if (len(cv) - 1) % step else [])
-    ui = {x[0]: (a, b) for x, a, b in zip(cv, u, bu)}
+    ui = {x[0]: (a, b, m) for x, a, b, m in zip(cv, u, bu, mu)}
     warn = []
     if (st["strategy"].get("cagr") or 0) > 0.4:
         warn.append(f"{st['strategy']['cagr'] * 100:.0f}% a year is far beyond any fund on record: treat it as a model or data problem until "
@@ -698,7 +738,8 @@ def result(c, data, r):
                       "expiredWorthless": sum(1 for x in t if x["why"] == "expiry" and x["paid"] == 0),
                       "pl": round(sum(x["pl"] for x in t), 2), "plStock": round(sum(x["pl"] for x in t if x["u"] != "QQQ"), 2),
                       "plQqq": round(sum(x["pl"] for x in t if x["u"] == "QQQ"), 2)},
-            "years": years, "curve": [[x[0], x[1], x[3], x[4], ui[x[0]][0], ui[x[0]][1]] for x in pick],
+            "years": years, "curve": [[x[0], x[1], x[3], x[4], ui[x[0]][0], ui[x[0]][1], ui[x[0]][2]] for x in pick],
+            "mixSince": (data.get("_mix") or {}).get("since"),
             "trades": t[-500:][::-1], "rebal": r["rebal"][-40:][::-1], "today": today(c, data, r),
             "contrib": sorted(([c["park"] if k == "_P" else k, v[0], v[1]] for k, v in r["contrib"].items()), key=lambda x: -(x[1] + x[2]))}
 

@@ -1202,7 +1202,13 @@ def test_qqqi():
     assert abs(r0["stats"]["strategy"]["cagr"] - r0["stats"]["qqq"]["cagr"]) < 0.002, r0["stats"]       # no calls: QQQ itself
     r1 = run({"from": "2016-01-01"})
     assert r1["calls"]["qqq"] > 100 and r1["stats"]["strategy"]["vol"] < r1["stats"]["qqq"]["vol"]
+    m = r1["stats"]["mix"]
+    assert m["cagr"] is not None and r1["stats"]["mixTrain"] and r1["stats"]["mixTest"] and all("mix" in y for y in r1["years"])
+    assert len(r1["curve"][0]) == 7
+    q_ = qqqi._joined({"2024-01-03": 50.0, "2024-01-04": 51.0}, {"2023-12-29": 90.0, "2024-01-03": 100.0})
+    assert q_["2023-12-29"] == 45.0 and q_["2024-01-04"] == 51.0                # QQQ before QQQI, scaled to meet it
     a = run({"from": "2016-01-01", "cover": 0, "addMonthly": 1000, "adds": "2020-03-16:50000"})
+    assert abs(a["stats"]["mix"]["cagr"] - r1["stats"]["mix"]["cagr"]) < 0.003          # money in isn't performance, for the baseline too
     assert abs(a["stats"]["strategy"]["cagr"] - a["stats"]["qqq"]["cagr"]) < 0.002                      # money in isn't performance
     assert a["stats"]["strategy"]["contributed"] > 150000 and a["stats"]["strategy"]["end"] > r0["stats"]["strategy"]["end"]
     big = run({"from": "2016-01-01", "start": 1000000, "addMonthly": 20000})
