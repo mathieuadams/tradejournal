@@ -765,6 +765,18 @@ def ivc_run(sub, claims, body, q):
     return ivcrush.run_start(sub, body.get("cfg") or {})
 
 
+@route("GET", "/qqqi")
+def qqqi_view(sub, claims, body, q):
+    import qqqi
+    return qqqi.view(sub)
+
+
+@route("POST", "/qqqi")
+def qqqi_run(sub, claims, body, q):
+    import qqqi
+    return qqqi.study(sub, (body or {}).get("cfg") or {})
+
+
 @route("GET", "/holidays")
 def holidays_study(sub, claims, body, q):
     import holistudy

@@ -1173,6 +1173,36 @@ def test_uwchart():
     assert chartflow.trading_days(3, __import__("datetime").date(2026, 11, 30)) == ["2026-11-26", "2026-11-27", "2026-11-30"]
 
 
+def test_qqqi():
+    import qqqi
+    import store
+    from datetime import date
+    call("PUT", "/fmp", {"key": "k" * 32})
+    assert qqqi.monthly_expiry(date(2026, 12, 1), 45, 30) == date(2027, 1, 15)
+    assert qqqi.monthly_expiry(date(2026, 12, 20), 45, 30).isoformat() == "2027-02-19"
+    assert abs(qqqi.call_px(100, 100, 1, 0.2) - 9.93) < 0.05            # Black-Scholes, r = 4%
+    st, r = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01"}})
+    assert st == 200 and r["calls"]["n"] > 100, r
+    store.put_json("qqqi/vol", {"v": {k: 0.2 for k in store.get_json("qqqi/vol")["v"]}, "src": "test", "at": "9999"})
+    st, r0 = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01", "cover": 0}})
+    assert r0["stats"]["account"]["end"] == r0["stats"]["qqq"]["end"]      # no calls: buy-and-hold exactly
+    st, r = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01"}})
+    a, q = r["stats"]["account"], r["stats"]["qqq"]
+    assert a["vol"] < q["vol"] and r["calls"]["expiredWorthless"] > 0 and r["capture"]["up"] < 1, (a, q, r["capture"])
+    assert all(t["exp"] > t["open"] and 28 <= (date.fromisoformat(t["exp"]) - date.fromisoformat(t["open"])).days <= 75 for t in r["trades"])
+    st, rd = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01", "dist": 12}})
+    assert rd["distPaid"] > 0 and rd["stats"]["account"]["end"] < r["stats"]["account"]["end"]
+    assert abs(rd["stats"]["total"]["end"] - rd["stats"]["account"]["end"] - rd["distPaid"]) < 1
+    st, rr = call("POST", "/qqqi", {"cfg": {"from": "2016-01-01", "rollDte": 21, "take": 50, "whole": 1}})
+    assert rr["calls"]["n"] > 50 and all(t["n"] == int(t["n"]) and t["n"] >= 1 for t in rr["trades"]), rr["calls"]
+    assert qqqi.split_contracts(0.77, [0.5, 0.5], 1) == [1, 0] and qqqi.split_contracts(3.2, [0.5, 0.5], 1) == [2, 1]
+    assert qqqi.split_contracts(0.4, [0.5, 0.5], 1) == [0, 0] and qqqi.split_contracts(1.0, [0.5, 0.5], 0) == [0.5, 0.5]
+    t = r["today"]
+    assert t["dte"] >= 30 and len(t["legs"]) == 2 and t["legs"][0]["K"] < t["legs"][1]["K"] and t["premium"] > 0
+    st, v = call("GET", "/qqqi")
+    assert v["res"]["from"] == "2016-01-04" or v["res"]["from"] >= "2016-01-01"
+
+
 def test_ivcrush():
     import ivcrush as IV
     import fakes as F
