@@ -1,6 +1,6 @@
 // Swing → QQQ income: QQQI style (QQQ + index calls) or a rotation of the Nasdaq-100's strongest stocks with calls on
 // the holdings; money in / out; an optimizer like the IV crush one (best settings on top, until stopped).
-S.qi = S.qi || { cfg: null, v: null, by: 'sharpe' };
+S.qi = S.qi || { cfg: null, v: null, by: 'calmar', dd: 0.25 };
 const qm = v => money(v, false);
 
 async function qiLoad(keep) {
@@ -9,7 +9,7 @@ async function qiLoad(keep) {
   let v;
   try { v = await api('/qqqi'); } catch (e) { el.innerHTML = `<div class="panel"><div class="bd loss">${esc(e.message)}</div></div>`; return; }
   Q.v = v;
-  if (!Q.cfg) Q.cfg = { ...v.cfg };
+  if (!Q.cfg) { Q.cfg = { ...v.cfg }; if (v.opt && v.opt.by) { Q.by = v.opt.by; Q.dd = v.opt.ddMax || 0.25; } }
   if (S.sw.kind !== 'qqqi' || !$('#sw-body')) return;
   $('#sw-body').innerHTML = qiHtml();
   const live = j => j && j.status === 'running' && !j.stale;
@@ -91,12 +91,14 @@ function qiOpt() {
   const o = (S.qi.v || {}).opt || {}, j = o.job || {}, run = j.status === 'running' && !j.stale, b = o.board || [];
   const pc = (x, k = 1) => x == null ? '—' : (x * 100).toFixed(k) + '%';
   const desc = p => Object.entries(p).map(([k, v]) => `${k} ${v}`).join(' · ');
+  const cal = t => t.cagr == null || !t.maxDD ? '—' : (t.cagr / Math.max(Math.abs(t.maxDD), 0.01)).toFixed(2);
   return `<section class="panel" style="margin-top:12px"><div class="hd"><h2>Optimizer</h2><span class="dim" style="font-size:13px">like the Research tab: settings after settings until you stop it, the best on top (chosen on the train part only)</span><div class="grow"></div>
-      <label class="dim" style="font-size:13px;margin-right:8px">Rank by (train) <select id="qi-by"><option value="sharpe" ${S.qi.by === 'sharpe' ? 'selected' : ''}>Sharpe</option><option value="cagr" ${S.qi.by === 'cagr' ? 'selected' : ''}>Return a year</option></select></label>
+      <label class="dim" style="font-size:13px;margin-right:8px">Rank by (train) <select id="qi-by">${[['calmar', 'Return a year ÷ max drawdown'], ['cagrdd', 'Return a year, drawdown at most…'], ['cagr', 'Return a year'], ['sharpe', 'Sharpe']].map(([k, l]) => `<option value="${k}" ${S.qi.by === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${S.qi.by === 'cagrdd' ? `<label class="dim" style="font-size:13px;margin-right:8px">Max drawdown <input id="qi-dd" type="number" step="1" min="2" max="90" value="${Math.round((S.qi.dd || 0.25) * 100)}" style="width:60px">%</label>` : ''}
       ${run ? '<button class="btn" data-qib="ostop">Stop</button>' : '<button class="btn primary" data-qib="ostart">Start</button><button class="btn" data-qib="orestart" style="margin-left:6px">Restart</button>'}</div>
-    <div class="bd dim">${run ? esc(j.msg || 'Running…') : j.status === 'error' ? `<span class="loss">${esc(j.msg || '')}</span>` : ''} ${o.tried ? `· ${o.tried.toLocaleString('en-US')} settings tried${o.split ? ` · test from ${esc(o.split)}` : ''}` : 'Starts from the settings above (mode, money, costs fixed); searches the rotation, the stock calls and the QQQ calls.'}</div>
-    ${b.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Settings</th><th class="r">Train: a year</th><th class="r">Sharpe</th><th class="r">Max DD</th><th class="r">Test: a year</th><th class="r">Sharpe</th><th class="r">Max DD</th><th></th></tr></thead><tbody>
-      ${b.map((x, i) => `<tr><td>${i + 1}</td><td style="font-size:11.5px">${esc(desc(x.p))}</td><td class="r">${pc(x.train.cagr)}</td><td class="r">${x.train.sharpe ?? '—'}</td><td class="r loss">${pc(x.train.maxDD)}</td><td class="r ${cls(x.test.cagr)}"><b>${pc(x.test.cagr)}</b></td><td class="r">${x.test.sharpe ?? '—'}</td><td class="r loss">${pc(x.test.maxDD)}</td><td><button class="btn" data-qiuse="${i}">Use</button></td></tr>`).join('')}</tbody></table></div>` : ''}</section>`;
+    <div class="bd dim">${run ? esc(j.msg || 'Running…') : j.status === 'error' ? `<span class="loss">${esc(j.msg || '')}</span>` : ''} ${o.tried ? `· ${o.tried.toLocaleString('en-US')} settings tried${o.split ? ` · test from ${esc(o.split)}` : ''}` : 'Starts from the settings above (mode, money, costs fixed); searches the rotation, the stock calls and the QQQ calls.'} Changing the ranking and pressing Start re-ranks the board and goes on. Settings that give the same result as one already listed are shown once.</div>
+    ${b.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Settings</th><th class="r">Train: a year</th><th class="r">Max DD</th><th class="r">÷ DD</th><th class="r">Sharpe</th><th class="r">Test: a year</th><th class="r">Max DD</th><th class="r">÷ DD</th><th class="r">Sharpe</th><th></th></tr></thead><tbody>
+      ${b.map((x, i) => `<tr><td>${i + 1}</td><td style="font-size:11.5px">${esc(desc(x.p))}</td><td class="r">${pc(x.train.cagr)}</td><td class="r loss">${pc(x.train.maxDD)}</td><td class="r">${cal(x.train)}</td><td class="r">${x.train.sharpe ?? '—'}</td><td class="r ${cls(x.test.cagr)}"><b>${pc(x.test.cagr)}</b></td><td class="r loss">${pc(x.test.maxDD)}</td><td class="r"><b>${cal(x.test)}</b></td><td class="r">${x.test.sharpe ?? '—'}</td><td><button class="btn" data-qiuse="${i}">Use</button></td></tr>`).join('')}</tbody></table></div>` : ''}</section>`;
 }
 
 function qiCsv() {
@@ -118,9 +120,11 @@ document.addEventListener('change', e => {
   const c = S.qi.cfg;
   c[k] = k === 'whole' ? (e.target.checked ? 1 : 0) : ['from', 'adds', 'mode', 'every', 'park'].includes(k) ? e.target.value : +e.target.value;
   if (k === 'mode') $('#sw-body').innerHTML = qiHtml();
-  if (e.target.id === 'qi-by') S.qi.by = e.target.value;
 });
-document.addEventListener('change', e => { if (e.target.id === 'qi-by') S.qi.by = e.target.value; });
+document.addEventListener('change', e => {
+  if (e.target.id === 'qi-by') { S.qi.by = e.target.value; $('#sw-body').innerHTML = qiHtml(); }
+  if (e.target.id === 'qi-dd') S.qi.dd = Math.max(0.02, Math.min(0.9, +e.target.value / 100));
+});
 document.addEventListener('click', async e => {
   const u = e.target.closest && e.target.closest('[data-qiuse]');
   if (u) { const x = S.qi.v.opt.board[+u.dataset.qiuse]; S.qi.cfg = { ...S.qi.cfg, ...x.p }; $('#sw-body').innerHTML = qiHtml(); toast('Settings applied: press Run.'); return; }
@@ -130,7 +134,7 @@ document.addEventListener('click', async e => {
     if (b.dataset.qib === 'csv') return qiCsv();
     if (b.dataset.qib === 'reset') { Q.cfg = { ...Q.v.default, mode: Q.cfg.mode }; $('#sw-body').innerHTML = qiHtml(); return; }
     if (b.dataset.qib === 'run') { b.disabled = true; await api('/qqqi', { method: 'POST', body: { cfg: Q.cfg } }); }
-    if (b.dataset.qib === 'ostart' || b.dataset.qib === 'orestart') await api('/qqqi/opt', { method: 'POST', body: { cfg: Q.cfg, by: Q.by, restart: b.dataset.qib === 'orestart' } });
+    if (b.dataset.qib === 'ostart' || b.dataset.qib === 'orestart') await api('/qqqi/opt', { method: 'POST', body: { cfg: Q.cfg, by: Q.by, ddMax: Q.dd, restart: b.dataset.qib === 'orestart' } });
     if (b.dataset.qib === 'ostop') await api('/qqqi/opt/stop', { method: 'POST', body: {} });
   } catch (err) { toast(err.message); }
   setTimeout(() => qiLoad(true), 800);

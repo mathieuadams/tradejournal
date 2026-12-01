@@ -700,9 +700,24 @@ def propose(base, board, tried, n, rnd, keys):
     return out
 
 
-def _score(st, by):
+RANKS = ("sharpe", "cagr", "calmar", "cagrdd")
+
+
+def _score(st, by, dd_max=0.25):
+    """The train part's: Sharpe; return a year; return a year ÷ max drawdown (Calmar: more return for each % lost
+    at the worst); or return a year among the settings whose max drawdown stays within dd_max (the others ranked below
+    by how far over they are)."""
     tr = st.get("train") or {}
-    return tr.get("cagr") if by == "cagr" else tr.get("sharpe")
+    cagr, dd = tr.get("cagr"), abs(tr.get("maxDD") or 0)
+    if by == "cagr":
+        return cagr
+    if by == "calmar":
+        return round(cagr / max(dd, 0.01), 3) if cagr is not None else None
+    if by == "cagrdd":
+        if cagr is None:
+            return None
+        return round(cagr, 4) if dd <= dd_max else round(-1 - (dd - dd_max), 4)
+    return tr.get("sharpe")
 
 
 def opt_job(sub, prog, deadline):
@@ -737,13 +752,16 @@ def opt_job(sub, prog, deadline):
             except BadRequest:
                 tried.append(_pkey(p))
                 continue
-            board.append({"p": p, "score": _score(sts, st.get("by") or "sharpe"), "train": sts["train"], "test": sts["test"],
-                          "all": {k: sts["strategy"].get(k) for k in ("cagr", "maxDD", "sharpe", "vol")}, "calls": len(r["trades"])})
             tried.append(_pkey(p))
+            sig = (sts["train"].get("cagr"), sts["train"].get("maxDD"), sts["test"].get("cagr"), sts["test"].get("maxDD"))
+            if any(tuple(x.get("sig") or ()) == sig for x in board):    # the same result (a setting that changes nothing here)
+                continue
+            board.append({"p": p, "sig": list(sig), "score": _score(sts, st.get("by") or "sharpe", st.get("ddMax") or 0.25), "train": sts["train"],
+                          "test": sts["test"], "all": {k: sts["strategy"].get(k) for k in ("cagr", "maxDD", "sharpe", "vol")}, "calls": len(r["trades"])})
             board.sort(key=lambda x: x["score"] if x["score"] is not None else -99, reverse=True)
             board = board[:100]
             best = board[0]["score"]
-            prog(f"Optimizer: {len(tried):,} settings tried · best train {st.get('by') or 'sharpe'} {best} · {time.time() - t0:.1f} s a run")
+            prog(f"Optimizer: {len(tried):,} settings tried · {len(board)} different results kept · best score {best} · {time.time() - t0:.1f} s a run")
         st.update(board=board, tried=tried, at=iso(now_ny()), split=split)
         store.put_json(key, {**(store.get_json(key) or {}), "board": board, "tried": tried, "at": st["at"], "split": split})
         if st.get("maxRuns") and len(tried) - n0 >= st["maxRuns"]:
@@ -761,14 +779,20 @@ def run_start(sub, cfg):
     return jobs.start(sub, "qqqi", "qqqirun", {})
 
 
-def opt_start(sub, cfg, restart=False, by="sharpe", runs=None):
+def opt_start(sub, cfg, restart=False, by="sharpe", runs=None, dd_max=None):
     import jobs
     key = _k(sub, "opt")
     c = clean(cfg)
+    by = by if by in RANKS else "sharpe"
+    dd_max = max(0.02, min(0.9, float(dd_max))) if dd_max else 0.25
     st = {} if restart else (store.get_json(key) or {})
-    if st.get("cfg") and (any(st["cfg"].get(k) != c[k] for k in FIXED) or st.get("by") != by):
+    if st.get("cfg") and any(st["cfg"].get(k) != c[k] for k in FIXED):
         st = {}                                         # the fixed settings changed: the board isn't comparable any more
-    st.update(cfg=c, by=by, stop=False, running=True, maxRuns=int(runs) if runs else None)
+    if st.get("board") and (st.get("by") != by or st.get("ddMax") != dd_max):      # a new ranking: re-score what's there
+        for x in st["board"]:
+            x["score"] = _score({"train": x["train"]}, by, dd_max)
+        st["board"].sort(key=lambda x: x["score"] if x["score"] is not None else -99, reverse=True)
+    st.update(cfg=c, by=by, ddMax=dd_max, stop=False, running=True, maxRuns=int(runs) if runs else None)
     store.put_json(key, st)
     return jobs.start(sub, "qqqiopt", "qqqiopt", {})
 
@@ -795,6 +819,6 @@ def view(sub):
     for x in (j, oj):
         if x.get("status") == "running" and x.get("at", "") < iso(now_ny() - timedelta(minutes=20)):
             x["stale"] = True
-    opt = {"board": (o.get("board") or [])[:50], "tried": len(o.get("tried") or []), "by": o.get("by") or "sharpe", "split": o.get("split"),
+    opt = {"board": (o.get("board") or [])[:50], "tried": len(o.get("tried") or []), "by": o.get("by") or "sharpe", "ddMax": o.get("ddMax") or 0.25, "split": o.get("split"),
            "cfg": o.get("cfg"), "job": oj, "at": o.get("at")} if o else {"job": oj}
     return {"cfg": clean(st.get("cfg")), "res": store.get_json(_k(sub, "res")), "job": j, "opt": opt, "default": DEFAULT, "space": SPACE}

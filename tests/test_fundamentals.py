@@ -1243,6 +1243,18 @@ def test_qqqi():
     assert v["opt"]["tried"] >= 6 and v["opt"]["board"] and v["opt"]["board"][0]["test"], v["opt"]
     sc = [b["score"] for b in v["opt"]["board"] if b["score"] is not None]
     assert sc == sorted(sc, reverse=True)
+    tr = lambda cagr, dd: {"train": {"cagr": cagr, "maxDD": dd, "sharpe": 1}}
+    assert qqqi._score(tr(0.3, -0.3), "calmar") == 1.0 and qqqi._score(tr(0.2, -0.1), "calmar") == 2.0
+    assert qqqi._score(tr(0.3, -0.3), "cagrdd", 0.25) < qqqi._score(tr(0.1, -0.2), "cagrdd", 0.25) == 0.1
+    sigs = [tuple(b["sig"]) for b in v["opt"]["board"] if b.get("sig")]
+    assert len(sigs) == len(set(sigs))                                     # one line per different result
+    st, _ = call("POST", "/qqqi/opt/stop", {})
+    st, o = call("POST", "/qqqi/opt", {"cfg": {"mode": "rot", "from": "2018-01-01", "topN": 10}, "by": "calmar", "runs": 1})
+    st, v = call("GET", "/qqqi")
+    sc = [b["score"] for b in v["opt"]["board"] if b["score"] is not None]
+    assert v["opt"]["by"] == "calmar" and sc == sorted(sc, reverse=True)
+    b0 = v["opt"]["board"][0]["train"]
+    assert abs(v["opt"]["board"][0]["score"] - round(b0["cagr"] / max(abs(b0["maxDD"]), 0.01), 3)) < 1e-6
     st, _ = call("POST", "/qqqi/opt/stop", {})
     assert st == 200
 
