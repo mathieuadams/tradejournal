@@ -1230,7 +1230,33 @@ def test_qqqi():
     stock = sum(v[0] for k, v in rr["contrib"].items())
     opt = sum(t["pl"] for t in rr["trades"]) + sum((l["prem"] - 0) * 100 * l["n"] for l in rr["legs"])
     liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in rr["hold"].items()) + rr["cash"])
-    assert abs((last[1] - last[4]) - (stock + opt + liab)) < 5, (last[1] - last[4], stock, opt, liab)
+    assert abs((last[1] - last[4]) - (stock + opt + liab + rr["interest"])) < 5, (last[1] - last[4], stock, opt, liab, rr["interest"])
+    # puts: QQQ puts secured by cash (no leverage), stock puts by delta; the books still balance
+    for cfg in ({"mode": "qqq", "qqqOpt": "put", "cover": 50, "qqqDelta": 0.2}, {"mode": "rot", "topN": 10, "start": 1000000, "stockOpt": "put", "stockDelta": 0.2,
+                                                                              "qqqOpt": "put", "cover": 30}):
+        c = qqqi.clean({"from": "2016-01-01", "costBps": 0, "spread": 0, **cfg})
+        data = qqqi.load(SUB, c)
+        rr = qqqi.run(c, data)
+        last = rr["curve"][-1]
+        assert rr["trades"] and all(t["type"] == "put" for t in rr["trades"] if t["u"] == "QQQ"), cfg
+        qp = [t for t in rr["trades"] if t["u"] == "QQQ"]
+        assert all(t["K"] < t["S0"] for t in qp) and rr["interest"] > 0
+        if cfg["mode"] == "qqq":                       # half the account in cash, the puts on it: about the cash / strike
+            assert 0.3 < rr["cash"] / last[1] < 0.7, rr["cash"] / last[1]
+        sp = [t for t in rr["trades"] if t["u"] != "QQQ"]
+        if sp:
+            assert all(t["type"] == "put" and t["K"] < t["S0"] for t in sp)
+        stock = sum(v[0] for k, v in rr["contrib"].items())
+        opt = sum(t["pl"] for t in rr["trades"]) + sum(l["prem"] * 100 * l["n"] for l in rr["legs"])
+        liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in rr["hold"].items()) + rr["cash"])
+        assert abs((last[1] - last[4]) - (stock + opt + liab + rr["interest"])) < 5, cfg
+    from math import exp
+    K = qqqi.strike_for_delta(100, 45 / 365, 0.2, 0.2, False)
+    import math
+    d1 = (math.log(100 / K) + (qqqi.R + 0.02) * 45 / 365) / (0.2 * math.sqrt(45 / 365))
+    assert abs(0.5 * (1 + math.erf(d1 / math.sqrt(2))) - 0.2) < 1e-6 and K > 100
+    assert qqqi.strike_for_delta(100, 45 / 365, 0.2, 0.2, True) < 100
+    assert abs(qqqi.put_px(100, 95, 0.25, 0.2) - (qqqi.call_px(100, 95, 0.25, 0.2) - 100 + 95 * exp(-qqqi.R * 0.25))) < 1e-9
     capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
     pos = capd["today"]["positions"]
     assert any(p["park"] and p["sym"] == "SPY" and p["value"] > 300000 for p in pos), pos

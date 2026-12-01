@@ -21,6 +21,10 @@ the intrinsic value — the shares stay):
     points per 1% out of the money. Sized on the account's value at each sale, so the contracts grow with it;
   - the monthly expiry (third Friday) closest to `dte` days, at least `dteMin` away; bought back and rewritten at
     `rollDte` days left, at `take` % of the premium kept, or when the price is `testPct` % above the strike.
+Puts: `qqqOpt` = "put" sells QQQ puts instead, secured by cash: `cover` % of the account is kept in cash (earning
+the T-bill rate) and the puts are sized on it, so they add no leverage; `stockOpt` = "put" sells puts on each 100
+shares held instead of calls (that does add exposure: margin). Strikes by `stockDelta` / `qqqDelta` (e.g. 0.20: the
+strike whose delta is 0.20 at the sale) when set, else by % out of the money.
 Money in: `start`, then `addMonthly` at each month start and the one-off `adds` ("2020-03-16:25000, …"); it buys
 the current holdings (QQQ in "qqq"). Money out: `dist` % a year, monthly (0 = all reinvested).
 Returns are time-weighted (units, like a fund's NAV), so adding money doesn't count as performance; QQQ buy-and-hold
@@ -38,7 +42,11 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
            "stockCalls": 1, "stockOtm": 5.0, "stockIv": 1.1,
            "cover": 50.0, "otm1": 2.0, "otm2": 4.5, "w1": 50.0, "dte": 45, "dteMin": 30, "rollDte": 0, "take": 0.0, "testPct": 0.0,
            "ivMult": 1.0, "skew": 0.4, "spread": 2.0, "split": 0.6,
-           "maxContracts": 200, "maxPerStock": 5000000.0, "park": "SPY"}
+           "maxContracts": 200, "maxPerStock": 5000000.0, "park": "SPY",
+           "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0}
+# T-bill yield by year (approximate averages): cash earns it — the collateral of the puts, money waiting to be invested
+TBILL = {2005: 3.1, 2006: 4.7, 2007: 4.4, 2008: 1.4, 2009: 0.15, 2010: 0.14, 2011: 0.05, 2012: 0.09, 2013: 0.06, 2014: 0.03, 2015: 0.05,
+         2016: 0.32, 2017: 0.93, 2018: 1.94, 2019: 2.06, 2020: 0.37, 2021: 0.05, 2022: 2.02, 2023: 5.07, 2024: 5.0, 2025: 4.2, 2026: 3.7}
 R = 0.04
 PARKS = ("SPY", "QQQI", "QQQ", "cash")
 FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv",
@@ -56,7 +64,9 @@ def clean(cfg):
            "dte": int(f("dte", 7, 120)), "dteMin": int(f("dteMin", 1, 120)), "rollDte": int(f("rollDte", 0, 60)), "take": f("take", 0, 99),
            "testPct": f("testPct", 0, 30), "ivMult": f("ivMult", 0.3, 3), "skew": f("skew", 0, 3), "spread": f("spread", 0, 20),
            "split": f("split", 0.3, 0.9), "maxContracts": int(f("maxContracts", 0, 1e6)), "maxPerStock": f("maxPerStock", 0, 1e11),
-           "park": c["park"] if c["park"] in PARKS else "SPY"}
+           "park": c["park"] if c["park"] in PARKS else "SPY",
+           "stockOpt": "put" if c.get("stockOpt") == "put" else "call", "stockDelta": f("stockDelta", 0, 0.6),
+           "qqqOpt": "put" if c.get("qqqOpt") == "put" else "call", "qqqDelta": f("qqqDelta", 0, 0.6)}
     try:
         out["from"] = date.fromisoformat(str(c["from"])[:10]).isoformat()
     except ValueError:
@@ -217,6 +227,23 @@ def call_px(S, K, T, v):
     return S * _n(d1) - K * math.exp(-R * T) * _n(d1 - sq)
 
 
+def put_px(S, K, T, v):
+    return call_px(S, K, T, v) - S + K * math.exp(-R * T) if T > 0 else max(0.0, K - S)
+
+
+def strike_for_delta(S, T, v, delta, put):
+    """The strike whose call delta is `delta` (put: whose put delta is −`delta`)."""
+    from statistics import NormalDist
+    if T <= 0 or v <= 0:
+        return S
+    d1 = NormalDist().inv_cdf(1 - delta if put else delta)
+    return S * math.exp(-d1 * v * math.sqrt(T) + (R + v * v / 2) * T)
+
+
+def _round_k(S, K):
+    return round(K, 2 if S < 25 else 0 if S > 200 else 1)
+
+
 def monthly_expiry(d, dte, dte_min):
     """The third Friday (monthly) closest to `dte` days after d, at least `dte_min` days away."""
     best = None
@@ -270,7 +297,7 @@ def run(c, data):
     adds = dict(_adds(c))
     hold = {}                                           # sym -> shares
     last_px = {}
-    cash, units, dist_paid, contributed = 0.0, 0.0, 0.0, 0.0
+    cash, units, dist_paid, contributed, interest = 0.0, 0.0, 0.0, 0.0, 0.0
     bh_sh = 0.0
     legs, trades, curve, income = [], [], [], {}
     rebal_log = []
@@ -288,11 +315,12 @@ def run(c, data):
 
     def leg_val(l, d, S):
         T = max(0.0, (date.fromisoformat(l["exp"]) - date.fromisoformat(d)).days / 365)
-        if l["u"] == "QQQ":
-            iv = max(0.03, qvol(d) * c["ivMult"] - c["skew"] / 100 * max(0.0, (l["K"] / S - 1) * 100))
+        if l["u"] == "QQQ":                            # out-of-the-money calls trade below at-the-money volatility, puts above
+            otm = (l["K"] / S - 1) * 100 if not l.get("put") else (1 - l["K"] / S) * 100
+            iv = max(0.03, qvol(d) * c["ivMult"] + (1 if l.get("put") else -1) * c["skew"] / 100 * max(0.0, otm))
         else:                                           # fixed at the sale, then moved with the market's volatility
             iv = max(0.05, l["iv0"] * c["stockIv"] * (qvol(d) / l["v0"] if l.get("v0") else 1.0))
-        return call_px(S, l["K"], T, iv)
+        return (put_px if l.get("put") else call_px)(S, l["K"], T, iv)
 
     def liab(d):
         return sum(leg_val(l, d, px_of(l["u"], d)) * 100 * l["n"] for l in legs)
@@ -303,17 +331,20 @@ def run(c, data):
     def close_leg(l, d, why):
         S = px_of(l["u"], d)
         settle = date.fromisoformat(d) >= date.fromisoformat(l["exp"])
-        px = max(0.0, S - l["K"]) if settle else leg_val(l, d, S) * (1 + sp)
-        trades.append({"u": l["u"], "open": l["open"], "exp": l["exp"], "K": l["K"], "n": round(l["n"], 4), "S0": round(l["S0"], 2),
+        px = (max(0.0, l["K"] - S) if l.get("put") else max(0.0, S - l["K"])) if settle else leg_val(l, d, S) * (1 + sp)
+        trades.append({"u": l["u"], "type": "put" if l.get("put") else "call", "open": l["open"], "exp": l["exp"], "K": l["K"], "n": round(l["n"], 4), "S0": round(l["S0"], 2),
                        "prem": round(l["prem"], 3), "close": d, "S1": round(S, 2), "paid": round(px, 3),
                        "pl": round((l["prem"] - px) * 100 * l["n"], 2), "why": why})
         legs.remove(l)
         income[d[:4]] = income.get(d[:4], 0.0) - px * 100 * l["n"]
         return px * 100 * l["n"]
 
-    def sell_leg(u, d, S, K, n, iv0):
-        exp = monthly_expiry(date.fromisoformat(d), c["dte"], c["dteMin"])
-        l = {"u": u, "open": d, "exp": exp.isoformat(), "K": K, "n": n, "S0": S, "iv0": iv0, "v0": qvol(d)}
+    def expiry(d):
+        return monthly_expiry(date.fromisoformat(d), c["dte"], c["dteMin"])
+
+    def sell_leg(u, d, S, K, n, iv0, put=False):
+        exp = expiry(d)
+        l = {"u": u, "open": d, "exp": exp.isoformat(), "K": K, "n": n, "S0": S, "iv0": iv0, "v0": qvol(d), "put": put}
         l["prem"] = leg_val(l, d, S) * (1 - sp)
         legs.append(l)
         income[d[:4]] = income.get(d[:4], 0.0) + l["prem"] * 100 * n
@@ -334,6 +365,10 @@ def run(c, data):
         if abs(hold[s]) < 1e-9:
             del hold[s]
         cash -= dn * p + abs(dn) * p * cost
+
+    def reserve(d):
+        """Cash kept to secure the QQQ puts: `cover` % of the account (none when selling calls)."""
+        return c["cover"] / 100 * max(0.0, nav_of(d)) if c["qqqOpt"] == "put" and c["cover"] > 0 else 0.0
 
     def buy(s, amount, d):
         n = amount / px_of(s, d) / (1 + cost)
@@ -394,7 +429,7 @@ def run(c, data):
         for s in out_:
             trade(s, -hold[s], d)
         nav = sum(n * px_of(s, d) for s, n in hold.items()) + cash - liab(d)
-        w = min(nav / len(top), cap)                    # equal weight, at most the cap per stock (the rest: parking)
+        w = min((nav - reserve(d)) / len(top), cap)     # equal weight, at most the cap per stock (the rest: parking)
         moves = []
         for s in top:                                   # to equal weight (kept names only when `rebal`)
             cur = hold.get(s, 0.0) * px_of(s, d)
@@ -448,8 +483,13 @@ def run(c, data):
         # rotation
         if rot and (i == 0 or (new_m and (c["every"] == "month" or int(d[5:7]) in (1, 4, 7, 10)))):
             rebalance(d, i)
-        if cash > 1e-6:
-            invest(cash, d)
+        if cash > 0:                                    # cash earns the T-bill rate
+            it = cash * TBILL.get(int(d[:4]), 3.0) / 100 / 252
+            cash += it
+            interest += it
+        res = reserve(d)
+        if cash - res > 1e-6:
+            invest(cash - res, d)
         # the calls
         for l in list(legs):
             Su = px_of(l["u"], d)
@@ -461,7 +501,7 @@ def run(c, data):
                 why = f"{c['rollDte']} days left"
             elif c["take"] and leg_val(l, d, Su) <= l["prem"] * (1 - c["take"] / 100):
                 why = f"{c['take']:.0f}% kept"
-            elif c["testPct"] and Su >= l["K"] * (1 + c["testPct"] / 100):
+            elif c["testPct"] and (Su <= l["K"] * (1 - c["testPct"] / 100) if l.get("put") else Su >= l["K"] * (1 + c["testPct"] / 100)):
                 why = "tested"
             if why:
                 cash -= close_leg(l, d, why)
@@ -475,14 +515,28 @@ def run(c, data):
                     Su = px_of(s, d)
                     if lots >= 1 and Su:
                         iv0 = rv.get(s, {}).get(d) or 0.3
-                        cash += sell_leg(s, d, Su, round(Su * (1 + c["stockOtm"] / 100), 2 if Su < 25 else 0 if Su > 200 else 1), lots, iv0)
-                covered = sum(px_of(l["u"], d) * 100 * l["n"] for l in legs if l["u"] != "QQQ")
+                        put = c["stockOpt"] == "put"
+                        if c["stockDelta"]:
+                            T = (expiry(d) - date.fromisoformat(d)).days / 365
+                            K = strike_for_delta(Su, T, iv0 * c["stockIv"], c["stockDelta"], put)
+                        else:
+                            K = Su * (1 - c["stockOtm"] / 100) if put else Su * (1 + c["stockOtm"] / 100)
+                        cash += sell_leg(s, d, Su, _round_k(Su, K), lots, iv0, put)
+                covered = sum(px_of(l["u"], d) * 100 * l["n"] for l in legs if l["u"] != "QQQ" and not l.get("put"))
             if c["cover"] > 0 and not any(l["u"] == "QQQ" for l in legs):
                 nav = nav_of(d)
-                room = max(0.0, min(c["cover"] / 100 * nav, nav - covered))
-                for (otm, w), n in zip(tranches, split_contracts(min(room / (100 * S), c["maxContracts"] or 10 ** 9), [w for _, w in tranches], c["whole"])):
+                put = c["qqqOpt"] == "put"
+                # calls: on the holdings not already covered; puts: secured by the cash kept for them (cover % of the account)
+                room = c["cover"] / 100 * nav if put else max(0.0, min(c["cover"] / 100 * nav, nav - covered))
+                T = (expiry(d) - date.fromisoformat(d)).days / 365
+                if c["qqqDelta"]:
+                    ks = [(round(strike_for_delta(S, T, qvol(d) * c["ivMult"], c["qqqDelta"], put)), 1.0)]
+                else:
+                    ks = [(round(S * (1 - otm if put else 1 + otm)), w) for otm, w in tranches]
+                kavg = sum(k * w for k, w in ks) / max(1e-9, sum(w for _, w in ks))
+                for (K, w), n in zip(ks, split_contracts(min(room / (100 * (kavg if put else S)), c["maxContracts"] or 10 ** 9), [w for _, w in ks], c["whole"])):
                     if n > 0:
-                        cash += sell_leg("QQQ", d, S, round(S * (1 + otm)), n, 0.2)
+                        cash += sell_leg("QQQ", d, S, K, n, 0.2, put)
         if cash < -1e-6:                                # pay buy-backs / settlements by selling a slice of everything
             nav_st = sum(n * px_of(s, d) for s, n in hold.items())
             if nav_st > 0:
@@ -503,7 +557,7 @@ def run(c, data):
     for t in trades:
         opt_pl[t["u"]] = opt_pl.get(t["u"], 0.0) + t["pl"]
     return {"curve": curve, "trades": trades, "legs": legs, "income": income, "dist": dist_paid, "contributed": contributed,
-            "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK,
+            "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK, "interest": round(interest, 2),
             "hold": {s: n for s, n in hold.items()}, "cash": cash, "rebal": rebal_log, "note": note}
 
 
@@ -580,24 +634,34 @@ def today(c, data, r):
         if not p:
             continue
         lots = min(int(n // 100), c["maxContracts"] or 10 ** 9) if c["mode"] == "rot" and c["stockCalls"] and not park else 0
-        K = round(p * (1 + c["stockOtm"] / 100), 2 if p < 25 else 0 if p > 200 else 1) if lots else None
+        put = c["stockOpt"] == "put"
         iv = (_realized(data[s], 126).get(d) or 0.3) * c["stockIv"] if lots else None
+        K = None
+        if lots:
+            K = _round_k(p, strike_for_delta(p, T, iv, c["stockDelta"], put) if c["stockDelta"] else p * (1 - c["stockOtm"] / 100 if put else 1 + c["stockOtm"] / 100))
         pos.append({"sym": c["park"] if s == "_P" else s, "park": park, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
-                    "calls": lots, "K": K, "callPx": round(call_px(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
-    covered = sum(x["px"] * 100 * x["calls"] for x in pos)
-    room = max(0.0, min(c["cover"] / 100 * nav, nav - covered))
+                    "calls": lots, "type": "put" if put else "call", "K": K,
+                    "callPx": round((put_px if put else call_px)(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
+    covered = sum(x["px"] * 100 * x["calls"] for x in pos if x["type"] == "call")
+    qput = c["qqqOpt"] == "put"
+    room = c["cover"] / 100 * nav if qput else max(0.0, min(c["cover"] / 100 * nav, nav - covered))
     legs = []
-    tr = ((c["otm1"] / 100, c["w1"] / 100), (c["otm2"] / 100, 1 - c["w1"] / 100))
+    if c["qqqDelta"]:
+        tr = [(round(strike_for_delta(S, T, v * c["ivMult"], c["qqqDelta"], qput)), 1.0)]
+    else:
+        tr = [(round(S * (1 - o / 100 if qput else 1 + o / 100)), w / 100) for o, w in ((c["otm1"], c["w1"]), (c["otm2"], 100 - c["w1"]))]
+    kavg = sum(k * w for k, w in tr) / max(1e-9, sum(w for _, w in tr))
     mx = c["maxContracts"] or 10 ** 9
-    exact = split_contracts(min(room / (100 * S), mx), [w for _, w in tr], 0)
-    whole = split_contracts(min(room / (100 * S), mx), [w for _, w in tr], 1)
-    for (otm, w), n, nw in zip(tr, exact, whole):
+    exact = split_contracts(min(room / (100 * (kavg if qput else S)), mx), [w for _, w in tr], 0)
+    whole = split_contracts(min(room / (100 * (kavg if qput else S)), mx), [w for _, w in tr], 1)
+    for (K, w), n, nw in zip(tr, exact, whole):
         if w <= 0 or c["cover"] <= 0:
             continue
-        K = round(S * (1 + otm))
-        iv = max(0.03, v * c["ivMult"] - c["skew"] / 100 * max(0.0, otm * 100))
-        px = call_px(S, K, T, iv) * (1 - c["spread"] / 100)
-        legs.append({"K": K, "otm": round(otm, 4), "n": round(n, 3), "whole": nw, "px": round(px, 2), "iv": round(iv, 4), "premium": round(px * 100 * n, 2)})
+        otm = (1 - K / S) if qput else (K / S - 1)
+        iv = max(0.03, v * c["ivMult"] + (1 if qput else -1) * c["skew"] / 100 * max(0.0, otm * 100))
+        px = (put_px if qput else call_px)(S, K, T, iv) * (1 - c["spread"] / 100)
+        legs.append({"K": K, "type": "put" if qput else "call", "otm": round(otm, 4), "n": round(n, 3), "whole": nw, "px": round(px, 2), "iv": round(iv, 4),
+                     "premium": round(px * 100 * n, 2)})
     return {"date": d, "S": round(S, 2), "vol": round(v, 4), "exp": exp.isoformat(), "dte": (exp - date.fromisoformat(d)).days, "nav": round(nav, 2),
             "positions": pos, "legs": legs, "stockPremium": round(sum(x["callPx"] * 100 * x["calls"] for x in pos if x["calls"]), 2),
             "premium": round(sum(x["premium"] for x in legs), 2)}
@@ -630,7 +694,7 @@ def result(c, data, r):
     note = " ".join([r["note"]] + warn).strip()
     return {"cfg": c, "from": cv[0][0], "to": cv[-1][0], "split": split, "volSrc": data["_vsrc"], "note": note, "stats": st,
             "capture": _capture(cv, u, bu),
-            "calls": {"n": len(t), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
+            "interest": r["interest"], "calls": {"n": len(t), "puts": sum(1 for x in t if x.get("type") == "put"), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
                       "expiredWorthless": sum(1 for x in t if x["why"] == "expiry" and x["paid"] == 0),
                       "pl": round(sum(x["pl"] for x in t), 2), "plStock": round(sum(x["pl"] for x in t if x["u"] != "QQQ"), 2),
                       "plQqq": round(sum(x["pl"] for x in t if x["u"] == "QQQ"), 2)},
@@ -659,8 +723,9 @@ def run_job(sub, prog, deadline):
 SPACE = {"topN": [10, 15, 20, 25, 30, 40], "lookback": [21, 42, 63, 126, 189, 252], "every": ["month", "quarter"], "rebal": [0, 1],
          "stockCalls": [0, 1], "stockOtm": [2, 3, 5, 8, 10, 15], "cover": [0, 25, 50, 75, 100], "otm1": [0, 1, 2, 3, 5],
          "otm2": [2, 3, 4.5, 6, 8], "w1": [0, 50, 100], "dte": [30, 45, 60], "rollDte": [0, 7, 14, 21], "take": [0, 50, 75],
-         "testPct": [0, 2, 5]}
-QQQ_KEYS = ("cover", "otm1", "otm2", "w1", "dte", "rollDte", "take", "testPct")
+         "testPct": [0, 2, 5], "stockOpt": ["call", "put"], "stockDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3],
+         "qqqOpt": ["call", "put"], "qqqDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3]}
+QQQ_KEYS = ("cover", "otm1", "otm2", "w1", "dte", "rollDte", "take", "testPct", "qqqOpt", "qqqDelta")
 
 
 def _pkey(p):
