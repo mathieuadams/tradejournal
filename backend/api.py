@@ -277,6 +277,16 @@ def _fut_last(fut):
     return (one[-1][4], one[-1][0][:16].replace("T", " ")) if one else (None, None)
 
 
+@route("GET", "/uwchart")
+def uwchart_view(sub, claims, body, q):
+    import chartflow
+    try:
+        days = int(q.get("days") or 5)
+    except ValueError:
+        raise BadRequest("days: a number.")
+    return chartflow.build(sub, q.get("sym") or "QQQ", days)
+
+
 @route("GET", "/gamma")
 def gamma_view(sub, claims, body, q):
     syms = [uwhales.check_sym(x) for x in (q.get("syms") or "QQQ,SPY").split(",") if x.strip()][:4]

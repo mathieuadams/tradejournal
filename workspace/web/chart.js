@@ -68,6 +68,7 @@ export class Chart {
   isOverlay(d) { return !d.out || d.out.meta.overlay || d.forceOverlay; }
   setDrawings(list) { this.drawings = list; if (this.sel && !list.includes(this.sel)) this.sel = null; this.req(); }
   setOrderLines(list) { this.orderLines = list; this.req(); }
+  setFlow(f) { this.flow = f; this.req(); }   // {walls: [{t0, t1, call, put, flip}], bubbles: [{t, call, prem}], big} — options flow overlay
   setTool(t) { this.tool = t; this.pending = null; this.cv.style.cursor = t === 'cursor' ? 'default' : 'crosshair'; this.req(); }
   setType(t) { this.chartType = t; this._ha = null; this.req(); }
   setReplay(i) { this.replay = i; this.req(); }
@@ -155,6 +156,7 @@ export class Chart {
         g.fillText(`${this.symbol} · ${this.tf}`, L.plotW / 2, pane.y + pane.h / 2);
         for (const d of this.ind) if (d.visible !== false && d.out && this.isOverlay(d)) this.drawIndicator(g, pane, d, 'under');
         this.drawSeries(g, pane);
+        if (this.flow) this.drawFlow(g, pane);
         for (const d of this.ind) if (d.visible !== false && d.out && this.isOverlay(d)) this.drawIndicator(g, pane, d, 'over');
         this.drawUserDrawings(g, pane);
         this.drawOrderLines(g, pane);
@@ -423,6 +425,36 @@ export class Chart {
       }
       g.setLineDash([]);
       if (d === this.sel) for (const p of P) { g.fillStyle = C.bg; g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); g.arc(d.type === 'hline' ? this.L.plotW / 2 : p.x, p.y, 4.5, 0, 7); g.fill(); g.stroke(); }
+    }
+  }
+  // Options flow: gamma walls as steps per day (call wall green, put wall red, flip blue dotted) with labels on the right;
+  // each flow alert a bubble (calls under the candle, puts above it, stacked), area ∝ premium, outlined over `big`.
+  drawFlow(g, pane) {
+    const F = this.flow, W = this.L.plotW, bw = this.barW(), D = this.data(), n = this.count();
+    const a = Math.floor(this.view.a) - 2, b = Math.ceil(this.view.b) + 2;
+    const lines = [['call', '#089981', [6, 4], 'Call wall'], ['put', '#f23645', [6, 4], 'Put wall'], ['flip', '#5b5bd6', [2, 3], 'Flip']];
+    for (const [k, col, dash, name] of lines) {
+      let last = null;
+      g.strokeStyle = col; g.lineWidth = 1.4; g.setLineDash(dash); g.beginPath();
+      for (const w of F.walls || []) {
+        if (w[k] == null) continue;
+        const x0 = Math.max(-10, this.idxToX(this.tToIdx(w.t0))), x1 = Math.min(W + 10, this.idxToX(this.tToIdx(w.t1))); if (x1 < 0 || x0 > W) continue;
+        const y = Math.round(this.pY(pane, w[k])) + 0.5;
+        if (last && Math.abs(last.x - x0) < 2) g.lineTo(x0, y); else g.moveTo(x0, y);
+        g.lineTo(x1, y); last = { x: x1, y, v: w[k] };
+      }
+      g.stroke(); g.setLineDash([]);
+      if (last && last.x > W * 0.6) { g.font = '600 11px Inter, sans-serif'; g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillStyle = col; g.fillText(`${name} ${fmtPrice(last.v, this.prec)}`, Math.min(last.x, W) - 4, last.y - 3); }
+    }
+    const stack = new Map(), rOf = p => Math.max(2.5, Math.min(Math.max(7, bw * 1.6), 2.2 + Math.sqrt(p / 25000) * 1.6));
+    for (const x of F.bubbles || []) {
+      const i = Math.round(this.tToIdx(x.t)); if (i < a || i > b || i >= n || i < 0) continue;
+      const bar = D[i]; if (!bar) continue;
+      const r = rOf(x.prem), key = i + (x.call ? 'c' : 'p'), off = stack.get(key) || 0; stack.set(key, off + r * 2 + 1);
+      const cx = this.idxToX(i), cy = x.call ? this.pY(pane, bar.l) + 4 + off + r : this.pY(pane, bar.h) - 4 - off - r;
+      g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2);
+      g.fillStyle = x.call ? 'rgba(8,153,129,0.45)' : 'rgba(242,54,69,0.45)'; g.fill();
+      if (x.prem >= (F.big || 1e5)) { g.lineWidth = 1.2; g.strokeStyle = x.call ? '#0b6b5a' : '#9e1c27'; g.stroke(); }
     }
   }
   drawOrderLines(g, pane) {

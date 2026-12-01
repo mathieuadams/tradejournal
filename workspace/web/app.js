@@ -1,4 +1,5 @@
 // Workspace shell: tabs, data feed (history + live stream), chart wiring, toolbar, drawing tools, replay, paper trading glue.
+import { mountFlow } from './flowov.js';
 import { Chart, newId, nyParts, fmtPrice } from './chart.js';
 import { compile, run, tfSeconds, securityRequests } from './pine.js';
 import { LIBRARY } from './library.js';
@@ -559,6 +560,7 @@ async function boot() {
   $('#indBtn').onclick = () => openLibrary();
   $('#replayBtn').onclick = startReplayPick;
   $('#histBtn').onclick = e => histMenu(e.currentTarget);
+  mountFlow();
   $('#undoBtn').onclick = doUndo; $('#redoBtn').onclick = doRedo;
   $('#tradeBtn').onclick = () => tradeMenu($('#tradeBtn'));
   $('#snapBtn').onclick = () => { const a = document.createElement('a'); a.href = W.chart.snapshot(2400); a.download = `${W.tab().symbol}-${W.tab().tf}.jpg`; a.click(); };

@@ -364,6 +364,26 @@ def fake_uw_get(token, path, params=None, timeout=60):
     if not str(token).startswith("uw_"):
         raise BadRequest("Unusual Whales refused the token (401).")
     params = params or {}
+    if path == "option-trades/flow-alerts":              # flow alerts of one ticker inside [newer_than, older_than)
+        t0 = datetime.fromisoformat(str(params["newer_than"]).replace("Z", "+00:00"))
+        t1 = datetime.fromisoformat(str(params["older_than"]).replace("Z", "+00:00"))
+        day = t0.date()
+        if day.weekday() >= 5:
+            return {"data": []}
+        rnd, out = random.Random(f"fa{params.get('ticker_symbol')}{day}"), []
+        open_ = datetime(day.year, day.month, day.day, 14, 30, tzinfo=t0.tzinfo)
+        for i in range(700):                                # more than one page: paged back by time
+            t = open_ + timedelta(seconds=rnd.randint(0, 23399))
+            if not (t0 <= t < t1):
+                continue
+            prem = int(25000 * math.exp(rnd.random() * 4))
+            ask = prem * rnd.uniform(0.2, 1.0)
+            out.append({"created_at": t.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "type": rnd.choice(("call", "put")), "total_premium": str(prem),
+                        "total_ask_side_prem": f"{ask:.0f}", "total_bid_side_prem": f"{prem - ask:.0f}", "strike": "600",
+                        "expiry": (day + timedelta(days=7)).isoformat() + "T00:00:00.000Z", "underlying_price": "600.5",
+                        "has_sweep": rnd.random() < 0.3, "option_chain": f"QQQ{i}"})
+        out.sort(key=lambda x: x["created_at"], reverse=True)
+        return {"data": out[:int(params.get("limit") or 50)]}
     if path == "option-activity/unusual":                # the unusual screener: a few names a day, history from 2024
         day = str(params.get("date") or "")[:10]
         if day < "2024-01-01":

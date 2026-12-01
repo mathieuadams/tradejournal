@@ -1145,6 +1145,34 @@ def test_gaprun():
     assert te["A"]["n"] and te["D"]["n"] and te["A"]["end5"] > te["D"]["end5"], te
 
 
+def test_uwchart():
+    import uwhales
+    import chartflow
+    call("PUT", "/uw", {"token": "uw_" + "t" * 30})
+    st, r = call("GET", "/uwchart", q={"sym": "NQ", "days": "3"})
+    assert st == 200 and r["etf"] == "QQQ" and len(r["days"]) == 3, r
+    assert all(d["call_wall"] and d["put_wall"] for d in r["days"]), r["days"]
+    per = {}
+    for a in r["alerts"]:
+        per.setdefault(a[0] // 86400, 0)
+        per[a[0] // 86400] += 1
+    assert r["alerts"] and max(per.values()) > 500, per                 # more than one page a day
+    assert all(a[1] in "CP" and a[2] >= 25000 and 0 <= (a[3] or 0) <= 1 for a in r["alerts"])
+    assert len({tuple(a) for a in r["alerts"]}) == len(r["alerts"])     # pages don't repeat
+    n = [0]
+    real = uwhales._get
+    def counting(*a, **k):
+        n[0] += 1
+        return real(*a, **k)
+    uwhales._get = counting
+    try:
+        call("GET", "/uwchart", q={"sym": "NQ", "days": "3"})
+    finally:
+        uwhales._get = real
+    assert n[0] <= 2, n                                                  # past days come from S3 (only today may refresh)
+    assert chartflow.trading_days(3, __import__("datetime").date(2026, 11, 30)) == ["2026-11-26", "2026-11-27", "2026-11-30"]
+
+
 def test_ivcrush():
     import ivcrush as IV
     import fakes as F
