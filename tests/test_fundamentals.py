@@ -1264,6 +1264,10 @@ def test_qqqi():
     assert qqqi.strike_for_delta(100, 45 / 365, 0.2, 0.2, True) < 100
     assert abs(qqqi.put_px(100, 95, 0.25, 0.2) - (qqqi.call_px(100, 95, 0.25, 0.2) - 100 + 95 * exp(-qqqi.R * 0.25))) < 1e-9
     capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
+    tb = qqqi._tbill_joined({"2024-01-03": 100.0}, {"2023-12-28": 1, "2023-12-29": 1, "2024-01-03": 1})
+    assert tb["2023-12-29"] < 100 and tb["2023-12-28"] < tb["2023-12-29"]                 # T-bills before the fund
+    bd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "park": "TLT"})
+    assert any(p["park"] and p["sym"] == "TLT" for p in bd["today"]["positions"])
     pos = capd["today"]["positions"]
     assert any(p["park"] and p["sym"] == "SPY" and p["value"] > 300000 for p in pos), pos
     assert all(p["value"] < 50000 * 1.6 for p in pos if not p["park"]) and all(t["n"] <= 1 for t in capd["trades"])

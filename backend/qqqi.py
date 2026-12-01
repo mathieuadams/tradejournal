@@ -12,6 +12,8 @@ Modes:
     brought back to equal weight when `rebal` is on).
 Calls (Black-Scholes, sold `spread` % under the model, bought back `spread` % over it, settled in cash at expiry for
 the intrinsic value — the shares stay):
+  - money over the per-stock limit ("rot") goes into `park`: SPY, QQQI, QQQ, a bond fund (BND / AGG total market,
+    TLT 20+ years, IEF 7-10 years, SHY 1-3 years, SGOV T-bills — T-bill yields before a fund existed), or cash;
   - stock calls ("rot"): on every whole 100 shares of a holding, `stockOtm` % out of the money, volatility = the
     stock's 6-month realized × `stockIv` at the sale, then moved with the market's (VXN) until bought back — a short
     realized window would swing with every jump and let the model sell high and buy back low, which a real option
@@ -48,7 +50,8 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
 TBILL = {2005: 3.1, 2006: 4.7, 2007: 4.4, 2008: 1.4, 2009: 0.15, 2010: 0.14, 2011: 0.05, 2012: 0.09, 2013: 0.06, 2014: 0.03, 2015: 0.05,
          2016: 0.32, 2017: 0.93, 2018: 1.94, 2019: 2.06, 2020: 0.37, 2021: 0.05, 2022: 2.02, 2023: 5.07, 2024: 5.0, 2025: 4.2, 2026: 3.7}
 R = 0.04
-PARKS = ("SPY", "QQQI", "QQQ", "cash")
+PARKS = ("SPY", "QQQI", "QQQ", "BND", "AGG", "TLT", "IEF", "SHY", "SGOV", "cash")
+BONDS = ("BND", "AGG", "TLT", "IEF", "SHY", "SGOV")
 FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv",
          "maxContracts", "maxPerStock", "park")
 
@@ -155,6 +158,23 @@ def _joined(p, q):
     return p
 
 
+def _tbill_joined(p, q):
+    """`p` with a T-bill account (the yield of each year) before its first day, on QQQ's calendar."""
+    ds = sorted(q)
+    if not p:
+        p = {}
+    first = min(p) if p else ds[-1]
+    before = [d for d in ds if d < first]
+    if not before:
+        return p
+    v = p.get(first, 100.0)
+    out = {}
+    for d in reversed(before):                          # walk back from the fund's first price
+        v /= 1 + TBILL.get(int(d[:4]), 2.0) / 100 / 252
+        out[d] = v
+    return {**out, **p}
+
+
 def mix_prices(sub, q):
     """The baseline: SPY and QQQI (QQQ before QQQI's first day), dividend-adjusted (distributions reinvested)."""
     spy = _px(sub, "SPY")
@@ -210,13 +230,10 @@ def load(sub, c, prog=lambda m: None):
     data["_mix"] = mix_prices(sub, q)
     if c["mode"] == "rot" and c["park"] not in ("QQQ", "cash"):
         p = _px(sub, c["park"])
-        if c["park"] == "QQQI" or len(p) < 300:         # QQQI trades since 2024: QQQ before, joined at its first day
-            first = min(p) if p else None
-            if first and first in q:
-                k = p[first] / q[first]
-                p = {**{d: v * k for d, v in q.items() if d < first}, **p}
-            elif not p:
-                p = dict(q)
+        if c["park"] in BONDS:                          # a bond fund younger than the run (SGOV: 2020): T-bills before it
+            p = _tbill_joined(p, q)
+        elif c["park"] == "QQQI" or len(p) < 300:       # QQQI trades since 2024: QQQ before, joined at its first day
+            p = _joined(p, q)
         data["_park"] = p
     if c["mode"] == "rot":
         uni = universe(sub)
