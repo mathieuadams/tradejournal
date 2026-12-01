@@ -738,13 +738,13 @@ class Strat {
         let ev = null;
         if (x.kind === 'entry' || x.kind === 'order') {
           const up = x.dir > 0;
-          if (isna(x.limit) && isna(x.stop)) ev = tNow === 0 ? { t: 0, px: path[0] + (at === 'close' ? 0 : x.dir * this.slip * this.tick), market: true } : null;
+          if (isna(x.limit) && isna(x.stop)) ev = tNow === 0 ? { t: 0, px: path[0] + x.dir * this.slip * this.tick, market: true } : null;
           else {
             const s = !isna(x.stop) ? this.when(path, x.stop, up, tNow) : null, li = !isna(x.limit) ? this.when(path, x.limit, !up, tNow) : null;
             if (s && li) ev = s.t <= li.t ? s : li; else ev = s || li;
             if (ev && s === ev) ev = { ...ev, px: ev.px + x.dir * this.slip * this.tick };
           }
-        } else if (x.kind === 'close') ev = tNow === 0 || at === 'close' ? { t: tNow, px: path[0] - (this.size() > 0 ? 1 : -1) * (at === 'close' ? 0 : this.slip * this.tick), market: true } : null;
+        } else if (x.kind === 'close') ev = tNow === 0 || at === 'close' ? { t: tNow, px: path[0] - (this.size() > 0 ? 1 : -1) * this.slip * this.tick, market: true } : null;
         else if (x.kind === 'exit') {
           const L = this.exitLevels(x); if (!L) continue;
           const s = !isna(L.st) ? this.when(path, L.st, L.dir < 0, tNow) : null, li = !isna(L.lim) ? this.when(path, L.lim, L.dir > 0, tNow) : null;
