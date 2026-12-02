@@ -781,7 +781,7 @@ def qqqi_run(sub, claims, body, q):
 def qqqi_opt(sub, claims, body, q):
     import qqqi
     b = body or {}
-    return qqqi.opt_start(sub, b.get("cfg") or {}, bool(b.get("restart")), b.get("by") or "sharpe", b.get("runs"), b.get("ddMax"))
+    return qqqi.opt_start(sub, b.get("cfg") or {}, bool(b.get("restart")), b.get("by") or "sharpe", b.get("runs"), b.get("ddMax"), b.get("keys"))
 
 
 @route("POST", "/qqqi/opt/stop")

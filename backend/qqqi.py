@@ -46,6 +46,12 @@ in cash at the T-bill rate; "cash" = all in cash at the T-bill rate (money parke
 three) (the QQQ option settings: delta or the
 tranches); the rotation, the stock options, the puts and the shorts are closed and paused. Normal: the strategy as set,
 the rotation rebuilt at once.
+Taxes (`tax`): "none" (an IRA), "estimate" (shown, not paid) or "pay" (paid from the account at each year end, so
+the results are after tax). Each sale of shares is long-term when the position (held since it was opened) is over a
+year old, else short-term — an approximation: shares added to a position later count as old as the position; short
+sales, options (QQQ / stock options: not index options) and interest are short-term; losses offset gains and the net
+loss carries forward. Dividends are inside the adjusted prices and not taxed here. Buy-and-hold is never taxed (it
+never sells), so "pay" shows the full tax drag of trading.
 Money in: `start`, then `addMonthly` at each month start (plus `addStep` more a month for each full year since the start) and the one-off `adds` ("2020-03-16:25000, …"); it buys
 the current holdings (QQQ in "qqq"). Money out: `dist` % a year, monthly (0 = all reinvested).
 Returns are time-weighted (units, like a fund's NAV), so adding money doesn't count as performance; QQQ buy-and-hold
@@ -67,7 +73,7 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
            "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0, "index": "ndx",
            "acct": "cash", "putCash": 30.0, "shortN": 0, "shortPct": 20.0, "borrowBps": 50.0,
            "regime": "off", "emaFast": 20, "emaSlow": 200, "defWhen": "both", "defCover": 100.0, "confirm": 1,
-           "defMode": "calls", "defShort": 50.0}
+           "defMode": "calls", "defShort": 50.0, "tax": "none", "taxSt": 37.0, "taxLt": 20.0}
 INDEX = {"ndx": {"etf": "QQQ", "name": "Nasdaq-100", "now": "nasdaq-constituent", "hist": "historical-nasdaq-constituent",
                  "vol": (("^VXN", 1.0, "VXN (Nasdaq-100 volatility index)"), ("^VIX", 1.2, "VIX × 1.2 (no VXN history)"))},
          "spx": {"etf": "SPY", "name": "S&P 500", "now": "sp500-constituent", "hist": "historical-sp500-constituent",
@@ -79,7 +85,7 @@ R = 0.04
 PARKS = ("SPY", "QQQI", "QQQ", "BND", "AGG", "TLT", "IEF", "SHY", "SGOV", "cash")
 BONDS = ("BND", "AGG", "TLT", "IEF", "SHY", "SGOV")
 FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv",
-         "maxContracts", "maxPerStock", "park", "index", "acct")
+         "maxContracts", "maxPerStock", "park", "index", "acct", "tax", "taxSt", "taxLt")
 
 
 def clean(cfg):
@@ -102,7 +108,8 @@ def clean(cfg):
            "regime": "ema" if c.get("regime") == "ema" else "off", "emaFast": int(f("emaFast", 2, 400)), "emaSlow": int(f("emaSlow", 5, 400)),
            "defWhen": c.get("defWhen") if c.get("defWhen") in ("slow", "fast", "both", "either") else "both",
            "defCover": f("defCover", 0, 100), "confirm": int(f("confirm", 1, 20)),
-           "defMode": c.get("defMode") if c.get("defMode") in ("calls", "short", "cash") else "calls", "defShort": f("defShort", 0, 100)}
+           "defMode": c.get("defMode") if c.get("defMode") in ("calls", "short", "cash") else "calls", "defShort": f("defShort", 0, 100),
+           "tax": c.get("tax") if c.get("tax") in ("none", "estimate", "pay") else "none", "taxSt": f("taxSt", 0, 70), "taxLt": f("taxLt", 0, 70)}
     try:
         out["from"] = date.fromisoformat(str(c["from"])[:10]).isoformat()
     except ValueError:
@@ -370,6 +377,7 @@ def run(c, data):
     last_px = {}
     cash, units, dist_paid, contributed, interest = 0.0, 0.0, 0.0, 0.0, 0.0
     margin_calls, skipped, coll, borrow = 0, 0, [], 0.0
+    carry = [0.0]
     bh_sh = 0.0
     mix = data.get("_mix") or {}
     mx_sh, mx_last = {"SPY": 0.0, "QQQI": 0.0}, {}
@@ -386,6 +394,11 @@ def run(c, data):
     PARK = None if (not rot or c["park"] == "cash") else "QQQ" if c["park"] == INDEX[c["index"]]["etf"] else "_P"
     cap = c["maxPerStock"] or float("inf")
     basis, realized, sbasis, since = {}, {}, {}, {}
+    gains, held_days, traded = {}, [], {}            # per year: st / lt / opt / int / cost / tax; closed positions' days; $ traded
+
+    def gain(d, k, v):
+        g = gains.setdefault(d[:4], {"st": 0.0, "lt": 0.0, "opt": 0.0, "int": 0.0, "cost": 0.0, "tax": 0.0})
+        g[k] += v
     shorts_on = (rot and c["shortN"] > 0 and c["shortPct"] > 0 and c["acct"] == "margin") or \
         (c["regime"] == "ema" and c["defMode"] == "short" and c["defShort"] > 0 and c["acct"] == "margin")
 
@@ -418,6 +431,7 @@ def run(c, data):
                        "prem": round(l["prem"], 3), "close": d, "S1": round(S, 2), "paid": round(px, 3),
                        "pl": round((l["prem"] - px) * 100 * l["n"], 2), "why": why})
         legs.remove(l)
+        gain(d, "opt", (l["prem"] - px) * 100 * l["n"])
         income[d[:4]] = income.get(d[:4], 0.0) - px * 100 * l["n"]
         return px * 100 * l["n"]
 
@@ -437,18 +451,26 @@ def run(c, data):
         nonlocal cash
         p = px_of(s, d)
         before = hold.get(s, 0.0)
+        traded[d[:4]] = traded.get(d[:4], 0.0) + abs(dn) * p
         if before < 0 or (before == 0 and dn < 0):     # a short: basis = the proceeds
             if dn < 0:
                 sbasis[s] = sbasis.get(s, 0.0) + (-dn) * p
             else:
                 f = min(1.0, dn / -before)
-                realized[s] = realized.get(s, 0.0) + sbasis.get(s, 0.0) * f - dn * p
+                g_ = sbasis.get(s, 0.0) * f - dn * p
+                realized[s] = realized.get(s, 0.0) + g_
+                gain(d, "st", g_)
                 sbasis[s] = sbasis.get(s, 0.0) * (1 - f)
         elif dn > 0:
             basis[s] = basis.get(s, 0.0) + dn * p
         elif before > 0:
             f = min(1.0, -dn / before)
-            realized[s] = realized.get(s, 0.0) + (-dn) * p - basis.get(s, 0.0) * f
+            g_ = (-dn) * p - basis.get(s, 0.0) * f
+            realized[s] = realized.get(s, 0.0) + g_
+            age = (date.fromisoformat(d) - date.fromisoformat(since.get(s, d))).days
+            gain(d, "lt" if age > 365 else "st", g_)
+            if f >= 1.0 - 1e-9:
+                held_days.append(age)
             basis[s] = basis.get(s, 0.0) * (1 - f)
         hold[s] = before + dn
         if before == 0 or (before > 0) != (hold[s] > 0):  # a new position (or flipped side): held since today
@@ -675,10 +697,12 @@ def run(c, data):
         due = {"day": True, "week": new_w, "month": new_m, "quarter": new_m and int(d[5:7]) in (1, 4, 7, 10)}[c["every"]]
         if rot and not defensive and (i == 0 or due):
             rebalance(d, i)
-        if cash > 0:                                    # cash earns the T-bill rate
-            it = cash * TBILL.get(int(d[:4]), 3.0) / 100 / 252
+        earn = cash - (short_val(d) if shorts_on else 0.0)   # cash earns the T-bill rate (not the short proceeds)
+        if earn > 0:
+            it = earn * TBILL.get(int(d[:4]), 3.0) / 100 / 252
             cash += it
             interest += it
+            gain(d, "int", it)
         res = reserve(d)
         if cash - res > 1e-6:
             invest(cash - res, d)
@@ -750,6 +774,7 @@ def run(c, data):
             fee = short_val(d) * c["borrowBps"] / 1e4 / 252
             cash -= fee
             borrow += fee
+            gain(d, "cost", fee)
         need = (req_total(d) if puts_on else 0.0) + (1.3 * short_val(d) if shorts_on else 0.0)
         if cash < need - 1e-6 and need > 0:              # a margin call: the puts / shorts need more than the cash
             margin_calls += 1
@@ -769,6 +794,28 @@ def run(c, data):
                 f = min(1.0, -cash / nav_st)
                 for s in [s for s in hold if hold[s] > 0]:
                     trade(s, -hold[s] * f, d)
+        if c["tax"] != "none" and (i == len(days) - 1 or days[i + 1][:4] != d[:4]):   # the year's tax, at its last session
+            g = gains.setdefault(d[:4], {"st": 0.0, "lt": 0.0, "opt": 0.0, "int": 0.0, "cost": 0.0, "tax": 0.0})
+            st_ = g["st"] + g["opt"] + g["int"] - g["cost"] - carry[0]
+            lt_ = g["lt"]
+            if st_ < 0:                                 # net losses offset the other kind, the rest carries forward
+                lt_ += st_
+                st_ = 0.0
+            if lt_ < 0:
+                st_ += lt_
+                lt_ = 0.0
+            carry[0] = -min(0.0, st_)
+            st_ = max(0.0, st_)
+            tx = st_ * c["taxSt"] / 100 + lt_ * c["taxLt"] / 100
+            g["tax"] = tx
+            if c["tax"] == "pay" and tx > 0:
+                cash -= tx                              # a real cost: the units stay, their value drops
+                if cash < 0:
+                    nav_st = sum(n * px_of(s, d) for s, n in hold.items() if n > 0)
+                    if nav_st > 0:
+                        f = min(1.0, -cash / nav_st)
+                        for s in [s for s in hold if hold[s] > 0]:
+                            trade(s, -hold[s] * f, d)
         nav = nav_of(d)
         mv = sum(n * (mpx(k, d) or 0) for k, n in mx_sh.items())
         if new_m and i and mv > 0 and all(mpx(k, d) for k in mx_sh):   # back to 50 / 50 each month
@@ -790,6 +837,8 @@ def run(c, data):
         opt_pl[t["u"]] = opt_pl.get(t["u"], 0.0) + t["pl"]
     return {"curve": curve, "trades": trades, "legs": legs, "income": income, "dist": dist_paid, "contributed": contributed,
             "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK, "interest": round(interest, 2), "borrow": round(borrow, 2),
+            "gains": {y: {k: round(v, 2) for k, v in g.items()} for y, g in gains.items()}, "traded": {y: round(v, 2) for y, v in traded.items()},
+            "heldDays": held_days,
             "regime": {"log": regime_log, "defDays": def_days, "days": len(days), "now": defensive, "mode": c["defMode"]} if c["regime"] == "ema" else None,
             "shortPl": round(sum(v for k, v in contrib.items() if k in sbasis), 2),
             "collateral": {"marginCalls": margin_calls, "skipped": skipped, "cashAvg": round(sum(x[0] for x in coll) / len(coll), 4) if coll else None,
@@ -932,9 +981,14 @@ def result(c, data, r):
     for y in sorted(by):
         f = by[y]
         base = prev or (f[0], 1.0, 1.0, 1.0)
+        g = (r.get("gains") or {}).get(y) or {}
+        navs = [x[1] for x in cv if x[0][:4] == y]
+        avg = sum(navs) / len(navs) if navs else 0
         years.append({"year": y, "strategy": round(f[5] / base[1] - 1, 4), "qqq": round(f[6] / base[2] - 1, 4), "mix": round(f[7] / base[3] - 1, 4),
                       "end": f[4][1], "income": round(r["income"].get(y, 0.0), 2),
-                      "incomePct": round(r["income"].get(y, 0.0) / f[0][1], 4) if f[0][1] else None})
+                      "incomePct": round(r["income"].get(y, 0.0) / f[0][1], 4) if f[0][1] else None,
+                      "st": g.get("st", 0.0), "lt": g.get("lt", 0.0), "opt": g.get("opt", 0.0), "int": g.get("int", 0.0), "tax": g.get("tax", 0.0),
+                      "turnover": round((r.get("traded") or {}).get(y, 0.0) / 2 / avg, 3) if avg > 0 else None})
         prev = (f[4], f[5], f[6], f[7])
     t = r["trades"]
     step = max(1, len(cv) // 900)
@@ -950,6 +1004,12 @@ def result(c, data, r):
     note = " ".join([r["note"]] + warn).strip()
     return {"cfg": c, "from": cv[0][0], "to": cv[-1][0], "split": split, "volSrc": data["_vsrc"], "note": note, "stats": st,
             "capture": _capture(cv, u, bu),
+            "taxes": {"total": round(sum(g.get("tax", 0.0) for g in (r.get("gains") or {}).values()), 2),
+                      "st": round(sum(g.get("st", 0.0) + g.get("opt", 0.0) + g.get("int", 0.0) - g.get("cost", 0.0) for g in (r.get("gains") or {}).values()), 2),
+                      "lt": round(sum(g.get("lt", 0.0) for g in (r.get("gains") or {}).values()), 2),
+                      "heldAvg": round(sum(r["heldDays"]) / len(r["heldDays"]), 1) if r.get("heldDays") else None,
+                      "heldMedian": sorted(r["heldDays"])[len(r["heldDays"]) // 2] if r.get("heldDays") else None,
+                      "closed": len(r.get("heldDays") or []), "longShare": round(sum(1 for x in r["heldDays"] if x > 365) / len(r["heldDays"]), 3) if r.get("heldDays") else None},
             "interest": r["interest"], "regime": r["regime"], "collateral": r["collateral"], "borrow": r["borrow"], "shortPl": r["shortPl"], "calls": {"n": len(t), "puts": sum(1 for x in t if x.get("type") == "put"), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
                       "expiredWorthless": sum(1 for x in t if x["why"] == "expiry" and x["paid"] == 0),
                       "pl": round(sum(x["pl"] for x in t), 2), "plStock": round(sum(x["pl"] for x in t if x["u"] != "QQQ"), 2),
@@ -1013,7 +1073,7 @@ def propose(base, board, tried, n, rnd, keys):
             break
         if top and len(out) < n * 2 // 3:
             p = dict(rnd.choice(top))
-            for k in rnd.sample(keys, rnd.choice((1, 1, 2))):
+            for k in rnd.sample(keys, min(len(keys), rnd.choice((1, 1, 2)))):
                 vals = SPACE[k]
                 if isinstance(vals[0], str):
                     p[k] = rnd.choice(vals)
@@ -1058,6 +1118,8 @@ def opt_job(sub, prog, deadline):
         return True
     base = clean(st.get("cfg"))
     keys = [k for k in SPACE if (base["mode"] == "rot" or k in QQQ_KEYS) and (base["acct"] == "margin" or k not in ("shortN", "shortPct"))]
+    if st.get("keys"):                                  # only the settings ticked for the search; the others stay as set
+        keys = [k for k in keys if k in st["keys"]] or keys
     prog("Optimizer: loading the prices…")
     data = load(sub, base, prog)
     rnd = random.Random()
@@ -1105,20 +1167,22 @@ def run_start(sub, cfg):
     return jobs.start(sub, "qqqi", "qqqirun", {})
 
 
-def opt_start(sub, cfg, restart=False, by="sharpe", runs=None, dd_max=None):
+def opt_start(sub, cfg, restart=False, by="sharpe", runs=None, dd_max=None, keys=None):
     import jobs
     key = _k(sub, "opt")
     c = clean(cfg)
+    keys = [k for k in (keys or []) if k in SPACE]
     by = by if by in RANKS else "sharpe"
     dd_max = max(0.02, min(0.9, float(dd_max))) if dd_max else 0.25
     st = {} if restart else (store.get_json(key) or {})
-    if st.get("cfg") and any(st["cfg"].get(k) != c[k] for k in FIXED):
-        st = {}                                         # the fixed settings changed: the board isn't comparable any more
+    if st.get("cfg") and (any(st["cfg"].get(k) != c[k] for k in FIXED) or sorted(st.get("keys") or []) != sorted(keys)
+                          or any(st["cfg"].get(k) != c[k] for k in SPACE if keys and k not in keys)):
+        st = {}                                         # the fixed settings (or what's searched) changed: the board isn't comparable any more
     if st.get("board") and (st.get("by") != by or st.get("ddMax") != dd_max):      # a new ranking: re-score what's there
         for x in st["board"]:
             x["score"] = _score({"train": x["train"]}, by, dd_max)
         st["board"].sort(key=lambda x: x["score"] if x["score"] is not None else -99, reverse=True)
-    st.update(cfg=c, by=by, ddMax=dd_max, stop=False, running=True, maxRuns=int(runs) if runs else None)
+    st.update(cfg=c, by=by, ddMax=dd_max, keys=keys, stop=False, running=True, maxRuns=int(runs) if runs else None)
     store.put_json(key, st)
     return jobs.start(sub, "qqqiopt", "qqqiopt", {})
 
@@ -1146,5 +1210,5 @@ def view(sub):
         if x.get("status") == "running" and x.get("at", "") < iso(now_ny() - timedelta(minutes=20)):
             x["stale"] = True
     opt = {"board": (o.get("board") or [])[:50], "tried": len(o.get("tried") or []), "by": o.get("by") or "sharpe", "ddMax": o.get("ddMax") or 0.25, "split": o.get("split"),
-           "cfg": o.get("cfg"), "job": oj, "at": o.get("at")} if o else {"job": oj}
+           "cfg": o.get("cfg"), "keys": o.get("keys") or [], "job": oj, "at": o.get("at")} if o else {"job": oj}
     return {"cfg": clean(st.get("cfg")), "res": store.get_json(_k(sub, "res")), "job": j, "opt": opt, "default": DEFAULT, "space": SPACE}

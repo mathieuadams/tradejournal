@@ -1373,6 +1373,18 @@ def test_qqqi():
     assert len(rd_["rebal"]) > 1000 and _t.time() - t0 < 60, (len(rd_["rebal"]), _t.time() - t0)     # every session
     rw_ = qqqi.run(qqqi.clean({**cd_, "every": "week"}), qqqi.load(SUB, cd_))
     assert 200 < len(rw_["rebal"]) < 600, len(rw_["rebal"])
+    # taxes: none / estimate (same account, tax shown) / pay (after tax: lower); holding time and turnover reported
+    tb_ = {"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "every": "month", "cover": 20}
+    t0_ = run({**tb_, "tax": "none"})
+    te_ = run({**tb_, "tax": "estimate"})
+    tp_ = run({**tb_, "tax": "pay"})
+    assert t0_["taxes"]["total"] == 0 and te_["taxes"]["total"] > 0 and abs(te_["stats"]["strategy"]["end"] - t0_["stats"]["strategy"]["end"]) < 1
+    assert tp_["stats"]["strategy"]["end"] < te_["stats"]["strategy"]["end"] and tp_["stats"]["strategy"]["cagr"] < te_["stats"]["strategy"]["cagr"]
+    assert te_["taxes"]["heldAvg"] and te_["taxes"]["closed"] > 10 and all(y["turnover"] is not None for y in te_["years"])
+    tq_ = run({**tb_, "every": "quarter", "tax": "estimate"})
+    assert tq_["taxes"]["heldAvg"] > te_["taxes"]["heldAvg"] * 0.9 and sum(y["turnover"] for y in tq_["years"]) < sum(y["turnover"] for y in te_["years"])
+    yy = te_["years"][3]
+    assert abs(yy["tax"] - max(0, (yy["st"] + yy["opt"] + yy["int"])) * 0.37 - max(0, yy["lt"]) * 0.2) < 1 or yy["st"] + yy["opt"] + yy["int"] < 0 or yy["lt"] < 0
     capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
     tb = qqqi._tbill_joined({"2024-01-03": 100.0}, {"2023-12-28": 1, "2023-12-29": 1, "2024-01-03": 1})
     assert tb["2023-12-29"] < 100 and tb["2023-12-28"] < tb["2023-12-29"]                 # T-bills before the fund
@@ -1401,6 +1413,10 @@ def test_qqqi():
     assert qqqi._score(tr(0.3, -0.3), "cagrdd", 0.25) < qqqi._score(tr(0.1, -0.2), "cagrdd", 0.25) == 0.1
     sigs = [tuple(b["sig"]) for b in v["opt"]["board"] if b.get("sig")]
     assert len(sigs) == len(set(sigs))                                     # one line per different result
+    st, _ = call("POST", "/qqqi/opt/stop", {})
+    st, o = call("POST", "/qqqi/opt", {"cfg": {"mode": "rot", "from": "2018-01-01", "topN": 10}, "restart": True, "runs": 6, "keys": ["topN", "lookback"]})
+    st, v = call("GET", "/qqqi")
+    assert v["opt"]["keys"] == ["topN", "lookback"] and all(set(b["p"]) == {"topN", "lookback"} for b in v["opt"]["board"]), v["opt"]["board"][:2]
     st, _ = call("POST", "/qqqi/opt/stop", {})
     st, o = call("POST", "/qqqi/opt", {"cfg": {"mode": "rot", "from": "2018-01-01", "topN": 10}, "by": "calmar", "runs": 1})
     st, v = call("GET", "/qqqi")
