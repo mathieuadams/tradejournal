@@ -6,7 +6,7 @@ out (Jan 15 2027 on Dec 1), two strikes a few % out of the money, on about half 
 
 Modes:
   - "qqq": the account holds QQQ;
-  - "rot": every month or quarter, the Nasdaq-100 members of that day (FMP constituents, walked back through the
+  - "rot": every day, week, month or quarter, the Nasdaq-100 members of that day (FMP constituents, walked back through the
     historical changes) ranked by their return over `lookback` sessions; the top `topN` held at equal weight, the
     names that leave the list sold (their calls bought back first), the money put in the new ones (and the kept ones
     brought back to equal weight when `rebal` is on).
@@ -40,7 +40,8 @@ call. Borrowing costs `borrowBps` a year on the short value; the dividends are p
 Market filter (`regime` = "ema", off by default — the strategy is unchanged without it): the index ETF's close
 against its `emaFast` and `emaSlow` EMAs (yesterday's close, acted on today). Defensive when it is below the slow one,
 the fast one, both or either (`defWhen`), for `confirm` sessions in a row; back to normal the same way. Defensive:
-everything goes into the index ETF with covered calls on `defCover` % of it (the QQQ option settings: delta or the
+everything goes into the index ETF with covered calls on `defCover` % of it (money parked in a bond fund
+stays there) (the QQQ option settings: delta or the
 tranches); the rotation, the stock options, the puts and the shorts are closed and paused. Normal: the strategy as set,
 the rotation rebuilt at once.
 Money in: `start`, then `addMonthly` at each month start and the one-off `adds` ("2020-03-16:25000, …"); it buys
@@ -83,7 +84,7 @@ def clean(cfg):
     f = lambda k, lo, hi: max(lo, min(hi, float(c[k])))
     out = {"mode": "rot" if c["mode"] == "rot" else "qqq", "start": f("start", 1000, 1e9), "addMonthly": f("addMonthly", 0, 1e8),
            "dist": f("dist", 0, 40), "topN": int(f("topN", 1, 100)), "lookback": int(f("lookback", 5, 504)),
-           "every": "month" if c["every"] == "month" else "quarter", "rebal": 1 if c["rebal"] else 0, "whole": 1 if c["whole"] else 0,
+           "every": c["every"] if c["every"] in ("day", "week", "month") else "quarter", "rebal": 1 if c["rebal"] else 0, "whole": 1 if c["whole"] else 0,
            "costBps": f("costBps", 0, 100), "stockCalls": 1 if c["stockCalls"] else 0, "stockOtm": f("stockOtm", -5, 50), "stockIv": f("stockIv", 0.3, 3),
            "cover": f("cover", 0, 100), "otm1": f("otm1", -5, 30), "otm2": f("otm2", -5, 30), "w1": f("w1", 0, 100),
            "dte": int(f("dte", 7, 120)), "dteMin": int(f("dteMin", 1, 120)), "rollDte": int(f("rollDte", 0, 60)), "take": f("take", 0, 99),
@@ -380,7 +381,7 @@ def run(c, data):
 
     PARK = None if (not rot or c["park"] == "cash") else "QQQ" if c["park"] == INDEX[c["index"]]["etf"] else "_P"
     cap = c["maxPerStock"] or float("inf")
-    basis, realized, sbasis = {}, {}, {}
+    basis, realized, sbasis, since = {}, {}, {}, {}
     shorts_on = rot and c["shortN"] > 0 and c["shortPct"] > 0 and c["acct"] == "margin"
 
     def px_of(s, d):
@@ -445,8 +446,11 @@ def run(c, data):
             realized[s] = realized.get(s, 0.0) + (-dn) * p - basis.get(s, 0.0) * f
             basis[s] = basis.get(s, 0.0) * (1 - f)
         hold[s] = before + dn
+        if before == 0 or (before > 0) != (hold[s] > 0):  # a new position (or flipped side): held since today
+            since[s] = d
         if abs(hold[s]) < 1e-9:
             del hold[s]
+            since.pop(s, None)
         cash -= dn * p + abs(dn) * p * cost
 
     puts_on = (c["qqqOpt"] == "put" and c["cover"] > 0) or (rot and c["stockCalls"] and c["stockOpt"] == "put")
@@ -593,7 +597,8 @@ def run(c, data):
         nonlocal cash
         for l in list(legs):                            # every option closed (the index calls are written again below)
             cash -= close_leg(l, d, "market filter")
-        for s2 in [s2 for s2 in hold if s2 != "QQQ"]:   # stocks, parking, shorts out
+        keep_bonds = PARK == "_P" and c["park"] in BONDS   # money parked in a bond fund stays there
+        for s2 in [s2 for s2 in hold if s2 != "QQQ" and not (keep_bonds and s2 == PARK)]:   # stocks, shorts (and a stock-fund parking) out
             trade(s2, -hold[s2], d)
 
     def go_normal(d, i):
@@ -613,8 +618,10 @@ def run(c, data):
             streak = streak + 1 if w_def != defensive else 0
             if streak >= c["confirm"]:
                 defensive, streak = w_def, 0
-                regime_log.append({"date": d, "to": "defensive" if defensive else "normal", "px": round(S, 2)})
+                pk0 = hold.get(PARK, 0.0) if PARK else 0.0
                 go_defensive(d) if defensive else go_normal(d, i)
+                regime_log.append({"date": d, "to": "defensive" if defensive else "normal", "px": round(S, 2),
+                                   "parked": [round(pk0, 4), round(hold.get(PARK, 0.0) if PARK else 0.0, 4)]})
         if defensive:
             def_days += 1
         if rot:
@@ -644,7 +651,9 @@ def run(c, data):
             cash -= pay
             dist_paid += pay
         # rotation
-        if rot and not defensive and (i == 0 or (new_m and (c["every"] == "month" or int(d[5:7]) in (1, 4, 7, 10)))):
+        new_w = i == 0 or date.fromisoformat(d).isocalendar()[1] != date.fromisoformat(days[i - 1]).isocalendar()[1]
+        due = {"day": True, "week": new_w, "month": new_m, "quarter": new_m and int(d[5:7]) in (1, 4, 7, 10)}[c["every"]]
+        if rot and not defensive and (i == 0 or due):
             rebalance(d, i)
         if cash > 0:                                    # cash earns the T-bill rate
             it = cash * TBILL.get(int(d[:4]), 3.0) / 100 / 252
@@ -766,7 +775,7 @@ def run(c, data):
             "collateral": {"marginCalls": margin_calls, "skipped": skipped, "cashAvg": round(sum(x[0] for x in coll) / len(coll), 4) if coll else None,
                            "needAvg": round(sum(x[1] for x in coll) / len(coll), 4) if coll else None,
                            "needMax": round(max((x[1] for x in coll), default=0), 4) if coll else None},
-            "hold": {s: n for s, n in hold.items()}, "cash": cash, "rebal": rebal_log, "note": note}
+            "hold": {s: n for s, n in hold.items()}, "since": dict(since), "cash": cash, "rebal": rebal_log, "note": note}
 
 
 # ---------------------------------------------------------------- stats
@@ -831,6 +840,13 @@ def _capture(cv, u, bu):
     return {"up": cap(up), "down": cap(dn)}
 
 
+def px_now_gain(data, s, sd, d, q):
+    """The price change since the position was opened (the adjusted prices: dividends included)."""
+    px = q if s == "QQQ" else data.get("_park") if s == "_P" else data.get(s) or {}
+    a, b = px.get(sd), px.get(d)
+    return b / a - 1 if a and b else 0.0
+
+
 def today(c, data, r):
     """What to hold now, from the run's last day: the positions, and the calls to sell (expiry, strikes, contracts)."""
     q = data["QQQ"]
@@ -851,7 +867,10 @@ def today(c, data, r):
         K = None
         if lots:
             K = _round_k(p, strike_for_delta(p, T, iv, c["stockDelta"], put) if c["stockDelta"] else p * (1 - c["stockOtm"] / 100 if put else 1 + c["stockOtm"] / 100))
-        pos.append({"sym": c["park"] if s == "_P" else INDEX[c["index"]]["etf"] if s == "QQQ" else s, "park": park, "short": n < 0, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
+        sd = (r.get("since") or {}).get(s)
+        pos.append({"sym": c["park"] if s == "_P" else INDEX[c["index"]]["etf"] if s == "QQQ" else s, "park": park, "short": n < 0,
+                    "since": sd, "days": (date.fromisoformat(d) - date.fromisoformat(sd)).days if sd else None,
+                    "gain": round(px_now_gain(data, s, sd, d, q), 4) if sd else None, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
                     "calls": lots, "type": "put" if put else "call", "K": K,
                     "callPx": round((put_px if put else call_px)(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
     covered = sum(x["px"] * 100 * x["calls"] for x in pos if x["type"] == "call")
@@ -937,7 +956,7 @@ def run_job(sub, prog, deadline):
     return True
 
 
-SPACE = {"topN": [10, 15, 20, 25, 30, 40], "lookback": [21, 42, 63, 126, 189, 252], "every": ["month", "quarter"], "rebal": [0, 1],
+SPACE = {"topN": [10, 15, 20, 25, 30, 40], "lookback": [21, 42, 63, 126, 189, 252], "every": ["day", "week", "month", "quarter"], "rebal": [0, 1],
          "stockCalls": [0, 1], "stockOtm": [2, 3, 5, 8, 10, 15], "cover": [0, 25, 50, 75, 100], "otm1": [0, 1, 2, 3, 5],
          "otm2": [2, 3, 4.5, 6, 8], "w1": [0, 50, 100], "dte": [30, 45, 60], "rollDte": [0, 7, 14, 21], "take": [0, 50, 75],
          "testPct": [0, 2, 5], "stockOpt": ["call", "put"], "stockDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3],

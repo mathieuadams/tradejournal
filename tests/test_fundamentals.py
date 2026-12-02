@@ -1226,6 +1226,9 @@ def test_qqqi():
     tk = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "take": 50, "cover": 0})
     assert tk["stats"]["strategy"]["cagr"] < 0.4 and "far beyond" not in (tk["note"] or ""), tk["stats"]["strategy"]
     t = rot["today"]
+    assert all(p["since"] and p["days"] >= 0 and p["since"] <= t["date"] for p in t["positions"]), t["positions"][:2]
+    lastreb = rot["rebal"][0]["date"]
+    assert all(p["since"] <= lastreb for p in t["positions"] if not p["park"])            # bought at a rebalance (or before)
     assert len(t["positions"]) == 10 and all(p["sym"].startswith("N") for p in t["positions"]) and any(p["calls"] for p in t["positions"])
     assert abs(sum(p["value"] for p in t["positions"]) - t["nav"]) / t["nav"] < 0.1
     # the money adds up: end value − money in = stock P/L + option P/L (closed + open), with no costs
@@ -1310,11 +1313,27 @@ def test_qqqi():
     spells = [(x["date"], (g["log"] + [{"date": "9999"}])[k + 1]["date"]) for k, x in enumerate(g["log"]) if x["to"] == "defensive"]
     during = [t for t in r_on["trades"] if any(a <= t["open"] < b for a, b in spells)]
     assert during and all(t["u"] == "QQQ" and t["type"] == "call" for t in during), during[:3]
+    cb = qqqi.clean({**base_, "regime": "ema", "defWhen": "either", "maxPerStock": 50000, "park": "BND"})
+    db = qqqi.load(SUB, cb)
+    rb = qqqi.run(cb, db)
+    sells = [x for x in rb["regime"]["log"] if x["to"] == "defensive"]
+    assert sells and any(x["parked"][0] > 0 for x in sells)
+    assert all(x["parked"][1] >= x["parked"][0] - 1e-6 for x in sells), sells          # the bond fund is never sold going defensive
+    cs_ = qqqi.clean({**cb, "park": "SPY"})
+    rs_ = qqqi.run(cs_, qqqi.load(SUB, cs_))
+    assert any(x["parked"][0] > 0 and x["parked"][1] == 0 for x in rs_["regime"]["log"] if x["to"] == "defensive")   # a stock fund is
     last = r_on["curve"][-1]
     stock = sum(v[0] for k, v in r_on["contrib"].items())
     opt = sum(t["pl"] for t in r_on["trades"]) + sum(l["prem"] * 100 * l["n"] for l in r_on["legs"])
     liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in r_on["hold"].items()) + r_on["cash"])
     assert abs((last[1] - last[4]) - (stock + opt + liab + r_on["interest"] - r_on["borrow"])) < 5
+    import time as _t
+    cd_ = qqqi.clean({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "every": "day", "cover": 0, "stockCalls": 0})
+    t0 = _t.time()
+    rd_ = qqqi.run(cd_, qqqi.load(SUB, cd_))
+    assert len(rd_["rebal"]) > 1000 and _t.time() - t0 < 60, (len(rd_["rebal"]), _t.time() - t0)     # every session
+    rw_ = qqqi.run(qqqi.clean({**cd_, "every": "week"}), qqqi.load(SUB, cd_))
+    assert 200 < len(rw_["rebal"]) < 600, len(rw_["rebal"])
     capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
     tb = qqqi._tbill_joined({"2024-01-03": 100.0}, {"2023-12-28": 1, "2023-12-29": 1, "2024-01-03": 1})
     assert tb["2023-12-29"] < 100 and tb["2023-12-28"] < tb["2023-12-29"]                 # T-bills before the fund
