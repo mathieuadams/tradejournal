@@ -1211,6 +1211,24 @@ def test_qqqi():
     assert abs(a["stats"]["mix"]["cagr"] - r1["stats"]["mix"]["cagr"]) < 0.003          # money in isn't performance, for the baseline too
     assert abs(a["stats"]["strategy"]["cagr"] - a["stats"]["qqq"]["cagr"]) < 0.002                      # money in isn't performance
     assert a["stats"]["strategy"]["contributed"] > 150000 and a["stats"]["strategy"]["end"] > r0["stats"]["strategy"]["end"]
+    st_ = run({"from": "2016-01-04", "start": 100000, "addMonthly": 1500, "addStep": 200, "cover": 0})
+    cv_ = st_["stats"]["strategy"]["contributed"]
+    yrs_ = int(st_["to"][:4]) - 2016 - (1 if st_["to"][5:] < "01-04" else 0)
+    months_ = sum(1 for k in range(1, 13 * 12) if True) and None
+    # month m (1-based after the start month) adds 1500 + 200 × full years elapsed
+    import datetime as _dt
+    exp_ = 100000.0
+    y, m = 2016, 1
+    end_ = _dt.date.fromisoformat(st_["to"])
+    while True:
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+        first = _dt.date(y, m, 1)
+        if first > end_:
+            break
+        exp_ += 1500 + 200 * (y - 2016 - (1 if (m, 1) < (1, 4) else 0))
+    assert abs(cv_ - exp_) < 1500 * 2 + 1, (cv_, exp_)                     # within the first-trading-day timing of a month
     big = run({"from": "2016-01-01", "start": 1000000, "addMonthly": 20000})
     early = [t for t in big["trades"] if t["u"] == "QQQ"][-1]["n"]
     late = [t for t in big["trades"] if t["u"] == "QQQ"][0]["n"]
@@ -1313,6 +1331,27 @@ def test_qqqi():
     spells = [(x["date"], (g["log"] + [{"date": "9999"}])[k + 1]["date"]) for k, x in enumerate(g["log"]) if x["to"] == "defensive"]
     during = [t for t in r_on["trades"] if any(a <= t["open"] < b for a, b in spells)]
     assert during and all(t["u"] == "QQQ" and t["type"] == "call" for t in during), during[:3]
+    for mode in ("short", "cash"):
+        cm = qqqi.clean({**base_, "regime": "ema", "defWhen": "either", "defMode": mode, "defShort": 50, "borrowBps": 50})
+        rm = qqqi.run(cm, data)
+        lg = rm["regime"]["log"]
+        dsp = [(x["date"], (lg + [{"date": "9999"}])[k + 1]["date"]) for k, x in enumerate(lg) if x["to"] == "defensive"]
+        assert dsp and not [t for t in rm["trades"] if any(a <= t["open"] < b for a, b in dsp)], mode      # no options while defensive
+        last = rm["curve"][-1]
+        stock = sum(v[0] for k, v in rm["contrib"].items())
+        opt = sum(t["pl"] for t in rm["trades"]) + sum(l["prem"] * 100 * l["n"] for l in rm["legs"])
+        liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in rm["hold"].items()) + rm["cash"])
+        assert abs((last[1] - last[4]) - (stock + opt + liab + rm["interest"] - rm["borrow"])) < 5, mode
+        if mode == "short":
+            assert rm["borrow"] > 0 and rm["contrib"].get("QQQ") is not None
+            if rm["regime"]["now"]:
+                assert rm["hold"].get("QQQ", 0) < 0
+        else:
+            assert rm["borrow"] == 0
+            if rm["regime"]["now"]:
+                assert not [s_ for s_, n in rm["hold"].items() if n]               # all in cash
+    rs_c = qqqi.run(qqqi.clean({**base_, "acct": "cash", "stockOpt": "call", "qqqOpt": "call", "regime": "ema", "defWhen": "either", "defMode": "short"}), data)
+    assert rs_c["borrow"] == 0 and not any(n < 0 for n in rs_c["hold"].values())     # no short in a cash account
     cb = qqqi.clean({**base_, "regime": "ema", "defWhen": "either", "maxPerStock": 50000, "park": "BND"})
     db = qqqi.load(SUB, cb)
     rb = qqqi.run(cb, db)
