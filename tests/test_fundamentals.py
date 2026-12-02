@@ -1213,6 +1213,25 @@ def test_uwchart():
     st, r = call("GET", "/uwchart", q={"sym": "QQQ", "days": "3", "wallDays": "60"})     # walls much further back than the flow
     assert st == 200 and len(r["days"]) == 60 and r["days"] == sorted(r["days"], key=lambda d: d["day"]), len(r["days"])
     assert sum(1 for d in r["days"] if d["call_wall"]) > 50 and {a[0] // 86400 for a in r["alerts"]} <= {d for d in range(10 ** 6)}
+    # today's walls move: each change is kept as a step (5-minute cache bypassed by clearing the stored "at")
+    import store
+    today = chartflow.now_ny().date().isoformat()
+    real_get = chartflow.uwhales._get
+    vals = iter([375.0, 375.0, 360.0])
+    def fake_get(tok, path, params):
+        if "gex-levels" in path and params.get("date") == today:
+            return {"data": {"call_wall": next(vals), "put_wall": 340.0, "gamma_flip": 355.5, "gamma_magnet": 310.0}}
+        return real_get(tok, path, params)
+    chartflow.uwhales._get = fake_get
+    try:
+        key = f"uwchart/gex/DELL/{today}"
+        store.put_json(key, {"day": today})
+        for _ in range(3):
+            h = store.get_json(key); h["at"] = ""; store.put_json(key, h)
+            w = chartflow.walls_day("t", "DELL", today)
+        assert [x[1] for x in w["steps"]] == [375.0, 360.0] and w["call_wall"] == 360.0, w
+    finally:
+        chartflow.uwhales._get = real_get
     b0 = chartflow.BUDGET
     chartflow.BUDGET = 0.0                            # out of time: what is done comes back, with a note to refresh
     try:

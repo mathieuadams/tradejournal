@@ -10,6 +10,7 @@ asks for its ETF (QQQ / SPY): the chart converts the levels with the futures / E
 from datetime import datetime, timedelta, timezone
 
 import store
+import time
 import uwhales
 from util import BadRequest, iso, now_ny
 
@@ -47,16 +48,31 @@ def _cached(key, day, fn):
     return v
 
 
+LEVELS = ("call_wall", "put_wall", "flip", "magnet")
+
+
 def walls_day(tok, sym, day):
+    """The day's levels. Today they move as the price and the open interest do: every change seen (at most one look
+    every 5 minutes, while a chart asks) is kept in "steps" [[epoch, call_wall, put_wall, flip, magnet], ...], and the
+    day keeps them once it is over."""
+    key = f"uwchart/gex/{sym}/{day}"
+
     def get():
         try:
             lv = uwhales._get(tok, f"stock/{sym}/gex-levels", {"source": "oi", "date": day})
         except Exception as e:                        # no levels that day (holiday, before the plan's history)
             return {"day": day, "err": str(e)[:120]}
         lv = lv.get("data", lv) if isinstance(lv, dict) else {}
-        return {"day": day, "call_wall": _f(lv.get("call_wall")), "put_wall": _f(lv.get("put_wall")),
-                "flip": _f(lv.get("gamma_flip")), "magnet": _f(lv.get("gamma_magnet"))}
-    return _cached(f"uwchart/gex/{sym}/{day}", day, get)
+        v = {"day": day, "call_wall": _f(lv.get("call_wall")), "put_wall": _f(lv.get("put_wall")),
+             "flip": _f(lv.get("gamma_flip")), "magnet": _f(lv.get("gamma_magnet"))}
+        if day == now_ny().date().isoformat():
+            steps = list((store.get_json(key) or {}).get("steps") or [])
+            row = [int(time.time())] + [v[k] for k in LEVELS]
+            if any(row[1:]) and (not steps or steps[-1][1:] != row[1:]):
+                steps.append(row)
+            v["steps"] = steps[-200:]
+        return v
+    return _cached(key, day, get)
 
 
 def _ts(s):
@@ -135,5 +151,5 @@ def build(sub, sym, days=5, wall_days=None):
         errs = [f"still loading {w_left} days of walls, {f_left} of flow: refresh in a moment"] + errs
     if not any(w.get("call_wall") or w.get("put_wall") for w in walls) and not alerts and errs:
         raise BadRequest(f"Unusual Whales: {errs[0]}")
-    return {"sym": sym, "etf": etf, "days": [{k: w.get(k) for k in ("day", "call_wall", "put_wall", "flip", "magnet")} for w in walls],
+    return {"sym": sym, "etf": etf, "days": [{k: w.get(k) for k in ("day", "call_wall", "put_wall", "flip", "magnet", "steps")} for w in walls],
             "alerts": alerts, "minPrem": MIN_PREM, "notes": errs[:3]}

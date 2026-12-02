@@ -48,7 +48,11 @@ export async function refresh(force) {
     for (const w of d.days) {
       const k = d.etf === d.sym ? 1 : (R[w.day] || r0), t0 = Date.parse(w.day + 'T00:00:00-05:00') / 1000 + 4 * 3600;   // 04:00 NY …
       const cv = v => v == null ? null : v * k;
-      walls.push({ t0, t1: t0 + 16 * 3600, call: f.walls ? cv(w.call_wall) : null, put: f.walls ? cv(w.put_wall) : null, flip: f.walls ? cv(w.flip) : null, magnet: f.walls && f.magnet ? cv(w.magnet) : null });   // … 20:00 NY
+      const seg = (a, b, x) => walls.push({ t0: a, t1: b, call: f.walls ? cv(x[0]) : null, put: f.walls ? cv(x[1]) : null, flip: f.walls ? cv(x[2]) : null, magnet: f.walls && f.magnet ? cv(x[3]) : null });
+      const st = (w.steps || []).filter(x => x[0] < t0 + 16 * 3600);
+      if (st.length > 1 && W.chart.tfSec < 86400) {      // intraday: the levels as they moved during the day (each change seen)
+        st.forEach((x, i) => seg(i ? x[0] : t0, i + 1 < st.length ? st[i + 1][0] : t0 + 16 * 3600, x.slice(1)));
+      } else seg(t0, t0 + 16 * 3600, [w.call_wall, w.put_wall, w.flip, w.magnet]);   // 04:00 → 20:00 NY
     }
     const keep = a => a[2] >= min && (a[1] === 'C' ? f.calls : f.puts) && (!f.bought || (a[3] ?? 0) >= 0.5);
     const shown = d.alerts.filter(keep);
