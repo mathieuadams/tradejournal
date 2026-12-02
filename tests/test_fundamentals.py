@@ -1238,8 +1238,9 @@ def test_qqqi():
     liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in rr["hold"].items()) + rr["cash"])
     assert abs((last[1] - last[4]) - (stock + opt + liab + rr["interest"])) < 5, (last[1] - last[4], stock, opt, liab, rr["interest"])
     # puts: QQQ puts secured by cash (no leverage), stock puts by delta; the books still balance
-    for cfg in ({"mode": "qqq", "qqqOpt": "put", "cover": 50, "qqqDelta": 0.2}, {"mode": "rot", "topN": 10, "start": 1000000, "stockOpt": "put", "stockDelta": 0.2,
-                                                                              "qqqOpt": "put", "cover": 30}):
+    for cfg in ({"mode": "qqq", "qqqOpt": "put", "cover": 50, "qqqDelta": 0.2, "putCash": 0}, {"mode": "rot", "topN": 10, "start": 1000000, "stockOpt": "put", "stockDelta": 0.2,
+                                                                              "qqqOpt": "put", "cover": 30},
+                {"mode": "rot", "topN": 10, "start": 1000000, "stockOpt": "put", "stockDelta": 0.2, "acct": "margin", "putCash": 20, "cover": 0}):
         c = qqqi.clean({"from": "2016-01-01", "costBps": 0, "spread": 0, **cfg})
         data = qqqi.load(SUB, c)
         rr = qqqi.run(c, data)
@@ -1249,6 +1250,11 @@ def test_qqqi():
         assert all(t["K"] < t["S0"] for t in qp) and rr["interest"] > 0
         if cfg["mode"] == "qqq":                       # half the account in cash, the puts on it: about the cash / strike
             assert 0.3 < rr["cash"] / last[1] < 0.7, rr["cash"] / last[1]
+        col = rr["collateral"]
+        assert col["cashAvg"] is not None and col["needAvg"] <= col["cashAvg"] + 0.02, col   # the open puts never need more than the cash (after calls)
+        if cfg.get("acct") == "margin":
+            sp_ = [t for t in rr["trades"] if t["u"] != "QQQ"]
+            assert sp_, "margin: stock puts sold"
         sp = [t for t in rr["trades"] if t["u"] != "QQQ"]
         if sp:
             assert all(t["type"] == "put" and t["K"] < t["S0"] for t in sp)
@@ -1262,7 +1268,28 @@ def test_qqqi():
     d1 = (math.log(100 / K) + (qqqi.R + 0.02) * 45 / 365) / (0.2 * math.sqrt(45 / 365))
     assert abs(0.5 * (1 + math.erf(d1 / math.sqrt(2))) - 0.2) < 1e-6 and K > 100
     assert qqqi.strike_for_delta(100, 45 / 365, 0.2, 0.2, True) < 100
+    # the same stock puts in a cash account need the full strike: far fewer of them fit than on margin
+    base_ = {"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "stockOpt": "put", "stockDelta": 0.2, "putCash": 20, "cover": 0}
+    cs = run({**base_, "acct": "cash"})
+    mg = run({**base_, "acct": "margin"})
+    ncs = sum(t["n"] for t in cs["trades"] if t["u"] != "SPY" and t["u"] != "QQQ")
+    nmg = sum(t["n"] for t in mg["trades"] if t["u"] != "SPY" and t["u"] != "QQQ")
+    assert nmg > ncs * 2 and cs["collateral"]["skipped"] > 0, (ncs, nmg, cs["collateral"])
     assert abs(qqqi.put_px(100, 95, 0.25, 0.2) - (qqqi.call_px(100, 95, 0.25, 0.2) - 100 + 95 * exp(-qqqi.R * 0.25))) < 1e-9
+    # shorts: the bottom of the ranking, margin account only; the books balance with borrowing costs
+    c = qqqi.clean({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "costBps": 0, "spread": 0, "cover": 0, "stockCalls": 0,
+                    "acct": "margin", "shortN": 5, "shortPct": 30, "borrowBps": 100})
+    data = qqqi.load(SUB, c)
+    rr = qqqi.run(c, data)
+    last = rr["curve"][-1]
+    sh = {s_: n for s_, n in rr["hold"].items() if n < 0}
+    assert len(sh) == 5 and rr["borrow"] > 0 and all(x["short"] and not set(x["short"]) & set(x["top"]) for x in rr["rebal"])
+    sv = sum(-n * data[s_][last[0]] for s_, n in sh.items())
+    assert 0.15 < sv / last[1] < 0.45 and rr["cash"] >= 1.3 * sv - 1, (sv / last[1], rr["cash"] / sv)
+    stock = sum(v[0] for k, v in rr["contrib"].items())
+    assert abs((last[1] - last[4]) - (stock + rr["interest"] - rr["borrow"])) < 5, (last[1] - last[4], stock, rr["interest"], rr["borrow"])
+    nc = qqqi.run(qqqi.clean({**c, "acct": "cash"}), data)
+    assert not any(n < 0 for n in nc["hold"].values())                    # no shorts in a cash account
     capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
     tb = qqqi._tbill_joined({"2024-01-03": 100.0}, {"2023-12-28": 1, "2023-12-29": 1, "2024-01-03": 1})
     assert tb["2023-12-29"] < 100 and tb["2023-12-28"] < tb["2023-12-29"]                 # T-bills before the fund

@@ -27,6 +27,16 @@ Puts: `qqqOpt` = "put" sells QQQ puts instead, secured by cash: `cover` % of the
 the T-bill rate) and the puts are sized on it, so they add no leverage; `stockOpt` = "put" sells puts on each 100
 shares held instead of calls (that does add exposure: margin). Strikes by `stockDelta` / `qqqDelta` (e.g. 0.20: the
 strike whose delta is 0.20 at the sale) when set, else by % out of the money.
+Collateral (`acct`): sold puts need cash on the side. "cash" (a cash account / IRA): each put is secured by its full
+strike in cash. "margin" (Reg T, the exchange minimum): a stock put needs its value plus max(20% of the stock − the
+out-of-the-money amount, 10% of the strike); an index-ETF put 15% / 10% (broad index). Calls are covered by the
+shares (QQQ calls by the holdings) and need nothing more. `putCash` % of the account is kept in cash for the stock puts, plus what the index puts take
+(`cover` % in a cash account, about a fifth of it on margin), more when the open puts need more; a put is only sold when the free collateral covers it; when a fall raises the
+requirement past the cash, holdings are sold to meet it (a margin call, counted).
+Shorts ("rot", margin account only): the bottom `shortN` of the same ranking sold short at equal weight,
+`shortPct` % of the account in all, rebalanced with the longs (names leaving the bottom bought back). Reg T: the
+proceeds stay in cash and 50% more is set aside (150% of the short value); below 130% the longs are sold to meet the
+call. Borrowing costs `borrowBps` a year on the short value; the dividends are paid (adjusted prices).
 Money in: `start`, then `addMonthly` at each month start and the one-off `adds` ("2020-03-16:25000, …"); it buys
 the current holdings (QQQ in "qqq"). Money out: `dist` % a year, monthly (0 = all reinvested).
 Returns are time-weighted (units, like a fund's NAV), so adding money doesn't count as performance; QQQ buy-and-hold
@@ -45,7 +55,8 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
            "cover": 50.0, "otm1": 2.0, "otm2": 4.5, "w1": 50.0, "dte": 45, "dteMin": 30, "rollDte": 0, "take": 0.0, "testPct": 0.0,
            "ivMult": 1.0, "skew": 0.4, "spread": 2.0, "split": 0.6,
            "maxContracts": 200, "maxPerStock": 5000000.0, "park": "SPY",
-           "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0, "index": "ndx"}
+           "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0, "index": "ndx",
+           "acct": "cash", "putCash": 30.0, "shortN": 0, "shortPct": 20.0, "borrowBps": 50.0}
 INDEX = {"ndx": {"etf": "QQQ", "name": "Nasdaq-100", "now": "nasdaq-constituent", "hist": "historical-nasdaq-constituent",
                  "vol": (("^VXN", 1.0, "VXN (Nasdaq-100 volatility index)"), ("^VIX", 1.2, "VIX × 1.2 (no VXN history)"))},
          "spx": {"etf": "SPY", "name": "S&P 500", "now": "sp500-constituent", "hist": "historical-sp500-constituent",
@@ -57,7 +68,7 @@ R = 0.04
 PARKS = ("SPY", "QQQI", "QQQ", "BND", "AGG", "TLT", "IEF", "SHY", "SGOV", "cash")
 BONDS = ("BND", "AGG", "TLT", "IEF", "SHY", "SGOV")
 FIXED = ("mode", "start", "from", "addMonthly", "adds", "dist", "whole", "costBps", "spread", "split", "ivMult", "skew", "stockIv",
-         "maxContracts", "maxPerStock", "park", "index")
+         "maxContracts", "maxPerStock", "park", "index", "acct")
 
 
 def clean(cfg):
@@ -74,7 +85,9 @@ def clean(cfg):
            "park": c["park"] if c["park"] in PARKS else "SPY",
            "stockOpt": "put" if c.get("stockOpt") == "put" else "call", "stockDelta": f("stockDelta", 0, 0.6),
            "qqqOpt": "put" if c.get("qqqOpt") == "put" else "call", "qqqDelta": f("qqqDelta", 0, 0.6),
-           "index": "spx" if c.get("index") == "spx" else "ndx"}
+           "index": "spx" if c.get("index") == "spx" else "ndx",
+           "acct": "margin" if c.get("acct") == "margin" else "cash", "putCash": f("putCash", 0, 100),
+           "shortN": int(f("shortN", 0, 100)), "shortPct": f("shortPct", 0, 100), "borrowBps": f("borrowBps", 0, 5000)}
     try:
         out["from"] = date.fromisoformat(str(c["from"])[:10]).isoformat()
     except ValueError:
@@ -341,6 +354,7 @@ def run(c, data):
     hold = {}                                           # sym -> shares
     last_px = {}
     cash, units, dist_paid, contributed, interest = 0.0, 0.0, 0.0, 0.0, 0.0
+    margin_calls, skipped, coll, borrow = 0, 0, [], 0.0
     bh_sh = 0.0
     mix = data.get("_mix") or {}
     mx_sh, mx_last = {"SPY": 0.0, "QQQI": 0.0}, {}
@@ -356,7 +370,8 @@ def run(c, data):
 
     PARK = None if (not rot or c["park"] == "cash") else "QQQ" if c["park"] == INDEX[c["index"]]["etf"] else "_P"
     cap = c["maxPerStock"] or float("inf")
-    basis, realized = {}, {}
+    basis, realized, sbasis = {}, {}, {}
+    shorts_on = rot and c["shortN"] > 0 and c["shortPct"] > 0 and c["acct"] == "margin"
 
     def px_of(s, d):
         v = (q if s == "QQQ" else data.get("_park", {}) if s == "_P" else data.get(s) or {}).get(d)
@@ -406,7 +421,14 @@ def run(c, data):
         nonlocal cash
         p = px_of(s, d)
         before = hold.get(s, 0.0)
-        if dn > 0:
+        if before < 0 or (before == 0 and dn < 0):     # a short: basis = the proceeds
+            if dn < 0:
+                sbasis[s] = sbasis.get(s, 0.0) + (-dn) * p
+            else:
+                f = min(1.0, dn / -before)
+                realized[s] = realized.get(s, 0.0) + sbasis.get(s, 0.0) * f - dn * p
+                sbasis[s] = sbasis.get(s, 0.0) * (1 - f)
+        elif dn > 0:
             basis[s] = basis.get(s, 0.0) + dn * p
         elif before > 0:
             f = min(1.0, -dn / before)
@@ -417,9 +439,30 @@ def run(c, data):
             del hold[s]
         cash -= dn * p + abs(dn) * p * cost
 
+    puts_on = (c["qqqOpt"] == "put" and c["cover"] > 0) or (rot and c["stockCalls"] and c["stockOpt"] == "put")
+
+    def req_one(u, S, K, mark):
+        """Collateral of one short put contract (see the module notes)."""
+        if c["acct"] == "cash":
+            return K * 100
+        otm = max(0.0, S - K)
+        a, b = (0.15, 0.10) if u == "QQQ" else (0.20, 0.10)
+        return (mark + max(a * S - otm, b * K)) * 100
+
+    def req_total(d):
+        return sum(req_one(l["u"], px_of(l["u"], d), l["K"], leg_val(l, d, px_of(l["u"], d))) * l["n"] for l in legs if l.get("put"))
+
+    def short_val(d):
+        return sum(-n * px_of(s, d) for s, n in hold.items() if n < 0)
+
     def reserve(d):
-        """Cash kept to secure the QQQ puts: `cover` % of the account (none when selling calls)."""
-        return c["cover"] / 100 * max(0.0, nav_of(d)) if c["qqqOpt"] == "put" and c["cover"] > 0 else 0.0
+        """Cash kept: for the puts `putCash` % of the account, or what the open puts need if more; for the shorts 150% of
+        their value (the proceeds + 50%)."""
+        r = 1.5 * short_val(d) if shorts_on else 0.0
+        if not puts_on:
+            return r
+        q_need = (c["cover"] / 100 * (1.0 if c["acct"] == "cash" else 0.2)) if c["qqqOpt"] == "put" else 0.0   # what the index puts take
+        return r + max((c["putCash"] / 100 + q_need) * max(0.0, nav_of(d)), req_total(d))
 
     def buy(s, amount, d):
         n = amount / px_of(s, d) / (1 + cost)
@@ -436,7 +479,7 @@ def run(c, data):
         if not rot:
             buy("QQQ", amount, d)
             return
-        names = [s for s in hold if s != PARK and px_of(s, d)]
+        names = [s for s in hold if s != PARK and hold[s] > 0 and px_of(s, d)]
         left = amount
         for s in names:
             room = max(0.0, cap - hold[s] * px_of(s, d))
@@ -474,13 +517,25 @@ def run(c, data):
         top = [s for _, s in sc[:c["topN"]]]
         if not top:
             return
-        out_ = [s for s in hold if s not in top and s != PARK]
+        bottom = [s for _, s in sc[::-1][:c["shortN"]] if s not in top] if shorts_on else []
+        out_ = [s for s in hold if s not in top and s != PARK and hold[s] > 0]
+        cover_ = [s for s in hold if hold[s] < 0 and s not in bottom]
         for l in [l for l in legs if l["u"] in out_]:          # their calls first (bought back: paid from the cash)
             cash -= close_leg(l, d, "left the list")
         for s in out_:
             trade(s, -hold[s], d)
+        for s in cover_:                                # shorts that left the bottom: bought back
+            trade(s, -hold[s], d)
         nav = sum(n * px_of(s, d) for s, n in hold.items()) + cash - liab(d)
-        w = min((nav - reserve(d)) / len(top), cap)     # equal weight, at most the cap per stock (the rest: parking)
+        if bottom:                                      # the shorts, to equal weight
+            ws = min(c["shortPct"] / 100 * nav / len(bottom), cap)
+            for s in bottom:
+                dn = (-ws - hold.get(s, 0.0) * px_of(s, d)) / px_of(s, d)
+                if c["whole"]:
+                    dn = math.floor(dn) if dn > 0 else -math.floor(-dn)
+                if abs(dn) > 1e-9:
+                    trade(s, dn, d)
+        w = min((nav - reserve(d) + short_val(d)) / len(top), cap)     # equal weight, at most the cap per stock (the rest: parking)
         moves = []
         for s in top:                                   # to equal weight (kept names only when `rebal`)
             cur = hold.get(s, 0.0) * px_of(s, d)
@@ -503,7 +558,7 @@ def run(c, data):
         for l in [l for l in legs if l["u"] != "QQQ" and hold.get(l["u"], 0) < 100 * l["n"] - 1e-6]:
             cash -= close_leg(l, d, "fewer shares")
         rebal_log.append({"date": d, "in": [s for s in top if s not in out_ and s not in (rebal_log[-1]["top"] if rebal_log else [])],
-                          "out": out_, "top": top})
+                          "out": out_, "top": top, "short": bottom})
 
     prev_m = None
     for i, d in enumerate(days):
@@ -575,7 +630,16 @@ def run(c, data):
                             K = strike_for_delta(Su, T, iv0 * c["stockIv"], c["stockDelta"], put)
                         else:
                             K = Su * (1 - c["stockOtm"] / 100) if put else Su * (1 + c["stockOtm"] / 100)
-                        cash += sell_leg(s, d, Su, _round_k(Su, K), lots, iv0, put)
+                        K = _round_k(Su, K)
+                        if put:                         # only what the free collateral covers
+                            T = (expiry(d) - date.fromisoformat(d)).days / 365
+                            one = req_one(s, Su, K, put_px(Su, K, T, iv0 * c["stockIv"]))
+                            fit = int(max(0.0, cash - req_total(d)) // one) if one > 0 else 0
+                            if fit < lots:
+                                skipped += lots - fit
+                                lots = fit
+                        if lots >= 1:
+                            cash += sell_leg(s, d, Su, K, lots, iv0, put)
                 covered = sum(px_of(l["u"], d) * 100 * l["n"] for l in legs if l["u"] != "QQQ" and not l.get("put"))
             if c["cover"] > 0 and not any(l["u"] == "QQQ" for l in legs):
                 nav = nav_of(d)
@@ -588,14 +652,38 @@ def run(c, data):
                 else:
                     ks = [(round(S * (1 - otm if put else 1 + otm)), w) for otm, w in tranches]
                 kavg = sum(k * w for k, w in ks) / max(1e-9, sum(w for _, w in ks))
-                for (K, w), n in zip(ks, split_contracts(min(room / (100 * (kavg if put else S)), c["maxContracts"] or 10 ** 9), [w for _, w in ks], c["whole"])):
+                ntot = min(room / (100 * (kavg if put else S)), c["maxContracts"] or 10 ** 9)
+                if put:                                 # the free collateral caps the contracts
+                    one = req_one("QQQ", S, kavg, put_px(S, kavg, T, qvol(d) * c["ivMult"]))
+                    cap_n = max(0.0, cash - req_total(d)) / one if one > 0 else 0.0
+                    if cap_n < ntot - 1e-9:
+                        skipped += 1
+                        ntot = cap_n
+                for (K, w), n in zip(ks, split_contracts(ntot, [w for _, w in ks], c["whole"])):
                     if n > 0:
                         cash += sell_leg("QQQ", d, S, K, n, 0.2, put)
-        if cash < -1e-6:                                # pay buy-backs / settlements by selling a slice of everything
-            nav_st = sum(n * px_of(s, d) for s, n in hold.items())
+        if shorts_on:                                   # borrowing the shorted shares
+            fee = short_val(d) * c["borrowBps"] / 1e4 / 252
+            cash -= fee
+            borrow += fee
+        need = (req_total(d) if puts_on else 0.0) + (1.3 * short_val(d) if shorts_on else 0.0)
+        if cash < need - 1e-6 and need > 0:              # a margin call: the puts / shorts need more than the cash
+            margin_calls += 1
+            short = need - cash
+            nav_st = sum(n * px_of(s, d) for s, n in hold.items() if n > 0)
+            if nav_st > 0:
+                f = min(1.0, short / nav_st)
+                for s in [s for s in hold if hold[s] > 0]:
+                    trade(s, -hold[s] * f, d)
+        if (puts_on or shorts_on) and i % 5 == 0:
+            nv = nav_of(d)
+            if nv > 0:
+                coll.append((cash / nv, need / nv))
+        if cash < -1e-6:                                # pay buy-backs / settlements by selling a slice of the longs
+            nav_st = sum(n * px_of(s, d) for s, n in hold.items() if n > 0)
             if nav_st > 0:
                 f = min(1.0, -cash / nav_st)
-                for s in list(hold):
+                for s in [s for s in hold if hold[s] > 0]:
                     trade(s, -hold[s] * f, d)
         nav = nav_of(d)
         mv = sum(n * (mpx(k, d) or 0) for k, n in mx_sh.items())
@@ -606,8 +694,10 @@ def run(c, data):
         prev_m = d[:7]
     d = days[-1]
     contrib = {}
-    for s2 in set(basis) | set(realized):
-        contrib[s2] = realized.get(s2, 0.0) + (hold.get(s2, 0.0) * (px_of(s2, d) or 0) - basis.get(s2, 0.0) if s2 in hold else 0.0)
+    for s2 in set(basis) | set(realized) | set(sbasis):
+        n2 = hold.get(s2, 0.0)
+        un = (n2 * (px_of(s2, d) or 0) - basis.get(s2, 0.0)) if n2 > 0 else (sbasis.get(s2, 0.0) + n2 * (px_of(s2, d) or 0)) if n2 < 0 else 0.0
+        contrib[s2] = realized.get(s2, 0.0) + un
     for t in trades:
         k = t["u"] if t["u"] != "QQQ" or PARK != "QQQ" else "QQQ"
         contrib.setdefault(k, 0.0)
@@ -615,7 +705,11 @@ def run(c, data):
     for t in trades:
         opt_pl[t["u"]] = opt_pl.get(t["u"], 0.0) + t["pl"]
     return {"curve": curve, "trades": trades, "legs": legs, "income": income, "dist": dist_paid, "contributed": contributed,
-            "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK, "interest": round(interest, 2),
+            "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK, "interest": round(interest, 2), "borrow": round(borrow, 2),
+            "shortPl": round(sum(v for k, v in contrib.items() if k in sbasis), 2),
+            "collateral": {"marginCalls": margin_calls, "skipped": skipped, "cashAvg": round(sum(x[0] for x in coll) / len(coll), 4) if coll else None,
+                           "needAvg": round(sum(x[1] for x in coll) / len(coll), 4) if coll else None,
+                           "needMax": round(max((x[1] for x in coll), default=0), 4) if coll else None},
             "hold": {s: n for s, n in hold.items()}, "cash": cash, "rebal": rebal_log, "note": note}
 
 
@@ -695,13 +789,13 @@ def today(c, data, r):
         p = q[d] if s == "QQQ" else (data.get("_park") or {}).get(d) if s == "_P" else (data.get(s) or {}).get(d)
         if not p:
             continue
-        lots = min(int(n // 100), c["maxContracts"] or 10 ** 9) if c["mode"] == "rot" and c["stockCalls"] and not park else 0
+        lots = min(int(n // 100), c["maxContracts"] or 10 ** 9) if c["mode"] == "rot" and c["stockCalls"] and not park and n > 0 else 0
         put = c["stockOpt"] == "put"
         iv = (_realized(data[s], 126).get(d) or 0.3) * c["stockIv"] if lots else None
         K = None
         if lots:
             K = _round_k(p, strike_for_delta(p, T, iv, c["stockDelta"], put) if c["stockDelta"] else p * (1 - c["stockOtm"] / 100 if put else 1 + c["stockOtm"] / 100))
-        pos.append({"sym": c["park"] if s == "_P" else INDEX[c["index"]]["etf"] if s == "QQQ" else s, "park": park, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
+        pos.append({"sym": c["park"] if s == "_P" else INDEX[c["index"]]["etf"] if s == "QQQ" else s, "park": park, "short": n < 0, "shares": round(n, 3), "px": round(p, 2), "value": round(n * p, 2), "w": round(n * p / nav, 4) if nav else None,
                     "calls": lots, "type": "put" if put else "call", "K": K,
                     "callPx": round((put_px if put else call_px)(p, K, T, iv) * (1 - c["spread"] / 100), 2) if lots else None})
     covered = sum(x["px"] * 100 * x["calls"] for x in pos if x["type"] == "call")
@@ -759,7 +853,7 @@ def result(c, data, r):
     note = " ".join([r["note"]] + warn).strip()
     return {"cfg": c, "from": cv[0][0], "to": cv[-1][0], "split": split, "volSrc": data["_vsrc"], "note": note, "stats": st,
             "capture": _capture(cv, u, bu),
-            "interest": r["interest"], "calls": {"n": len(t), "puts": sum(1 for x in t if x.get("type") == "put"), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
+            "interest": r["interest"], "collateral": r["collateral"], "borrow": r["borrow"], "shortPl": r["shortPl"], "calls": {"n": len(t), "puts": sum(1 for x in t if x.get("type") == "put"), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
                       "expiredWorthless": sum(1 for x in t if x["why"] == "expiry" and x["paid"] == 0),
                       "pl": round(sum(x["pl"] for x in t), 2), "plStock": round(sum(x["pl"] for x in t if x["u"] != "QQQ"), 2),
                       "plQqq": round(sum(x["pl"] for x in t if x["u"] == "QQQ"), 2)},
@@ -791,7 +885,7 @@ SPACE = {"topN": [10, 15, 20, 25, 30, 40], "lookback": [21, 42, 63, 126, 189, 25
          "stockCalls": [0, 1], "stockOtm": [2, 3, 5, 8, 10, 15], "cover": [0, 25, 50, 75, 100], "otm1": [0, 1, 2, 3, 5],
          "otm2": [2, 3, 4.5, 6, 8], "w1": [0, 50, 100], "dte": [30, 45, 60], "rollDte": [0, 7, 14, 21], "take": [0, 50, 75],
          "testPct": [0, 2, 5], "stockOpt": ["call", "put"], "stockDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3],
-         "qqqOpt": ["call", "put"], "qqqDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3]}
+         "qqqOpt": ["call", "put"], "qqqDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3], "shortN": [0, 5, 10, 20], "shortPct": [10, 20, 30, 50]}
 QQQ_KEYS = ("cover", "otm1", "otm2", "w1", "dte", "rollDte", "take", "testPct", "qqqOpt", "qqqDelta")
 
 
@@ -863,7 +957,7 @@ def opt_job(sub, prog, deadline):
         store.put_json(key, st)
         return True
     base = clean(st.get("cfg"))
-    keys = [k for k in SPACE if base["mode"] == "rot" or k in QQQ_KEYS]
+    keys = [k for k in SPACE if (base["mode"] == "rot" or k in QQQ_KEYS) and (base["acct"] == "margin" or k not in ("shortN", "shortPct"))]
     prog("Optimizer: loading the prices…")
     data = load(sub, base, prog)
     rnd = random.Random()
