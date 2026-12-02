@@ -267,8 +267,8 @@ async function refreshQuotes() {
 function streamPill(st) {
   const el = $('#dataPill'); if (!el || !st) return;
   const age = st.age, live = st.up && age != null && age < 120, mkt = (() => { const n = nyNow(), m = n.h * 60 + n.m; return m >= 240 && m < 1200; })();
-  el.textContent = `Alpaca ${st.feed}${!st.up ? ' · stream down' : live ? ' · live' : mkt ? ` · no trades ${age == null ? 'yet' : Math.round(age / 60) + 'm'}` : ''}`;
-  el.title = `${st.feed === 'iex' ? 'IEX feed: trades on the IEX exchange only (~2–3% of volume), so prices can differ from your broker. SIP (every exchange) needs Alpaca Algo Trader Plus.' : 'SIP feed: every exchange.'}${st.err ? '\nStream: ' + st.err : ''}\nQuotes are refreshed every 60 s; the chart's last bar moves with each live trade.`;
+  el.textContent = `${st.feed === 'schwab' ? 'Schwab' : 'Alpaca ' + st.feed}${!st.up ? ' · stream down' : live ? ' · live' : mkt ? ` · no trades ${age == null ? 'yet' : Math.round(age / 60) + 'm'}` : ''}`;
+  el.title = `${st.feed === 'schwab' ? 'Stocks: Charles Schwab (every exchange), the journal\'s Schwab login; crypto: Alpaca.' : st.feed === 'iex' ? 'IEX feed: trades on the IEX exchange only (~2–3% of volume), so prices can differ from your broker. SIP (every exchange) needs Alpaca Algo Trader Plus.' : 'SIP feed: every exchange.'}${st.err ? '\nStream: ' + st.err : ''}\nQuotes are refreshed every 60 s; the chart's last bar moves with each live trade.`;
   el.classList.toggle('ok', live || !mkt); el.classList.toggle('warn', !live && mkt);
 }
 W.refreshQuotes = refreshQuotes;

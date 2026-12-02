@@ -173,8 +173,9 @@ def quotes(sub, symbols):
 
 
 def minutes(sub, sym):
-    d = _md(sub, "pricehistory", {"symbol": sym.upper(), "periodType": "day", "period": 1, "frequencyType": "minute", "frequency": 1,
-                                   "needExtendedHoursData": "true"})
+    now = datetime.now(timezone.utc)
+    d = _md(sub, "pricehistory", {"symbol": sym.upper(), "periodType": "day", "frequencyType": "minute", "frequency": 1, "needExtendedHoursData": "true",
+                                   "startDate": int((now - timedelta(hours=20)).timestamp() * 1000), "endDate": int(now.timestamp() * 1000)})
     return [[datetime.fromtimestamp(c["datetime"] / 1000, timezone.utc).isoformat(), c["open"], c["high"], c["low"], c["close"], c["volume"]]
             for c in d.get("candles") or []]
 

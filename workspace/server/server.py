@@ -51,7 +51,11 @@ def make_market():
         if not (key and secret):
             print("DATA=alpaca needs ALPACA_KEY_ID and ALPACA_SECRET_KEY; using fake data")
             return with_futures(market.FakeMarket())
-        return with_futures(market.AlpacaMarket(key, secret, os.environ.get("ALPACA_FEED", "iex")))
+        alp = market.AlpacaMarket(key, secret, os.environ.get("ALPACA_FEED", "iex"))
+        if os.environ.get("SCHWAB_TABLE"):            # stocks from Schwab (the journal's login), Alpaca for the rest
+            import schwab_md
+            schwab_md.attach(alp, schwab_md.Schwab(os.environ["SCHWAB_TABLE"], os.environ.get("AWS_REGION") or os.environ.get("SCHWAB_REGION") or "us-east-1"))
+        return with_futures(alp)
     return with_futures(market.FakeMarket())
 
 

@@ -48,6 +48,8 @@ alpaca() {
   rm -f /tmp/alp.bin
 }
 [ -n "${TABLE:-}" ] && alpaca
+# Schwab market data: the server reads the journal's Schwab login from the table itself (it changes every login)
+[ -n "${TABLE:-}" ] && { echo "SCHWAB_TABLE=$TABLE"; echo "SCHWAB_REGION=$REGION"; } >> "$ENV"
 mv "$ENV" /etc/workspace.env
 
 if [ -z "$(ls -A /var/lib/workspace 2>/dev/null)" ]; then
