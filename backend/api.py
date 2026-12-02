@@ -107,6 +107,50 @@ def alp_test(sub, claims, body, q):
     return alpaca.test(sub)
 
 
+# ---------------------------------------------------------------- Charles Schwab (market data)
+
+@route("GET", "/schwab")
+def sch_status(sub, claims, body, q):
+    import schwab
+    return schwab.status(sub)
+
+
+@route("PUT", "/schwab")
+def sch_save(sub, claims, body, q):
+    import schwab
+    return schwab.save_app(sub, body.get("appKey"), body.get("appSecret"), body.get("callback"))
+
+
+@route("DELETE", "/schwab")
+def sch_delete(sub, claims, body, q):
+    import schwab
+    return schwab.delete(sub)
+
+
+@route("POST", "/schwab/authorize")
+def sch_authorize(sub, claims, body, q):
+    import schwab
+    return schwab.authorize_url(sub)
+
+
+@route("POST", "/schwab/callback")
+def sch_callback(sub, claims, body, q):
+    import schwab
+    return schwab.callback(sub, body.get("code"), body.get("state"), body.get("url"))
+
+
+@route("POST", "/schwab/test")
+def sch_test(sub, claims, body, q):
+    import schwab
+    return schwab.test(sub, (body.get("symbols") or "DELL,QQQ,SPY,AAPL").upper())
+
+
+@route("GET", "/schwab/quotes")
+def sch_quotes(sub, claims, body, q):
+    import schwab
+    return {"quotes": schwab.quotes(sub, q.get("symbols") or "")}
+
+
 def _int(v, name, lo, hi, default):
     try:
         n = int(v if v not in (None, "") else default)
@@ -358,7 +402,7 @@ def _estimate(sub, kind, syms, d0, d1, window="rth"):
 
 @route("GET", "/data")
 def data_view(sub, claims, body, q):
-    return {"coverage": futdata.coverage(), "job": jobs.status(sub, "data"), "databento": databento.status(sub), "alpaca": alpaca.status(sub), "uw": uwhales.status(sub), "fmp": __import__("fmp").status(sub), "refresh": jobs.status(sub, "refresh")}
+    return {"coverage": futdata.coverage(), "job": jobs.status(sub, "data"), "databento": databento.status(sub), "alpaca": alpaca.status(sub), "schwab": __import__("schwab").status(sub), "uw": uwhales.status(sub), "fmp": __import__("fmp").status(sub), "refresh": jobs.status(sub, "refresh")}
 
 
 @route("POST", "/data/estimate")

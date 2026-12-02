@@ -1145,6 +1145,45 @@ def test_gaprun():
     assert te["A"]["n"] and te["D"]["n"] and te["A"]["end5"] > te["D"]["end5"], te
 
 
+def test_schwab():
+    import schwab
+    calls = []
+    def fake(method, url, headers=None, data=None):
+        calls.append((method, url, data))
+        if "oauth/token" in url:
+            f = dict(__import__("urllib.parse").parse.parse_qsl(data.decode()))
+            assert headers["Authorization"].startswith("Basic ")
+            if f["grant_type"] == "authorization_code":
+                assert f["code"] == "C0DE@" and f["redirect_uri"] == "https://x.cloudfront.net/schwab", f
+                return {"access_token": "A1", "refresh_token": "R1", "expires_in": 1800}
+            assert f["refresh_token"] == "R1"
+            return {"access_token": "A2", "expires_in": 1800}
+        assert headers["Authorization"] in ("Bearer A1", "Bearer A2")
+        if "/quotes" in url:
+            return {"DELL": {"quote": {"lastPrice": 361.4, "bidPrice": 361.4, "askPrice": 361.54, "closePrice": 353.01, "netPercentChange": 2.38, "tradeTime": 1796241600000}}}
+        return {"candles": [{"datetime": 1796241540000, "open": 361, "high": 361.6, "low": 360.9, "close": 361.4, "volume": 1200}]}
+    real = schwab._http
+    schwab._http = fake
+    try:
+        st, r = call("PUT", "/schwab", {"appKey": "K" * 32, "appSecret": "S" * 16, "callback": "https://x.cloudfront.net/schwab"})
+        assert st == 200 and r["app"] and not r["connected"], r
+        st, a = call("POST", "/schwab/authorize", {})
+        assert "client_id=" + "K" * 32 in a["url"] and "state=" in a["url"]
+        state = __import__("urllib.parse").parse.parse_qs(__import__("urllib.parse").parse.urlparse(a["url"]).query)["state"][0]
+        st, r = call("POST", "/schwab/callback", {"url": f"https://x.cloudfront.net/schwab?code=C0DE%40&session=s&state={state}"})
+        assert st == 200 and r["connected"] and r["refreshExpires"], r
+        st, t = call("POST", "/schwab/test", {"symbols": "DELL,XYZ"})
+        assert st == 200 and t["quotes"]["DELL"]["last"] == 361.4 and t["quotes"]["XYZ"] is None and t["bars"]["n"] == 1, t
+        n0 = len(calls)
+        call("GET", "/schwab/quotes", q={"symbols": "DELL"})
+        assert not any("oauth" in c[1] for c in calls[n0:])          # the access token is reused until it expires
+    finally:
+        schwab._http = real
+    st, d = call("GET", "/data")
+    assert d["schwab"]["connected"] and "enc" not in d["schwab"]
+    call("DELETE", "/schwab")
+
+
 def test_uwchart():
     import uwhales
     import chartflow

@@ -270,7 +270,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"symbol": sym, "tf": q.get("tf", "1h"), "bars": bars, "more": more and len(bars) > 0, "name": market.NAMES.get(sym) or market.FUTURES.get(sym, sym)})
         if p == "quotes":
             syms = [s for s in (q.get("symbols") or "").upper().split(",") if s][:60]
-            return self._json({"quotes": MKT.quotes(syms) if syms else {}})
+            f = getattr(MKT, "stream_status", None)
+            return self._json({"quotes": MKT.quotes(syms) if syms else {}, "stream": f() if f else None})
         if p == "stream":
             return self._stream([s for s in (q.get("symbols") or "").upper().split(",") if s][:60])
         if p == "chat" and m == "POST":

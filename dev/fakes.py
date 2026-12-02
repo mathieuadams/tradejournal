@@ -816,6 +816,8 @@ def install(fake_databento=False, data_dir=None, persist=True):
     uwhales._kms = lambda: FakeKMS()
     import fmp
     fmp._kms = lambda: FakeKMS()
+    import schwab
+    schwab._kms = lambda: FakeKMS()
     if fake_databento:
         databento._open = fake_open
         alpaca._get = fake_alpaca_get

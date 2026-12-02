@@ -230,6 +230,7 @@ async function boot() {
   $('#signout').onclick = () => Auth.logout();
   try { S.me = await api('/me'); } catch (e) { toast(e.message); }
   feedPill();
+  if (location.pathname === '/schwab') await schwabReturn();
   window.addEventListener('hashchange', route);
   route();
 }
@@ -1248,6 +1249,39 @@ function fxChart(r, k) {
 }
 
 /* ---------- Data (Databento) ---------- */
+/* Charles Schwab market data: the user's Schwab developer app (needs "Market Data Production"), OAuth login every 7 days. */
+function schwabPanel(c) {
+  const exp = c.refreshExpires ? (new Date(c.refreshExpires) - new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }))) / 864e5 : null;
+  const cb = c.callback || location.origin + '/schwab';
+  return `<section class="panel"><div class="hd"><h2>Charles Schwab</h2><span class="dim" style="font-size:13px">Real-time stock quotes (every exchange)</span><div class="grow"></div>${c.connected ? (exp != null && exp < 0 ? '<span class="pill warn">Login expired</span>' : '<span class="pill ok">Connected</span>') : c.app ? '<span class="pill warn">Log in needed</span>' : '<span class="pill warn">Not connected</span>'}</div>
+    <div class="bd">${c.app ? `
+      <div class="kv" style="margin-bottom:12px"><div><div class="k">App key</div><div class="v">••••${esc(c.last4 || '')}</div></div><div><div class="k">Callback</div><div class="v" style="font-size:12px">${esc(c.callback || '')}</div></div>
+        <div><div class="k">Login good until</div><div class="v">${c.refreshExpires ? esc(c.refreshExpires.replace('T', ' ').slice(0, 16)) + (exp != null ? ` (${exp < 0 ? 'expired' : exp.toFixed(1) + ' days'})` : '') : '—'}</div></div><div><div class="k">Checked</div><div class="v">${esc((c.testedAt || '').replace('T', ' ').slice(0, 16) || '—')}</div></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="sch-login">${c.connected ? 'Log in again' : 'Log in to Schwab'}</button>
+        ${c.connected ? '<input id="sch-syms" value="DELL,QQQ,SPY,AAPL" style="width:200px"><button class="btn" data-act="sch-test">Test market data</button>' : ''}<button class="btn danger" data-act="sch-del">Remove</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px"><input id="sch-url" placeholder="Callback isn't this site? Paste the full address Schwab sent you to" style="flex:1 1 380px"><button class="btn" data-act="sch-paste">Use it</button></div>
+      <div id="sch-out" style="margin-top:10px"></div>` : `
+      <p class="muted" style="margin-top:0">From developer.schwab.com → Dashboard → your app → View Details: the App Key, the Secret and the Callback URL (exactly as registered). Stored encrypted (AWS KMS).</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input type="password" id="sch-key" placeholder="App Key" autocomplete="off" style="flex:1 1 220px;max-width:300px"><input type="password" id="sch-secret" placeholder="Secret" autocomplete="off" style="flex:1 1 160px;max-width:220px">
+        <input id="sch-cb" value="${esc(cb)}" style="flex:1 1 260px"><button class="btn primary" data-act="sch-save">Save</button></div>
+      <p class="note">The callback must match your Schwab app's. If it is this site's <b>/schwab</b> address, the login comes straight back here; otherwise paste the address you land on.</p>`}
+    </div></section>`;
+}
+function schwabResult(r) {
+  const n = v => v == null ? '—' : (+v).toFixed(2), t = s => s ? new Date(s).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour12: false }) : '—';
+  return `<table class="tbl"><thead><tr><th>Symbol</th><th class="r">Last</th><th class="r">Bid</th><th class="r">Ask</th><th class="r">Chg %</th><th class="r">Last trade (NY)</th></tr></thead><tbody>
+    ${Object.entries(r.quotes).map(([s, q]) => `<tr><td>${esc(s)}</td>${q ? `<td class="r"><b>${n(q.last)}</b></td><td class="r">${n(q.bid)}</td><td class="r">${n(q.ask)}</td><td class="r ${cls(q.chgPct)}">${n(q.chgPct)}%</td><td class="r">${t(q.at)}</td>` : '<td colspan="5" class="muted">no quote</td>'}</tr>`).join('')}</tbody></table>
+    <div class="note">${esc(r.bars.sym)} 1-minute bars today: ${r.bars.n}${r.bars.last.length ? ' · last: ' + r.bars.last.map(b => `${t(b[0]).slice(0, 5)} ${n(b[4])}`).join(' · ') : ''}</div>`;
+}
+async function schwabReturn() {          // Schwab sends the browser back to /schwab?code=…&state=…
+  const p = new URLSearchParams(location.search);
+  history.replaceState({}, '', '/#data');
+  try {
+    if (!p.get('code')) throw new Error('Schwab login was cancelled' + (p.get('error_description') ? ': ' + p.get('error_description') : '.'));
+    await api('/schwab/callback', { method: 'POST', body: { code: p.get('code'), state: p.get('state') } });
+    toast('Schwab connected.');
+  } catch (e) { toast(e.message); }
+}
 async function vData() {
   const d = await api('/data');
   S.data = d; S.me.databento = d.databento; feedPill();
@@ -1293,6 +1327,8 @@ async function vData() {
               <select id="alp-feed"><option value="sip">SIP</option><option value="iex">IEX</option></select><button class="btn primary" data-act="alp-connect">Connect</button></div>
             <p class="note">Keys: Alpaca dashboard → API keys (paper or live keys both work for market data). SIP matches TradeWellX's prices; on the free plan it stops 15 minutes before now.</p>`}
           </div></section>
+
+        ${schwabPanel(d.schwab || {})}
 
         <section class="panel"><div class="hd"><h2>Financial Modeling Prep</h2><span class="dim" style="font-size:13px">Earnings: consensus, timing, S&P 500, analysts, call transcripts</span><div class="grow"></div>${d.fmp && d.fmp.connected ? '<span class="pill ok">Connected</span>' : '<span class="pill warn">Not connected</span>'}</div>
           <div class="bd">${d.fmp && d.fmp.connected ? `
@@ -1959,6 +1995,11 @@ document.addEventListener('click', async e => {
       case 'vp-step': { const r = S.vpR; if (!r) break; const dd = +el.dataset.d, i = dd === 9999 ? r.dates.length - 1 : Math.max(2, Math.min(r.dates.length - 1, r.index + dd)); S.vp.asof = i === r.dates.length - 1 ? '' : r.dates[i]; await vpLoad(); break; }
       case 'oa-load': await oaLoad($('#oa-exp').value); break;
       case 'gx-load': S.gx = { ...S.gx, source: $('#gx-src').value }; await gxLoad(); break;
+      case 'sch-save': { const k = $('#sch-key').value.trim(), sec = $('#sch-secret').value.trim(), cb = $('#sch-cb').value.trim(); if (!k || !sec || !cb) return toast('Paste the App Key, the Secret and the callback URL.'); await api('/schwab', { method: 'PUT', body: { appKey: k, appSecret: sec, callback: cb } }); toast('Saved: now log in to Schwab.'); vData(); break; }
+      case 'sch-login': { const r = await api('/schwab/authorize', { method: 'POST' }); location.assign(r.url); break; }
+      case 'sch-paste': { const u = $('#sch-url').value.trim(); if (!u) return toast('Paste the address first.'); await api('/schwab/callback', { method: 'POST', body: { url: u } }); toast('Schwab connected.'); vData(); break; }
+      case 'sch-test': { el.disabled = true; el.textContent = 'Asking Schwab…'; try { const r = await api('/schwab/test', { method: 'POST', body: { symbols: $('#sch-syms').value } }); $('#sch-out').innerHTML = schwabResult(r); } catch (e) { $('#sch-out').innerHTML = `<div class="job error">${esc(e.message)}</div>`; } el.disabled = false; el.textContent = 'Test market data'; break; }
+      case 'sch-del': if (!confirm('Remove the Schwab app and login?')) return; await api('/schwab', { method: 'DELETE' }); vData(); break;
       case 'alp-connect': { const id = $('#alp-id').value.trim(), sec = $('#alp-secret').value.trim(); if (!id || !sec) return toast('Paste the key ID and the secret.'); el.disabled = true; el.textContent = 'Checking…'; await api('/alpaca', { method: 'PUT', body: { keyId: id, secret: sec, feed: $('#alp-feed').value } }); toast('Alpaca connected.'); vData(); break; }
       case 'alp-save': await api('/alpaca', { method: 'PUT', body: { feed: $('#alp-feed2').value } }); toast('Saved.'); vData(); break;
       case 'alp-test': el.disabled = true; await api('/alpaca/test', { method: 'POST' }); toast('Alpaca answered.'); vData(); break;

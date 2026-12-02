@@ -132,6 +132,11 @@ class Market:
                if not q or q in s or q in n.upper()]
         return res[:30]
 
+    def stream_status(self):
+        """{"feed", "up", "err", "age" (seconds since the last live trade)} for the stock stream."""
+        x = self.st["stocks"]
+        return {"feed": self.feed, "up": x["up"], "err": x["err"], "age": round(time.time() - x["tick"], 1) if x["tick"] else None}
+
     def subscribe(self, symbols):
         self.subs = set(symbols)
 
@@ -306,6 +311,7 @@ class AlpacaMarket(Market):
         self.pending = {}
         self.ws = {}
         self.want = {"stocks": set(), "crypto": set()}
+        self.st = {k: {"up": False, "err": "", "tick": 0.0} for k in ("stocks", "crypto")}   # stream health, shown in the top bar
         threading.Thread(target=self._flush_loop, daemon=True).start()
         for kind in ("stocks", "crypto"):
             threading.Thread(target=self._stream_loop, args=(kind,), daemon=True).start()
@@ -555,18 +561,23 @@ class AlpacaMarket(Market):
                         raise
                     for m in json.loads(msg):
                         typ = m.get("T")
+                        if typ == "success" and m.get("msg") == "authenticated":
+                            self.st[kind].update(up=True, err="")
                         if typ == "t":
+                            self.st[kind]["tick"] = time.time()
                             ts = datetime.fromisoformat(m["t"][:26].rstrip("Z") + "+00:00").timestamp()
                             self._trade(m["S"], m["p"], m.get("s", 0), ts)
                         elif typ in ("b", "u"):
                             self._minute(m["S"], m)
                         elif typ == "error":
                             print("alpaca stream error:", m)
+                            self.st[kind].update(up=False, err=f"{m.get('code')} {m.get('msg')}")
                             if m.get("code") in (402, 404, 409):
                                 time.sleep(30)
                 backoff = 2
             except Exception as e:
                 print(f"alpaca {kind} stream: {e}; reconnecting in {backoff}s")
+                self.st[kind].update(up=False, err=self.st[kind]["err"] or str(e)[:80])
                 time.sleep(backoff)
                 backoff = min(60, backoff * 2)
             finally:
@@ -715,6 +726,10 @@ class WithFutures(Market):
 
     def is_fut(self, sym):
         return sym in FUTURES
+
+    def stream_status(self):
+        f = getattr(self.base, "stream_status", None)
+        return f() if f else None
 
     def last(self, sym):
         if self.is_fut(sym):

@@ -261,7 +261,15 @@ function onPaper({ event, account }) {
 }
 async function refreshQuotes() {
   const syms = wantedSymbols(); if (!syms.length) return;
-  try { const j = await api('quotes?symbols=' + encodeURIComponent(syms.join(','))); for (const [s, q] of Object.entries(j.quotes)) W.quotes[s] = { ...(W.quotes[s] || {}), ...q }; W.emit('quotes'); } catch { /* offline */ }
+  try { const j = await api('quotes?symbols=' + encodeURIComponent(syms.join(','))); for (const [s, q] of Object.entries(j.quotes)) W.quotes[s] = { ...(W.quotes[s] || {}), ...q }; streamPill(j.stream); W.emit('quotes'); } catch { /* offline */ }
+}
+// The data pill: the feed and whether live trades are coming in (IEX = one exchange's trades only: thin names lag the market).
+function streamPill(st) {
+  const el = $('#dataPill'); if (!el || !st) return;
+  const age = st.age, live = st.up && age != null && age < 120, mkt = (() => { const n = nyNow(), m = n.h * 60 + n.m; return m >= 240 && m < 1200; })();
+  el.textContent = `Alpaca ${st.feed}${!st.up ? ' · stream down' : live ? ' · live' : mkt ? ` · no trades ${age == null ? 'yet' : Math.round(age / 60) + 'm'}` : ''}`;
+  el.title = `${st.feed === 'iex' ? 'IEX feed: trades on the IEX exchange only (~2–3% of volume), so prices can differ from your broker. SIP (every exchange) needs Alpaca Algo Trader Plus.' : 'SIP feed: every exchange.'}${st.err ? '\nStream: ' + st.err : ''}\nQuotes are refreshed every 60 s; the chart's last bar moves with each live trade.`;
+  el.classList.toggle('ok', live || !mkt); el.classList.toggle('warn', !live && mkt);
 }
 W.refreshQuotes = refreshQuotes;
 
@@ -495,7 +503,11 @@ function quickTrade() {
   const qt = $('#quicktrade'), inp = $('#qtQty'); inp.value = W.state.qty || 1; qt.classList.toggle('hide', !W.state.quicktrade);
   inp.onchange = () => { W.state.qty = Math.max(1, +inp.value || 1); W.save(); W.emit('qty'); };
   $$('#quicktrade [data-side]').forEach(b => { b.onclick = () => W.placeOrder({ symbol: W.tab().symbol, side: b.dataset.side, qty: Math.max(1, +inp.value || 1), type: 'market', source: 'chart' }).catch(() => {}); });
-  W.on('quote', ({ s, last }) => { if (s === W.tab().symbol) { const p = fmtPrice(last, W.chart.prec); $('#qtBid').textContent = p; $('#qtAsk').textContent = p; } });
+  const show = last => { const p = last != null ? fmtPrice(last, W.chart.prec) : '—'; $('#qtBid').textContent = p; $('#qtAsk').textContent = p; };
+  const cur = () => { const s = W.tab().symbol, q = W.quotes[s]; return (q && q.last) ?? (W.chart.bars.at(-1) || {}).c; };
+  W.on('quote', ({ s, last }) => { if (s === W.tab().symbol) show(last); });
+  W.on('tab', () => setTimeout(() => show(cur()), 0));          // a new symbol: its own price, not the last symbol's
+  W.on('quotes', () => show(cur()));
   W.on('qty', () => { inp.value = W.state.qty; });
 }
 function keys() {
