@@ -432,13 +432,17 @@ export class Chart {
   drawFlow(g, pane) {
     const F = this.flow, W = this.L.plotW, bw = this.barW(), D = this.data(), n = this.count();
     const a = Math.floor(this.view.a) - 2, b = Math.ceil(this.view.b) + 2;
-    const lines = [['call', '#089981', [6, 4], 'Call wall'], ['put', '#f23645', [6, 4], 'Put wall'], ['flip', '#5b5bd6', [2, 3], 'Flip']];
+    const lines = [['call', '#089981', [6, 4], 'Call wall'], ['put', '#f23645', [6, 4], 'Put wall'], ['flip', '#5b5bd6', [2, 3], 'Flip'], ['magnet', '#d4a017', [1, 3], 'Magnet']];
+    const daily = this.tfSec >= 86400 * 0.9, ws = F.walls || [];
+    // daily (and up): each day's level spans its whole bar, joined to the next day's as a step line; intraday: 04:00 → 20:00 NY
+    const span = j => daily ? [Math.round(this.tToIdx(ws[j].t0 + 8 * 3600)) - 0.5, Math.round(this.tToIdx(ws[j].t0 + 8 * 3600)) + 0.5] : [this.tToIdx(ws[j].t0), this.tToIdx(ws[j].t1)];
     for (const [k, col, dash, name] of lines) {
       let last = null;
-      g.strokeStyle = col; g.lineWidth = 1.4; g.setLineDash(dash); g.beginPath();
-      for (const w of F.walls || []) {
-        if (w[k] == null) continue;
-        const x0 = Math.max(-10, this.idxToX(this.tToIdx(w.t0))), x1 = Math.min(W + 10, this.idxToX(this.tToIdx(w.t1))); if (x1 < 0 || x0 > W) continue;
+      g.strokeStyle = col; g.lineWidth = k === 'magnet' ? 1.2 : 1.4; g.setLineDash(dash); g.beginPath();
+      for (let j = 0; j < ws.length; j++) {
+        const w = ws[j]; if (w[k] == null) continue;
+        const [i0, i1] = span(j);
+        const x0 = Math.max(-10, this.idxToX(i0)), x1 = Math.min(W + 10, this.idxToX(i1)); if (x1 < 0 || x0 > W) continue;
         const y = Math.round(this.pY(pane, w[k])) + 0.5;
         if (last && Math.abs(last.x - x0) < 2) g.lineTo(x0, y); else g.moveTo(x0, y);
         g.lineTo(x1, y); last = { x: x1, y, v: w[k] };

@@ -44,12 +44,32 @@ let wlSel = null;
 function renderWatchlist(el) {
   el.innerHTML = '';
   el.appendChild(h(`<div class="ph"><h3>Watchlist</h3><span class="grow"></span><button class="icon-btn" data-a="add" title="Add symbol">＋</button><button class="icon-btn x" data-a="close" title="Close">✕</button></div>`));
-  el.appendChild(h(`<div class="wl-head"><span>Symbol</span><span>Last</span><span>Chg%</span></div>`));
-  const list = h('<div style="flex:1;overflow:auto"></div>'); el.appendChild(list);
-  for (const s of W.state.watchlist) list.appendChild(wlRow(s));
+  const so = W.state.wlSort || {}, ar = k => so.k === k ? (so.dir > 0 ? ' ▲' : ' ▼') : '';
+  const head = h(`<div class="wl-head"><span data-k="sym" class="wl-sort" title="Sort by symbol">Symbol${ar('sym')}</span><span data-k="last" class="wl-sort" title="Sort by price">Last${ar('last')}</span><span data-k="chg" class="wl-sort" title="Sort by % today">Chg%${ar('chg')}</span></div>`);
+  head.onclick = e => {
+    const k = e.target.closest('[data-k]')?.dataset.k; if (!k) return;
+    const cur = W.state.wlSort || {};             // click: ascending (A→Z) / descending for numbers first, again: reverse, third: your own order
+    const first = k === 'sym' ? 1 : -1;
+    W.state.wlSort = cur.k !== k ? { k, dir: first } : cur.dir === first ? { k, dir: -first } : null;
+    W.save(); renderWatchlist(el);
+  };
+  el.appendChild(head);
+  const list = h('<div id="wlList" style="flex:1;overflow:auto"></div>'); el.appendChild(list);
+  for (const s of wlOrder()) list.appendChild(wlRow(s));
   const det = h('<div class="detail" id="wlDetail"></div>'); el.appendChild(det); renderDetail();
   el.querySelector('[data-a=add]').onclick = () => openSymbolSearch('', { onPick: sym => { if (!W.state.watchlist.includes(sym)) { W.state.watchlist.push(sym); W.save(); W.resubscribe(); W.refreshQuotes(); renderWatchlist(el); } } });
   el.querySelector('[data-a=close]').onclick = () => openSide('watchlist');
+}
+function wlOrder() {
+  const so = W.state.wlSort, l = [...W.state.watchlist]; if (!so) return l;
+  const v = s => { const q = W.quotes[s] || {}; return so.k === 'sym' ? s : so.k === 'last' ? q.last : q.last != null && q.prev ? (q.last - q.prev) / q.prev : null; };
+  return l.sort((a, b) => { const x = v(a), y = v(b); if (x == null) return y == null ? 0 : 1; if (y == null) return -1; return (typeof x === 'string' ? x.localeCompare(y) : x - y) * so.dir; });
+}
+let wlSortAt = 0;
+function resortWl() {                             // keep a price / % sort in order as quotes move (at most every 3 s, rows moved, not rebuilt)
+  const so = W.state.wlSort; if (!so || so.k === 'sym' || Date.now() - wlSortAt < 3000) return; wlSortAt = Date.now();
+  const list = $('#wlList'); if (!list) return;
+  for (const s of wlOrder()) { const r = list.querySelector(`.wl-row[data-s="${CSS.escape(s)}"]`); if (r) list.appendChild(r); }
 }
 function wlRow(s) {
   const q = W.quotes[s] || {}, ch = q.last != null && q.prev ? q.last - q.prev : null, chp = ch != null ? ch / q.prev * 100 : null;
@@ -69,6 +89,7 @@ function updateWlRow(s, prevLast) {
   if (q.prev) { const ch = q.last - q.prev; const c = r.querySelector('.chg'); c.textContent = signed(ch, d); c.className = (ch >= 0 ? 'up' : 'dn') + ' chg'; const p = r.querySelector('.pc'); p.textContent = pct(ch / q.prev * 100); p.className = 'num pc ' + (ch >= 0 ? 'up' : 'dn'); }
   if (prevLast != null && prevLast !== q.last && Date.now() - (last._fl || 0) > 1200) { last._fl = Date.now(); last.classList.remove('flash-up', 'flash-dn'); void last.offsetWidth; last.classList.add(q.last > prevLast ? 'flash-up' : 'flash-dn'); }
   if (s === (wlSel || W.tab().symbol)) renderDetail();
+  resortWl();
 }
 function renderDetail() {
   const el = $('#wlDetail'); if (!el) return; const s = wlSel || W.tab().symbol, q = W.quotes[s] || {};

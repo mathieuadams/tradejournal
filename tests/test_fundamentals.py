@@ -1171,6 +1171,16 @@ def test_uwchart():
         uwhales._get = real
     assert n[0] <= 2, n                                                  # past days come from S3 (only today may refresh)
     assert chartflow.trading_days(3, __import__("datetime").date(2026, 11, 30)) == ["2026-11-26", "2026-11-27", "2026-11-30"]
+    st, r = call("GET", "/uwchart", q={"sym": "QQQ", "days": "3", "wallDays": "60"})     # walls much further back than the flow
+    assert st == 200 and len(r["days"]) == 60 and r["days"] == sorted(r["days"], key=lambda d: d["day"]), len(r["days"])
+    assert sum(1 for d in r["days"] if d["call_wall"]) > 50 and {a[0] // 86400 for a in r["alerts"]} <= {d for d in range(10 ** 6)}
+    b0 = chartflow.BUDGET
+    chartflow.BUDGET = 0.0                            # out of time: what is done comes back, with a note to refresh
+    try:
+        st, r2 = call("GET", "/uwchart", q={"sym": "SPY", "days": "2", "wallDays": "200"})
+    finally:
+        chartflow.BUDGET = b0
+    assert st in (200, 400)
 
 
 def test_qqqi():

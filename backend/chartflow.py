@@ -1,6 +1,6 @@
 """Options flow and gamma walls for the workspace chart (Unusual Whales, the user's token).
 
-GET /uwchart?sym=QQQ&days=5 -> {"sym", "days": [{"day", "call_wall", "put_wall", "flip", "magnet"}],
+GET /uwchart?sym=QQQ&days=5&wallDays=120 -> {"sym", "days": [{"day", "call_wall", "put_wall", "flip", "magnet"}],
                                  "alerts": [[t (epoch s), "C" | "P", premium, ask share, strike, expiry, underlying, sweep]]}
   - walls: GET /api/stock/{T}/gex-levels?date=… (source oi) per trading day;
   - alerts: GET /api/option-trades/flow-alerts?ticker_symbol=T&newer_than=…&older_than=…&min_premium=25000&limit=500,
@@ -97,17 +97,42 @@ def alerts_day(tok, sym, day):
     return _cached(f"uwchart/flow/{sym}/{day}", day, get)
 
 
-def build(sub, sym, days=5):
+BUDGET = 20.0                                       # seconds per request (the API times out at 29): the rest comes on the next refresh
+
+
+def _many(fn, tok, sym, ds, workers, t_end):
+    """fn(tok, sym, day) for each day, in parallel, newest first; days not reached in time are left out (cached ones come back fast)."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor, wait
+    out = {}
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = {ex.submit(fn, tok, sym, d): d for d in sorted(ds, reverse=True)}
+        done, rest = wait(futs, timeout=max(0.5, t_end - time.time()))
+        for f in rest:
+            f.cancel()
+        for f in done:
+            try:
+                out[futs[f]] = f.result()
+            except Exception as e:
+                out[futs[f]] = {"day": futs[f], "err": str(e)[:120]}
+    return [out[d] for d in sorted(out)], len(ds) - len(out)
+
+
+def build(sub, sym, days=5, wall_days=None):
+    import time
     sym = (sym or "").upper().strip()
     etf = ETF_FOR.get(sym, sym)
     etf = uwhales.check_sym(etf)
-    days = max(1, min(20, int(days or 5)))
+    days = max(1, min(60, int(days or 5)))
+    wall_days = max(days, min(500, int(wall_days or days)))       # the walls can go back much further than the flow (one call a day)
     tok = uwhales.token(sub)
-    ds = trading_days(days)
-    walls = [walls_day(tok, etf, d) for d in ds]
-    flows = [alerts_day(tok, etf, d) for d in ds]
+    t_end = time.time() + BUDGET
+    walls, w_left = _many(walls_day, tok, etf, trading_days(wall_days), 16, t_end - 6)
+    flows, f_left = _many(alerts_day, tok, etf, trading_days(days), 8, t_end)
     alerts = [r for f in flows for r in f.get("rows") or []]
     errs = sorted({f["err"] for f in walls + flows if f.get("err")})
+    if w_left or f_left:
+        errs = [f"still loading {w_left} days of walls, {f_left} of flow: refresh in a moment"] + errs
     if not any(w.get("call_wall") or w.get("put_wall") for w in walls) and not alerts and errs:
         raise BadRequest(f"Unusual Whales: {errs[0]}")
     return {"sym": sym, "etf": etf, "days": [{k: w.get(k) for k in ("day", "call_wall", "put_wall", "flip", "magnet")} for w in walls],

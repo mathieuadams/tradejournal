@@ -158,6 +158,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .wl-head { height: 28px; font-size: 11px; color: var(--dim); border-bottom: 1px solid var(--line); }
 .wl-head span:not(:first-child), .wl-row span:not(:first-child) { text-align: right; }
 .wl-row { height: 46px; cursor: pointer; position: relative; }
+.wl-sort { cursor: pointer; user-select: none; }
+.wl-sort:hover { color: var(--text, #fff); }
 .wl-row:hover { background: var(--hover); }
 .wl-row.on { background: var(--panel2); box-shadow: inset 2px 0 0 var(--accent); }
 .wl-row b { display: block; font-size: 13px; }

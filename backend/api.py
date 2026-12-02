@@ -282,9 +282,10 @@ def uwchart_view(sub, claims, body, q):
     import chartflow
     try:
         days = int(q.get("days") or 5)
+        wall_days = int(q.get("wallDays") or days)
     except ValueError:
         raise BadRequest("days: a number.")
-    return chartflow.build(sub, q.get("sym") or "QQQ", days)
+    return chartflow.build(sub, q.get("sym") or "QQQ", days, wall_days)
 
 
 @route("GET", "/gamma")
