@@ -19,6 +19,9 @@ async function qiLoad(keep) {
 const QI_GROUPS = [
   ['Money', [['start', 'Starting account ($)', 1000], ['from', 'From', null], ['addMonthly', 'Add each month ($)', 100], ['adds', 'One-off adds (date:amount, …)', 'text'],
     ['dist', 'Distribution (% a year, 0 = reinvest)', 0.5]]],
+  ['Market filter (off = the strategy as is)', [['regime', 'Filter', [['off', 'Off'], ['ema', 'On: index ETF vs its EMAs']]], ['emaFast', 'Fast EMA', 1], ['emaSlow', 'Slow EMA', 10],
+    ['defWhen', 'Defensive when the close is below', [['both', 'both EMAs'], ['slow', 'the slow EMA'], ['fast', 'the fast EMA'], ['either', 'either EMA']]],
+    ['confirm', 'For (sessions in a row)', 1], ['defCover', 'Defensive: covered calls on (% of the ETF)', 10]]],
   ['Account (what sold puts need on the side)', [['acct', 'Account', [['cash', 'Cash / IRA: each put secured by its full strike'], ['margin', 'Margin (Reg T): ~20% of the stock, 15% for SPY / QQQ']]],
     ['putCash', 'Cash kept for the stock puts (% of the account)', 5]]],
   ['Rotation', [['topN', 'Hold the top', 1], ['lookback', 'Ranked on the last (sessions)', 1], ['every', 'Rebalance', [['quarter', 'Every quarter'], ['month', 'Every month']]],
@@ -96,6 +99,8 @@ function qiResult(r) {
     ${st.mix ? `<div class="bd dim" style="font-size:12px">Baseline: half SPY, half QQQI, all distributions reinvested (dividend-adjusted prices), back to 50 / 50 each month, the same money in. QQQI trades since ${esc(r.mixSince || 'Jan 2024')}: before that its half is QQQ.</div>` : ''}
     <div class="bd">Money in ${qm(st.strategy.contributed)}${st.strategy.dist ? ` · distributions paid ${qm(st.strategy.dist)}` : ''} · ${cl.n} options sold (${cl.stock} on stocks, ${cl.qqq} on ${E}${cl.puts ? `, ${cl.puts} of them puts` : ''})${r.interest ? ` · interest on cash ${qm(r.interest)}` : ''}${r.borrow ? ` · shorts P/L <span class="${cls(r.shortPl)}">${money(r.shortPl)}</span>, borrowing ${qm(r.borrow)}` : ''} · ${cl.expiredWorthless} expired worthless · option P/L <span class="${cls(cl.pl)}">${money(cl.pl)}</span> (stocks ${money(cl.plStock)}, ${E} ${money(cl.plQqq)}) · monthly capture vs ${E}: <b>${cap.up == null ? '—' : Math.round(cap.up * 100) + '%'}</b> up, <b>${cap.down == null ? '—' : Math.round(cap.down * 100) + '%'}</b> down</div>
     ${r.collateral && r.collateral.cashAvg != null ? `<div class="bd">Collateral (${r.cfg.acct === 'margin' ? 'margin account, Reg T minimums' : 'cash account: full strike per put'}): cash on the side <b>${pc(r.collateral.cashAvg)}</b> of the account on average · the open puts needed <b>${pc(r.collateral.needAvg)}</b> on average, <b>${pc(r.collateral.needMax)}</b> at most · ${r.collateral.marginCalls ? `<span class="loss">${r.collateral.marginCalls} days with a margin call (holdings sold to meet it)</span>` : 'no margin call'} · ${r.collateral.skipped ? `${r.collateral.skipped} puts not sold for lack of collateral` : 'every put had its collateral'}</div>` : ''}
+    ${r.regime ? `<div class="bd">Market filter: defensive <b>${pc(r.regime.defDays / r.regime.days)}</b> of the days (in ${E} with covered calls), ${r.regime.log.length} switches${r.regime.log.length ? ` · last: ${esc(r.regime.log[r.regime.log.length - 1].to)} on ${esc(r.regime.log[r.regime.log.length - 1].date)}` : ''}
+      <details><summary class="dim">the switches</summary><div class="dim mono" style="font-size:11.5px;line-height:1.6">${r.regime.log.slice().reverse().map(x => `${esc(x.date)} → ${esc(x.to)} (${x.px})`).join('<br>')}</div></details></div>` : ''}
     ${chart}</section>` + todayHtml + contrib + rb + yrs + trd;
 }
 
@@ -130,7 +135,7 @@ function qiCsv() {
 document.addEventListener('change', e => {
   const k = e.target.dataset && e.target.dataset.qi; if (!k || !S.qi.cfg) return;
   const c = S.qi.cfg;
-  c[k] = k === 'whole' ? (e.target.checked ? 1 : 0) : ['from', 'adds', 'mode', 'every', 'park', 'stockOpt', 'qqqOpt', 'index', 'acct'].includes(k) ? e.target.value : +e.target.value;
+  c[k] = k === 'whole' ? (e.target.checked ? 1 : 0) : ['from', 'adds', 'mode', 'every', 'park', 'stockOpt', 'qqqOpt', 'index', 'acct', 'regime', 'defWhen'].includes(k) ? e.target.value : +e.target.value;
   if (k === 'mode' || k === 'index') $('#sw-body').innerHTML = qiHtml();
 });
 document.addEventListener('change', e => {

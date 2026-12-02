@@ -37,6 +37,12 @@ Shorts ("rot", margin account only): the bottom `shortN` of the same ranking sol
 `shortPct` % of the account in all, rebalanced with the longs (names leaving the bottom bought back). Reg T: the
 proceeds stay in cash and 50% more is set aside (150% of the short value); below 130% the longs are sold to meet the
 call. Borrowing costs `borrowBps` a year on the short value; the dividends are paid (adjusted prices).
+Market filter (`regime` = "ema", off by default — the strategy is unchanged without it): the index ETF's close
+against its `emaFast` and `emaSlow` EMAs (yesterday's close, acted on today). Defensive when it is below the slow one,
+the fast one, both or either (`defWhen`), for `confirm` sessions in a row; back to normal the same way. Defensive:
+everything goes into the index ETF with covered calls on `defCover` % of it (the QQQ option settings: delta or the
+tranches); the rotation, the stock options, the puts and the shorts are closed and paused. Normal: the strategy as set,
+the rotation rebuilt at once.
 Money in: `start`, then `addMonthly` at each month start and the one-off `adds` ("2020-03-16:25000, …"); it buys
 the current holdings (QQQ in "qqq"). Money out: `dist` % a year, monthly (0 = all reinvested).
 Returns are time-weighted (units, like a fund's NAV), so adding money doesn't count as performance; QQQ buy-and-hold
@@ -56,7 +62,8 @@ DEFAULT = {"mode": "qqq", "start": 100000.0, "from": "2012-01-01", "addMonthly":
            "ivMult": 1.0, "skew": 0.4, "spread": 2.0, "split": 0.6,
            "maxContracts": 200, "maxPerStock": 5000000.0, "park": "SPY",
            "stockOpt": "call", "stockDelta": 0.0, "qqqOpt": "call", "qqqDelta": 0.0, "index": "ndx",
-           "acct": "cash", "putCash": 30.0, "shortN": 0, "shortPct": 20.0, "borrowBps": 50.0}
+           "acct": "cash", "putCash": 30.0, "shortN": 0, "shortPct": 20.0, "borrowBps": 50.0,
+           "regime": "off", "emaFast": 20, "emaSlow": 200, "defWhen": "both", "defCover": 100.0, "confirm": 1}
 INDEX = {"ndx": {"etf": "QQQ", "name": "Nasdaq-100", "now": "nasdaq-constituent", "hist": "historical-nasdaq-constituent",
                  "vol": (("^VXN", 1.0, "VXN (Nasdaq-100 volatility index)"), ("^VIX", 1.2, "VIX × 1.2 (no VXN history)"))},
          "spx": {"etf": "SPY", "name": "S&P 500", "now": "sp500-constituent", "hist": "historical-sp500-constituent",
@@ -87,7 +94,10 @@ def clean(cfg):
            "qqqOpt": "put" if c.get("qqqOpt") == "put" else "call", "qqqDelta": f("qqqDelta", 0, 0.6),
            "index": "spx" if c.get("index") == "spx" else "ndx",
            "acct": "margin" if c.get("acct") == "margin" else "cash", "putCash": f("putCash", 0, 100),
-           "shortN": int(f("shortN", 0, 100)), "shortPct": f("shortPct", 0, 100), "borrowBps": f("borrowBps", 0, 5000)}
+           "shortN": int(f("shortN", 0, 100)), "shortPct": f("shortPct", 0, 100), "borrowBps": f("borrowBps", 0, 5000),
+           "regime": "ema" if c.get("regime") == "ema" else "off", "emaFast": int(f("emaFast", 2, 400)), "emaSlow": int(f("emaSlow", 5, 400)),
+           "defWhen": c.get("defWhen") if c.get("defWhen") in ("slow", "fast", "both", "either") else "both",
+           "defCover": f("defCover", 0, 100), "confirm": int(f("confirm", 1, 20))}
     try:
         out["from"] = date.fromisoformat(str(c["from"])[:10]).isoformat()
     except ValueError:
@@ -459,7 +469,7 @@ def run(c, data):
         """Cash kept: for the puts `putCash` % of the account, or what the open puts need if more; for the shorts 150% of
         their value (the proceeds + 50%)."""
         r = 1.5 * short_val(d) if shorts_on else 0.0
-        if not puts_on:
+        if not puts_on or defensive:
             return r
         q_need = (c["cover"] / 100 * (1.0 if c["acct"] == "cash" else 0.2)) if c["qqqOpt"] == "put" else 0.0   # what the index puts take
         return r + max((c["putCash"] / 100 + q_need) * max(0.0, nav_of(d)), req_total(d))
@@ -476,7 +486,7 @@ def run(c, data):
         per stock, the rest in the parking asset (SPY / QQQI / QQQ; or left in cash)."""
         if amount <= 0:
             return
-        if not rot:
+        if not rot or defensive:
             buy("QQQ", amount, d)
             return
         names = [s for s in hold if s != PARK and hold[s] > 0 and px_of(s, d)]
@@ -560,9 +570,53 @@ def run(c, data):
         rebal_log.append({"date": d, "in": [s for s in top if s not in out_ and s not in (rebal_log[-1]["top"] if rebal_log else [])],
                           "out": out_, "top": top, "short": bottom})
 
+    ema_f, ema_s = {}, {}
+    if c["regime"] == "ema":
+        af, as_ = 2 / (c["emaFast"] + 1), 2 / (c["emaSlow"] + 1)
+        ef = es = None
+        for dd in allq:
+            x = q[dd]
+            ef = x if ef is None else ef + af * (x - ef)
+            es = x if es is None else es + as_ * (x - es)
+            ema_f[dd], ema_s[dd] = ef, es
+    defensive, streak, regime_log, def_days = False, 0, [], 0
+
+    def wants_def(dd):
+        """Yesterday's close against its EMAs: defensive?"""
+        x = q.get(dd)
+        if x is None or dd not in ema_f:
+            return False
+        bf, bs = x < ema_f[dd], x < ema_s[dd]
+        return {"slow": bs, "fast": bf, "both": bf and bs, "either": bf or bs}[c["defWhen"]]
+
+    def go_defensive(d):
+        nonlocal cash
+        for l in list(legs):                            # every option closed (the index calls are written again below)
+            cash -= close_leg(l, d, "market filter")
+        for s2 in [s2 for s2 in hold if s2 != "QQQ"]:   # stocks, parking, shorts out
+            trade(s2, -hold[s2], d)
+
+    def go_normal(d, i):
+        nonlocal cash
+        for l in list(legs):
+            cash -= close_leg(l, d, "market filter")
+        if rot and "QQQ" in hold and PARK != "QQQ":
+            trade("QQQ", -hold["QQQ"], d)
+        if rot:
+            rebalance(d, i)
+
     prev_m = None
     for i, d in enumerate(days):
         S = px_of("QQQ", d)
+        if c["regime"] == "ema" and i > 0:              # the market filter, on yesterday's close
+            w_def = wants_def(allq[qi[d] - 1])
+            streak = streak + 1 if w_def != defensive else 0
+            if streak >= c["confirm"]:
+                defensive, streak = w_def, 0
+                regime_log.append({"date": d, "to": "defensive" if defensive else "normal", "px": round(S, 2)})
+                go_defensive(d) if defensive else go_normal(d, i)
+        if defensive:
+            def_days += 1
         if rot:
             for s in hold:
                 px_of(s, d)
@@ -590,7 +644,7 @@ def run(c, data):
             cash -= pay
             dist_paid += pay
         # rotation
-        if rot and (i == 0 or (new_m and (c["every"] == "month" or int(d[5:7]) in (1, 4, 7, 10)))):
+        if rot and not defensive and (i == 0 or (new_m and (c["every"] == "month" or int(d[5:7]) in (1, 4, 7, 10)))):
             rebalance(d, i)
         if cash > 0:                                    # cash earns the T-bill rate
             it = cash * TBILL.get(int(d[:4]), 3.0) / 100 / 252
@@ -616,7 +670,7 @@ def run(c, data):
                 cash -= close_leg(l, d, why)
         if i < len(days) - 1:
             covered = 0.0
-            if rot and c["stockCalls"]:
+            if rot and c["stockCalls"] and not defensive:
                 for s, n in list(hold.items()):
                     if s == PARK:
                         continue
@@ -641,11 +695,12 @@ def run(c, data):
                         if lots >= 1:
                             cash += sell_leg(s, d, Su, K, lots, iv0, put)
                 covered = sum(px_of(l["u"], d) * 100 * l["n"] for l in legs if l["u"] != "QQQ" and not l.get("put"))
-            if c["cover"] > 0 and not any(l["u"] == "QQQ" for l in legs):
+            cov = c["defCover"] if defensive else c["cover"]
+            if cov > 0 and not any(l["u"] == "QQQ" for l in legs):
                 nav = nav_of(d)
-                put = c["qqqOpt"] == "put"
+                put = c["qqqOpt"] == "put" and not defensive
                 # calls: on the holdings not already covered; puts: secured by the cash kept for them (cover % of the account)
-                room = c["cover"] / 100 * nav if put else max(0.0, min(c["cover"] / 100 * nav, nav - covered))
+                room = cov / 100 * nav if put else max(0.0, min(cov / 100 * nav, nav - covered))
                 T = (expiry(d) - date.fromisoformat(d)).days / 365
                 if c["qqqDelta"]:
                     ks = [(round(strike_for_delta(S, T, qvol(d) * c["ivMult"], c["qqqDelta"], put)), 1.0)]
@@ -706,6 +761,7 @@ def run(c, data):
         opt_pl[t["u"]] = opt_pl.get(t["u"], 0.0) + t["pl"]
     return {"curve": curve, "trades": trades, "legs": legs, "income": income, "dist": dist_paid, "contributed": contributed,
             "contrib": {k: (round(v, 2), round(opt_pl.get(k, 0.0), 2)) for k, v in contrib.items()}, "park": PARK, "interest": round(interest, 2), "borrow": round(borrow, 2),
+            "regime": {"log": regime_log, "defDays": def_days, "days": len(days)} if c["regime"] == "ema" else None,
             "shortPl": round(sum(v for k, v in contrib.items() if k in sbasis), 2),
             "collateral": {"marginCalls": margin_calls, "skipped": skipped, "cashAvg": round(sum(x[0] for x in coll) / len(coll), 4) if coll else None,
                            "needAvg": round(sum(x[1] for x in coll) / len(coll), 4) if coll else None,
@@ -853,7 +909,7 @@ def result(c, data, r):
     note = " ".join([r["note"]] + warn).strip()
     return {"cfg": c, "from": cv[0][0], "to": cv[-1][0], "split": split, "volSrc": data["_vsrc"], "note": note, "stats": st,
             "capture": _capture(cv, u, bu),
-            "interest": r["interest"], "collateral": r["collateral"], "borrow": r["borrow"], "shortPl": r["shortPl"], "calls": {"n": len(t), "puts": sum(1 for x in t if x.get("type") == "put"), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
+            "interest": r["interest"], "regime": r["regime"], "collateral": r["collateral"], "borrow": r["borrow"], "shortPl": r["shortPl"], "calls": {"n": len(t), "puts": sum(1 for x in t if x.get("type") == "put"), "stock": sum(1 for x in t if x["u"] != "QQQ"), "qqq": sum(1 for x in t if x["u"] == "QQQ"),
                       "expiredWorthless": sum(1 for x in t if x["why"] == "expiry" and x["paid"] == 0),
                       "pl": round(sum(x["pl"] for x in t), 2), "plStock": round(sum(x["pl"] for x in t if x["u"] != "QQQ"), 2),
                       "plQqq": round(sum(x["pl"] for x in t if x["u"] == "QQQ"), 2)},
@@ -885,8 +941,11 @@ SPACE = {"topN": [10, 15, 20, 25, 30, 40], "lookback": [21, 42, 63, 126, 189, 25
          "stockCalls": [0, 1], "stockOtm": [2, 3, 5, 8, 10, 15], "cover": [0, 25, 50, 75, 100], "otm1": [0, 1, 2, 3, 5],
          "otm2": [2, 3, 4.5, 6, 8], "w1": [0, 50, 100], "dte": [30, 45, 60], "rollDte": [0, 7, 14, 21], "take": [0, 50, 75],
          "testPct": [0, 2, 5], "stockOpt": ["call", "put"], "stockDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3],
-         "qqqOpt": ["call", "put"], "qqqDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3], "shortN": [0, 5, 10, 20], "shortPct": [10, 20, 30, 50]}
-QQQ_KEYS = ("cover", "otm1", "otm2", "w1", "dte", "rollDte", "take", "testPct", "qqqOpt", "qqqDelta")
+         "qqqOpt": ["call", "put"], "qqqDelta": [0, 0.1, 0.15, 0.2, 0.25, 0.3], "shortN": [0, 5, 10, 20], "shortPct": [10, 20, 30, 50],
+         "regime": ["off", "ema"], "emaFast": [10, 20, 50], "emaSlow": [100, 150, 200], "defWhen": ["slow", "fast", "both", "either"],
+         "defCover": [0, 50, 100], "confirm": [1, 3, 5]}
+QQQ_KEYS = ("cover", "otm1", "otm2", "w1", "dte", "rollDte", "take", "testPct", "qqqOpt", "qqqDelta",
+            "regime", "emaFast", "emaSlow", "defWhen", "defCover", "confirm")
 
 
 def _pkey(p):

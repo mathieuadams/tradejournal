@@ -1290,6 +1290,31 @@ def test_qqqi():
     assert abs((last[1] - last[4]) - (stock + rr["interest"] - rr["borrow"])) < 5, (last[1] - last[4], stock, rr["interest"], rr["borrow"])
     nc = qqqi.run(qqqi.clean({**c, "acct": "cash"}), data)
     assert not any(n < 0 for n in nc["hold"].values())                    # no shorts in a cash account
+    # the market filter: off = the strategy unchanged; on = defensive spells in the index ETF with covered calls only
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("qqqi_old", "/tmp/qqqi_before_regime.py") if __import__("os").path.exists("/tmp/qqqi_before_regime.py") else None
+    base_ = {"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "cover": 20, "qqqOpt": "put", "stockOpt": "put", "stockDelta": 0.2,
+             "acct": "margin", "costBps": 0, "spread": 0}
+    c0 = qqqi.clean(base_)
+    data = qqqi.load(SUB, c0)
+    r_off = qqqi.run(c0, data)
+    if spec:
+        old_m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(old_m)
+        r_old = old_m.run(old_m.clean(base_), data)
+        assert abs(r_old["curve"][-1][1] - r_off["curve"][-1][1]) < 1e-6        # filter off: the same account to the cent
+    c1 = qqqi.clean({**base_, "regime": "ema", "emaFast": 20, "emaSlow": 200, "defWhen": "either", "defCover": 100})
+    r_on = qqqi.run(c1, data)
+    g = r_on["regime"]
+    assert g and g["defDays"] > 20 and len(g["log"]) >= 2 and g["log"][0]["to"] == "defensive", g
+    spells = [(x["date"], (g["log"] + [{"date": "9999"}])[k + 1]["date"]) for k, x in enumerate(g["log"]) if x["to"] == "defensive"]
+    during = [t for t in r_on["trades"] if any(a <= t["open"] < b for a, b in spells)]
+    assert during and all(t["u"] == "QQQ" and t["type"] == "call" for t in during), during[:3]
+    last = r_on["curve"][-1]
+    stock = sum(v[0] for k, v in r_on["contrib"].items())
+    opt = sum(t["pl"] for t in r_on["trades"]) + sum(l["prem"] * 100 * l["n"] for l in r_on["legs"])
+    liab = last[1] - (sum(n * (data["QQQ"] if s_ == "QQQ" else data.get("_park") if s_ == "_P" else data[s_]).get(last[0], 0) for s_, n in r_on["hold"].items()) + r_on["cash"])
+    assert abs((last[1] - last[4]) - (stock + opt + liab + r_on["interest"] - r_on["borrow"])) < 5
     capd = run({"mode": "rot", "from": "2016-01-01", "topN": 10, "start": 1000000, "maxPerStock": 50000, "maxContracts": 1, "park": "SPY"})
     tb = qqqi._tbill_joined({"2024-01-03": 100.0}, {"2023-12-28": 1, "2023-12-29": 1, "2024-01-03": 1})
     assert tb["2023-12-29"] < 100 and tb["2023-12-28"] < tb["2023-12-29"]                 # T-bills before the fund
