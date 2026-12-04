@@ -1145,6 +1145,54 @@ def test_gaprun():
     assert te["A"]["n"] and te["D"]["n"] and te["A"]["end5"] > te["D"]["end5"], te
 
 
+def test_diag():
+    import diag
+    from datetime import date, timedelta
+    # the option mechanics on a made-up steady rise: the long call gains, the weeklies are sold and mostly kept
+    b, p, d = [], 100.0, date(2020, 1, 1)
+    while len(b) < 400:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            c = p * (1.003 + (0.01 if len(b) % 3 == 0 else -0.006))
+            b.append([d.isoformat(), p, max(p, c) * 1.004, min(p, c) * 0.996, c, 1e6])
+            p = c
+    cf = [{"d": x[0], "c": x[4], "red": False, "ema": 0, "colorFlip": i == 200, "fvgFlip": i == 200} for i, x in enumerate(b)]
+    c = diag.clean({"from": "2020-01-01"})
+    ts = diag.backtest(c, b, cf)
+    t = ts[0]
+    assert t["entry"] == b[200][0] and t["shorts"] >= 6 and t["won"] >= 1 and t["longEnd"] > t["debit"] and t["pnl"] > 0 and t["why"] == "expiration", t
+    assert date.fromisoformat(t["exp"]).weekday() == 4 and 40 <= (date.fromisoformat(t["exp"]) - date.fromisoformat(t["entry"])).days <= 80
+    assert all(l[2] >= t["K"] for l in t["log"])                         # the short strikes stay above the long
+    # the signal exit: closed at the first red candle (or bearish FVG / no bullish FVG), short bought back too
+    cf2 = [dict(x, red=(i == 230), bullA=True, bearA=False) for i, x in enumerate(cf)]
+    te = diag.backtest(c, b, cf2)[0]
+    assert te["exit"] == b[230][0] and te["why"] == "red candle" and te["longEnd"] > 0, te
+    cf3 = [dict(x, bullA=(i < 215), bearA=False, red=False) for i, x in enumerate(cf)]
+    assert diag.backtest(c, b, cf3)[0]["why"] == "no bullish FVG" and diag.backtest(c, b, cf3)[0]["exit"] == b[215][0]
+    assert diag.backtest({**c, "exit": "expiry"}, b, cf2)[0]["why"] == "expiration"
+    cf4 = [dict(x, bullA=True, bearA=(200 <= i <= 206)) for i, x in enumerate(cf)]     # a bearish FVG still active at the signal: no entry
+    assert not diag.backtest(c, b, cf4)
+    # with take = 0 the shorts are never bought back early
+    t0 = diag.backtest({**c, "take": 0.0}, b, cf)[0]
+    assert not any(l[1] == "take" for l in t0["log"])
+    # the weekly: the closest Friday at least N days away, never after the long's expiry
+    assert diag.weekly(date(2026, 12, 1), 3, date(2027, 1, 15)) == date(2026, 12, 4)
+    assert diag.weekly(date(2026, 12, 3), 3, date(2027, 1, 15)) == date(2026, 12, 11)
+    assert diag.weekly(date(2027, 1, 13), 3, date(2027, 1, 15)) is None and diag.weekly(date(2027, 1, 12), 3, date(2027, 1, 15)) == date(2027, 1, 15)
+    # the whole run through the API (fake Alpaca prices), symbols cleaned
+    call("PUT", "/alpaca", {"keyId": "PK" + "A" * 18, "secret": "s" * 30})
+    st, r = call("POST", "/diag", {"cfg": {"symbols": "aapl, NVDA;BTC/USD,aapl", "from": "2019-01-01"}})
+    assert st == 200, r
+    st, v = call("GET", "/diag")
+    assert v["job"]["status"] == "done", v["job"]
+    res = v["res"]
+    assert res["cfg"]["symbols"] == "AAPL,NVDA" and {x["sym"] for x in res["today"]} == {"AAPL", "NVDA"}, (res["missing"], [x["sym"] for x in res["today"]])
+    assert all(x["color"] in ("green", "lightgreen", "yellow", "red", "darkred") and -100 <= x["conf"] <= 100 for x in res["today"])
+    assert res["stats"]["n"] == sum(x["n"] for x in res["bySym"])
+    for t in res["trades"]:
+        assert t["entry"] >= "2019-01-01" and t["debit"] > 0 and t["sym"] in ("AAPL", "NVDA")
+
+
 def test_schwab():
     import schwab
     calls = []

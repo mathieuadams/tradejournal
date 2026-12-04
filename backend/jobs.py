@@ -188,6 +188,10 @@ def handler(event, ctx=None):
             import gaprun
             gaprun.run_job(sub, prog, dl, p.get("on") or "end5")
             set_status(sub, name, status="done", msg="Gap & run done.")
+        elif job == "diagrun":                          # Confidence diagonal: the watchlist backtest
+            import diag
+            diag.run_job(sub, prog, dl)
+            set_status(sub, name, status="done", msg="Confidence diagonal: done.")
         elif job == "qqqirun":                          # QQQ income: one run
             import qqqi
             qqqi.run_job(sub, prog, dl)

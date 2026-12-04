@@ -810,6 +810,18 @@ def ivc_run(sub, claims, body, q):
     return ivcrush.run_start(sub, body.get("cfg") or {})
 
 
+@route("GET", "/diag")
+def diag_view(sub, claims, body, q):
+    import diag
+    return diag.view(sub)
+
+
+@route("POST", "/diag")
+def diag_run(sub, claims, body, q):
+    import diag
+    return diag.run_start(sub, (body or {}).get("cfg") or {})
+
+
 @route("GET", "/qqqi")
 def qqqi_view(sub, claims, body, q):
     import qqqi

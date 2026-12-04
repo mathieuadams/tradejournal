@@ -2294,34 +2294,243 @@ if bearOBs.size() > 0
             bearOBs.remove(i)
 `, { aliases: 'smc ict bos choch order blocks market structure eqh eql' }),
 
-S('fvg', 'Fair Value Gaps', 'SMC / ICT', 'Three-candle imbalances, removed once price fills them.', `
+S('tosconf', 'TOS Confidence (VWAP Volume ADR FVG)', 'Signals', 'The thinkorswim VwapVolumeADRFVG study: confidence -100..+100 colors the candles (inertia regime, HVC, anchored VWAP, FVG memory, SPY + sector ETF); ENTER marks the Confidence diagonal signal.', `
+indicator("VWAP Volume ADR FVG (TOS)", "VVAF", overlay = true, max_lines_count = 500, max_labels_count = 5)
+lenMa   = input.int(21, "length ma")
+factor  = input.float(3, "factor")
+n1      = input.int(70, "n1")
+n2      = input.int(40, "n2")
+n3      = input.int(20, "n3")
+fvgTf   = input.timeframe("D", "fvg agg")
+showKB  = input.bool(false, "Show Keltner bands")
+showHVC = input.bool(false, "Show HVC")
+showHVB = input.bool(false, "Show HV bands")
+showAV  = input.bool(false, "Show anchored VWAP")
+showFVG = input.bool(true, "Show FVG")
+colorBy = input.bool(true, "Color candles by confidence")
+showLbl = input.bool(true, "Show confidence label")
+showSig = input.bool(true, "Show diagonal entry signals")
+win     = input.int(5, "Signal window (bars)", minval = 1)
+
+// ---------- EMA + Keltner (TOS Avg / bands) ----------
+avg = ta.ema(close, lenMa)
+sh  = factor * ta.ema(ta.tr(true), lenMa)
+plot(avg, "Avg", color.rgb(0, 200, 230), 2)
+plot(showKB ? avg + sh : na, "Upper band", color.gray)
+plot(showKB ? avg - sh : na, "Lower band", color.gray)
+
+// ---------- helpers (run on the daily series with request.security) ----------
+rising(n) =>
+    i = ta.linreg(close, n, 0)                      // TOS inertiaTS; TL_Bull/TL_Bear only add a constant
+    i > i[1]
+
+regime() =>
+    u1 = rising(n1)
+    u2 = rising(n2)
+    u3 = rising(n3)
+    aP = u1 and u2 and u3
+    aN = not u1 and not u2 and not u3
+    iY = not aP and not aN
+    [aP, aN, iY, aP[1], aN[1], iY[1]]
+
+regPts(aP, aN, iY, pP, pN, pY, gc) =>
+    pN and iY ? 2.0 : pY and aP ? 1.5 : aP and pP ? gc : iY and pY ? 0.5 : aN and pN ? -2.0 : pN and aP ? 1.5 : pY and aN ? -2.0 : pP and iY ? -1.0 : 0.0
+
+hvc() =>
+    adr = 100 * (math.sum(high / low, 21) / 20 - 1)
+    isHV = volume == ta.highest(volume, 21)
+    var float c0 = na
+    var float up = na
+    var float dn = na
+    if isHV[1]
+        c0 := close[1]
+        up := close[1] * (1 + adr[1] / 100)
+        dn := close[1] * (1 - adr[1] * 0.618 / 100)
+    [c0, up, dn]
+
+fvgMem() =>
+    thr  = 0.33 * ta.sma(ta.tr(true), 20)
+    bear = low[2] - high > 0 and low[2] - high > thr
+    bull = low - high[2] > 0 and low - high[2] > thr
+    var float bt = na
+    var float bb = na
+    var float ut = na
+    var float ub = na
+    if bear
+        bt := low[2]
+        bb := high
+    else if close > bt
+        bt := na
+        bb := na
+    if bull
+        ut := low
+        ub := high[2]
+    else if close < ub
+        ut := na
+        ub := na
+    [bt, bb, ut, ub]
+
+etfConf() =>
+    [aP, aN, iY, pP, pN, pY] = regime()
+    reg = regPts(aP, aN, iY, pP, pN, pY, 2.0)
+    [h, u_, d_] = hvc()
+    hvP = close > h ? 1.0 : math.abs(close / h - 1) <= 0.015 ? 2.0 : -2.0
+    thr  = 0.33 * ta.sma(ta.tr(true), 20)
+    bear = low[2] - high > 0 and low[2] - high > thr
+    bull = low - high[2] > 0 and low - high[2] > thr
+    fvP = bull ? 3.0 : not bull and not bear ? 0.5 : 0.0
+    math.round(100 * math.max(0, math.min(7, reg + hvP + fvP)) / 7)
+
+// ---------- sector ETF ----------
+t = "," + syminfo.ticker + ","
+sec = str.contains(",AAPL,MSFT,NVDA,AVGO,CRM,ADBE,AMD,INTC,CSCO,TXN,QCOM,ORCL,MU,NOW,PANW,LRCX,KLAC,AMAT,APP,DDOG,", t) ? "XLK" :
+      str.contains(",AMZN,TSLA,HD,MCD,NKE,LOW,SBUX,TJX,BKNG,TGT,MAR,GM,F,ROST,EBAY,", t) ? "XLY" :
+      str.contains(",NEE,DUK,SO,D,AEP,EXC,XEL,SRE,ED,WEC,PEG,EIX,PNW,", t) ? "XLU" :
+      str.contains(",LLY,UNH,JNJ,MRK,TMO,ABT,ABBV,MDT,BMY,PFE,DHR,GILD,AMGN,ISRG,ZTS,SYK,HUM,CVS,", t) ? "XLV" :
+      str.contains(",LIN,APD,SHW,ECL,NEM,NUE,FCX,DOW,DD,MLM,VMC,ALB,NTR,BLL,IP,CF,FMC,", t) ? "XLB" :
+      str.contains(",JPM,BAC,WFC,GS,MS,BLK,AXP,C,SCHW,CME,PNC,USB,CB,AIG,BK,TFC,", t) ? "XLF" : "SPY"
+spyC = nz(request.security("SPY", "D", etfConf()))
+secC = nz(request.security(sec, "D", etfConf()))
+
+// ---------- current symbol ----------
+[aP, aN, iY, pP, pN, pY] = request.security(syminfo.tickerid, "D", regime())
+[HVC, HVup, HVdn] = request.security(syminfo.tickerid, "D", hvc())
+[bearTop, bearBot, bullUp, bullLo] = request.security(syminfo.tickerid, fvgTf, fvgMem())
+
+plot(showHVC ? HVC : na, "Daily HVC", color.aqua, 2)
+plot(showHVB ? HVup : na, "HV up", color.aqua, 1, plot.style_circles)
+plot(showHVB ? HVdn : na, "HV down", color.aqua, 1, plot.style_circles)
+
+// anchored VWAP, reset when the HVC changes
+var float vs = 0.0
+var float tp = 0.0
+if HVC != HVC[1] or bar_index == 0
+    vs := volume
+    tp := hlc3 * volume
+else
+    vs += volume
+    tp += hlc3 * volume
+vwapA = tp / math.max(1, vs)
+plot(showAV ? vwapA : na, "Anchored VWAP", color.yellow, 2)
+
+// FVG memory lines (TOS horizontal levels; old ones stay)
+var line l1 = na
+var line l2 = na
+var line l3 = na
+var line l4 = na
+if showFVG
+    if not na(bearTop) and (bearTop != bearTop[1] or bearBot != bearBot[1])
+        l1 := line.new(bar_index, bearTop, bar_index + 1, bearTop, color = color.fuchsia, width = 3)
+        l2 := line.new(bar_index, bearBot, bar_index + 1, bearBot, color = color.fuchsia, width = 3)
+    else if not na(bearTop)
+        l1.set_x2(bar_index + 1)
+        l2.set_x2(bar_index + 1)
+    if not na(bullUp) and (bullUp != bullUp[1] or bullLo != bullLo[1])
+        l3 := line.new(bar_index, bullUp, bar_index + 1, bullUp, color = color.yellow, width = 3)
+        l4 := line.new(bar_index, bullLo, bar_index + 1, bullLo, color = color.yellow, width = 3)
+    else if not na(bullUp)
+        l3.set_x2(bar_index + 1)
+        l4.set_x2(bar_index + 1)
+
+// ---------- confidence (TOS signed -100..+100) ----------
+bullA = not na(bullUp) and not na(bullLo)
+bearA = not na(bearTop) and not na(bearBot)
+bullL = math.min(bullUp, bullLo)
+bullU = math.max(bullUp, bullLo)
+bearL = math.min(bearTop, bearBot)
+bearU = math.max(bearTop, bearBot)
+aboveVW = close > vwapA
+belowVW = close < vwapA
+nearHV  = math.abs(close / HVC - 1) <= 0.015
+aboveHV = close > HVC
+belowHV = close < HVC and not nearHV
+reg = regPts(aP, aN, iY, pP, pN, pY, 3.0)
+
+fvgP   = bullA ? 3.0 : bearA and bullA ? 1.5 : not bearA and not bullA ? 0.5 : 0.0
+boost  = not bullA ? 0.0 : close > bullU ? 2.0 : close >= bullL and close <= bullU ? 1.0 : 0.0
+hvP    = aboveHV ? 3.0 : nearHV ? 1.0 : belowHV ? -2.0 : -1.0
+spyL   = spyC >= 80 ? 3 : spyC >= 60 ? 2 : spyC >= 40 ? 0 : -1
+secL   = secC >= 80 ? 3 : secC >= 60 ? 2 : secC >= 40 ? 0 : -1
+longRaw = (not aboveVW and not bullA) or (bearA and not bullA) ? 0.0 : reg + fvgP + hvP + boost + (aboveVW ? 2 : -1) + 0.5 * spyL + 0.2 * secL
+longPct = 100 * math.max(0, math.min(18, longRaw)) / 18
+
+fvgS   = bearA ? 3.0 : not bearA and not bullA ? 0.5 : 0.0
+boostS = not bearA ? 0.0 : close < bearL ? 2.0 : close >= bearL and close <= bearU ? 1.0 : 0.0
+hvS    = belowHV ? 3.0 : nearHV ? 1.0 : aboveHV ? -2.0 : -1.0
+spyS   = spyC <= 20 ? 3 : spyC <= 40 ? 2 : spyC <= 60 ? 0 : -1
+secS   = secC <= 20 ? 3 : secC <= 40 ? 2 : secC <= 60 ? 0 : -1
+shortRaw = (not belowVW and not bearA) or (bullA and not bearA) ? 0.0 : -reg + fvgS + hvS + boostS + (belowVW ? 2 : -1) + 0.5 * spyS + 0.2 * secS
+shortPct = 100 * math.max(0, math.min(18, shortRaw)) / 18
+
+conf = math.max(-100, math.min(100, math.round(longPct - shortPct)))
+barcolor(not colorBy ? na : conf > 20 ? color.rgb(0, 180, 60) : conf > 0 ? color.rgb(144, 238, 144) : conf < 0 and conf >= -20 ? color.rgb(255, 255, 0) : conf <= -20 ? color.rgb(255, 50, 50) : color.rgb(200, 50, 50))
+
+var label lb = na
+if showLbl and barstate.islast
+    label.delete(lb)
+    lb := label.new(bar_index, high, "Current symbol conf: " + str.tostring(conf) + "  (SPY " + str.tostring(spyC) + " · " + sec + " " + str.tostring(secC) + ")", style = label.style_label_down, color = color.new(color.white, 10), textcolor = color.black, size = size.small)
+
+// ---------- entry signal (Swing -> Confidence diagonal) ----------
+// red -> green / yellow candles and a bearish FVG cancelled with a bullish FVG active, both within the window bars; close above the 21 EMA
+red = conf < -20 or conf == 0
+colorFlip = red[1] and not red
+fvgFlip = bearA[1] and not bearA and bullA
+bsColor = ta.barssince(colorFlip)                  // on their own lines: evaluated on every bar
+bsFvg = ta.barssince(fvgFlip)
+sig = not red and close > avg and bsColor < win and bsFvg < win
+plotshape(showSig and sig and not sig[1], "Diagonal entry", shape.labelup, location.belowbar, color.rgb(41, 98, 255), text = "ENTER", textcolor = color.white, size = size.small)
+alertcondition(sig and not sig[1], "Diagonal entry", "Confidence diagonal entry on {{ticker}}")
+// exit (Swing -> Confidence diagonal, "Exit: bear FVG / red / no bull FVG"): the entry also needs a bullish FVG and no bearish one
+var bool inPos = false
+enter = sig and not inPos and bullA and not bearA
+exitNow = inPos and not enter and (bearA or red or not bullA)
+if enter
+    inPos := true
+else if exitNow
+    inPos := false
+plotshape(showSig and exitNow, "Diagonal exit", shape.labeldown, location.abovebar, color.rgb(242, 54, 69), text = "EXIT", textcolor = color.white, size = size.small)
+alertcondition(exitNow, "Diagonal exit", "Confidence diagonal exit on {{ticker}}")
+`, { aliases: 'tos thinkorswim confidence inertia hvc vwap fvg sector diagonal' }),
+
+S('fvg', 'Fair Value Gaps', 'SMC / ICT', 'Three-candle imbalances bigger than a share of the daily ATR (thinkorswim style), kept until a candle closes through them.', `
 indicator("Fair Value Gaps", "FVG", overlay = true, max_boxes_count = 200)
-ext = input.int(15, "Extend (bars)", minval = 1)
-minGap = input.float(0.1, "Minimum gap (x ATR)", step = 0.05)
-keep = input.int(10, "Gaps to keep", minval = 1)
-atr = ta.atr(14)
+thrMult = input.float(0.33, "Minimum gap (x daily ATR)", step = 0.01)
+atrLen = input.int(20, "Daily ATR length (days)", minval = 1)
+keep = input.int(1, "Gaps kept per side (1 = thinkorswim)", minval = 1)
+rule = input.string("Close through", "Removed when", options = ["Close through", "Wick touch"])
+bullCol = input.color(color.yellow, "Bullish")
+bearCol = input.color(color.fuchsia, "Bearish")
+// the daily ATR: simple average of the last atrLen completed days' true range (no repainting)
+dAtr = request.security(syminfo.tickerid, "D", ta.sma(ta.tr(true), atrLen)[1], lookahead = barmerge.lookahead_on)
+thr = thrMult * (na(dAtr) ? ta.sma(ta.tr(true), atrLen) : dAtr)
 var bulls = array.new_box()
 var bears = array.new_box()
-if low > high[2] and (low - high[2]) > minGap * atr
-    bulls.push(box.new(bar_index - 2, low, bar_index + ext, high[2], border_color = color.new(#089981, 100), bgcolor = color.new(#089981, 78), text = "FVG", text_color = color.new(#089981, 30), text_size = size.tiny))
+mk(top, bot, col) =>
+    box.new(bar_index - 2, top, bar_index, bot, border_color = col, border_width = 2, bgcolor = color.new(col, 85), text = "FVG", text_color = col, text_size = size.tiny)
+if low > high[2] and low - high[2] > thr
+    bulls.push(mk(low, high[2], bullCol))
     if bulls.size() > keep
         bulls.shift().delete()
-if high < low[2] and (low[2] - high) > minGap * atr
-    bears.push(box.new(bar_index - 2, low[2], bar_index + ext, high, border_color = color.new(#f23645, 100), bgcolor = color.new(#f23645, 78), text = "FVG", text_color = color.new(#f23645, 30), text_size = size.tiny))
+if high < low[2] and low[2] - high > thr
+    bears.push(mk(low[2], high, bearCol))
     if bears.size() > keep
         bears.shift().delete()
 if bulls.size() > 0
     for i = bulls.size() - 1 to 0
         b = bulls.get(i)
-        if low <= b.get_bottom()
+        if (rule == "Close through" ? close : low) < b.get_bottom() and b.get_left() < bar_index - 2
             b.delete()
             bulls.remove(i)
+        else
+            b.set_right(bar_index)
 if bears.size() > 0
     for i = bears.size() - 1 to 0
         b = bears.get(i)
-        if high >= b.get_top()
+        if (rule == "Close through" ? close : high) > b.get_top() and b.get_left() < bar_index - 2
             b.delete()
             bears.remove(i)
+        else
+            b.set_right(bar_index)
 `, { aliases: 'fvg imbalance ict gap' }),
 
 S('emacross', 'EMA Cross Signals', 'Signals', 'Buy / sell labels when the fast EMA crosses the slow EMA.', `
