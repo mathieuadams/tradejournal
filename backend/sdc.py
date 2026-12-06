@@ -35,10 +35,10 @@ FROM = "2008-01-01"
 DEFAULT = {"minCap": 50.0, "minVol": 5.0, "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
            "fvg": "off", "fvgK": 10, "inertia": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "maxHold": 120,
            "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05}
-SPACE = {"side": ["long", "short"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
+SPACE = {"side": ["long", "short", "both"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
          "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "target": [-3, -2, -1, 0, 1, 2, 3],
          "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "maxHold": [20, 40, 60, 120, 250]}
-CHOICES = {"side": ("long", "short"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
+CHOICES = {"side": ("long", "short", "both"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
            "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct")}
 LONG_LINES, SHORT_LINES = (-3, -2, -1, 0, 1), (3, 2, 1, 0, -1)
 
@@ -314,6 +314,12 @@ def _agg(es, m, side):
 # ---------------------------------------------------------------- strategy
 
 def trades(syms, c):
+    """side "both": the long rules as set, and the short ones mirrored (touched line and target with the sign flipped),
+    each side one position per stock at a time."""
+    if c["side"] == "both":
+        out = trades(syms, {**c, "side": "long"}) + trades(syms, {**c, "side": "short", "line": -c["line"], "target": -c["target"]})
+        out.sort(key=lambda r: r["entry"])
+        return out
     L, m, side = c["length"], c["line"], (1 if c["side"] == "long" else -1)
     if (c["target"] - m) * side <= 0:
         return []                                       # the target must be beyond the touched line, in the trade's direction
@@ -392,7 +398,11 @@ def stats(ts):
 
 
 def split_stats(ts, split):
-    return {"all": stats(ts), "train": stats([t for t in ts if t["entry"] < split]), "test": stats([t for t in ts if t["entry"] >= split])}
+    out = {"all": stats(ts), "train": stats([t for t in ts if t["entry"] < split]), "test": stats([t for t in ts if t["entry"] >= split])}
+    if len({t["side"] for t in ts}) > 1:
+        out["long"] = stats([t for t in ts if t["side"] == "long"])
+        out["short"] = stats([t for t in ts if t["side"] == "short"])
+    return out
 
 
 def by_year(ts):
@@ -416,13 +426,13 @@ def today(syms, c):
         if base[t] is None or not sd[t]:
             continue
         z = (S.b[t][4] - base[t]) / sd[t]
-        tz = S.touches(L, m, 1 if c["side"] == "long" else -1)
+        tz = S.touches(L, m, -1 if c["side"] == "short" else 1)
         last = S.d[tz[-1]] if tz else None
         out.append({"sym": S.sym, "d": S.d[t], "c": S.b[t][4], "z": round(z, 2), "lowZ": round((S.b[t][3] - base[t]) / sd[t], 2),
                     "highZ": round((S.b[t][2] - base[t]) / sd[t], 2),
                     "lines": {k: round(base[t] + k * sd[t], 2) for k in (-3, -2, -1, 0, 1, 2, 3)}, "bullFvg": S.bullA[t], "bearFvg": S.bearA[t], "green": S.green[t],
                     "red": S.red[t], "lastTouch": last, "recent": bool(tz and t - tz[-1] <= c["win"])})
-    out.sort(key=lambda x: x["z"] if c["side"] == "long" else -x["z"])
+    out.sort(key=lambda x: x["z"] if c["side"] == "long" else -x["z"] if c["side"] == "short" else -abs(x["z"]))
     return out[:60]
 
 
@@ -474,7 +484,7 @@ def norm(p, base):
         q.pop("fvgK", None)
     if c.get("entry") == "touch":
         q.pop("win", None)
-    side = 1 if c.get("side", "long") == "long" else -1
+    side = -1 if c.get("side", "long") == "short" else 1          # "both": the long rules, the short side mirrored
     if (int(c["target"]) - int(c["line"])) * side <= 0:
         return None
     return q

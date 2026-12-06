@@ -1171,6 +1171,10 @@ def test_sdc():
     t2 = sdc.trades([S2], {**c2, "side": "short", "line": 2, "entry": "touch", "target": 1, "stop": "none"})
     assert t2 and t2[0]["side"] == "short" and t2[0]["why"] == "target" and t2[0]["xp"] <= S2.line(1000, S2.d.index(t2[0]["exit"]), 1) + 0.01, t2
     assert sdc.trades([S2], {**c, "side": "short", "line": 2, "target": 3}) == []          # a short target must be below the line
+    tb = sdc.trades([S, S2], {**c2, "side": "both", "line": -2, "entry": "touch", "target": -1, "stop": "none"})   # long -2 -> -1, short +2 -> +1
+    assert [t for t in tb if t["side"] == "short" and t["sym"] == "UP"] == t2 and all(t["side"] in ("long", "short") for t in tb), tb
+    ss = sdc.split_stats(tb + sdc.trades([S], {**c, "side": "long", "line": -2, "entry": "touch", "target": -1, "stop": "none"}), "2099-01-01")
+    assert "long" in ss and "short" in ss and ss["all"]["n"] == ss["long"]["n"] + ss["short"]["n"]
     assert sdc.norm({"stop": "none", "stopPct": 5.0, "target": 0}, c) == {"stop": "none", "target": 0}
     assert sdc.norm({"side": "short", "line": -2, "target": 0}, c) is None
     # strategy: reclaim entry, exit at the middle line or after maxHold
