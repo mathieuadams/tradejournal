@@ -13,7 +13,9 @@ line (5/10/20 days), how often the high reaches -1, 0 and +1 (each day's own lin
 how often it goes on to the next lower line first, the forward returns - for all touches, with a bullish FVG active,
 with the inertia green, and both.
 
-Strategy (one position per symbol, entry at a daily close):
+Long touches (the low reaching -3..+1 from above) and short touches (the high reaching +3..-1 from below) are studied,
+each towards the lines beyond it.
+Strategy (one position per symbol, entry at a daily close; side long or short, mirrored: "green" = with the trade):
   entry  "touch": the touch day; "reclaim": the first close back above the touched line within `win` days;
          "fvg": the first new bullish FVG within `win` days of the touch.
   filters at the entry: fvg = off / active (a bullish FVG is active, TOS memory) / new (one formed in the last `fvgK` days);
@@ -30,14 +32,15 @@ import store
 from util import BadRequest, iso, now_ny
 
 FROM = "2008-01-01"
-DEFAULT = {"minCap": 50.0, "minVol": 5.0, "extra": "", "length": 1000, "horizon": 120, "line": -2, "entry": "reclaim", "win": 10,
+DEFAULT = {"minCap": 50.0, "minVol": 5.0, "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
            "fvg": "off", "fvgK": 10, "inertia": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "maxHold": 120,
            "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05}
-SPACE = {"length": [500, 750, 1000, 1250, 1500], "line": [-2, -3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
-         "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "target": [-1, 0, 1, 2],
+SPACE = {"side": ["long", "short"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
+         "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "target": [-3, -2, -1, 0, 1, 2, 3],
          "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "maxHold": [20, 40, 60, 120, 250]}
-CHOICES = {"line": (-2, -3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"), "inertia": ("off", "green", "notRed"),
-           "target": (-1, 0, 1, 2), "stop": ("none", "lower", "pct")}
+CHOICES = {"side": ("long", "short"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
+           "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct")}
+LONG_LINES, SHORT_LINES = (-3, -2, -1, 0, 1), (3, 2, 1, 0, -1)
 
 
 def clean(c):
@@ -166,6 +169,8 @@ class Sym:
         fv = diag.fvg(b)
         self.bullA = [x[2] is not None for x in fv]
         self.bullNew = [x[4] for x in fv]
+        self.bearA = [x[0] is not None for x in fv]
+        self.bearNew = [x[5] for x in fv]
         rg = diag.regime(b)
         self.green = [x[0] for x in rg]
         self.red = [x[1] for x in rg]
@@ -180,20 +185,28 @@ class Sym:
         base, sd = self.chan(L)
         return None if base[t] is None else base[t] + m * sd[t]
 
-    def touches(self, L, m):
-        k = (L, m)
+    def touches(self, L, m, side=1):
+        """Long (side 1): the first day the low reaches line m from above; short (-1): the high reaches it from below."""
+        k = (L, m, side)
         if k not in self.touch:
             out, prev = [], False
             base, sd = self.chan(L)
             for t in range(len(self.b)):
                 if base[t] is None:
                     continue
-                on = self.b[t][3] <= base[t] + m * sd[t]
+                ln = base[t] + m * sd[t]
+                on = self.b[t][3] <= ln if side > 0 else self.b[t][2] >= ln
                 if on and not prev:
                     out.append(t)
                 prev = on
             self.touch[k] = out
         return self.touch[k]
+
+    def fvg_with(self, side):
+        return (self.bullA, self.bullNew) if side > 0 else (self.bearA, self.bearNew)
+
+    def inertia_with(self, side):
+        return (self.green, self.red) if side > 0 else (self.red, self.green)
 
 
 def load(sub, c, prog=lambda m: None, deadline=None):
@@ -219,48 +232,57 @@ def load(sub, c, prog=lambda m: None, deadline=None):
 # ---------------------------------------------------------------- study
 
 def study(syms, c):
+    """{"long": {line: {group: stats}}, "short": {...}}: groups all / fvg (an FVG with the trade active at the touch) /
+    inertia (with the trade: green long, red short) / both / fvgAfter (a new FVG with the trade within `win` days)."""
     L, H = c["length"], c["horizon"]
     res = {}
-    for m in (-2, -3):
-        groups = {"all": [], "fvg": [], "green": [], "both": [], "fvgAfter": []}
-        for S in syms:
-            b = S.b
-            for t in S.touches(L, m):
-                if S.d[t] < c["from"]:
-                    continue
-                e = _event(S, L, t, m, H)
-                groups["all"].append(e)
-                if S.bullA[t]:
-                    groups["fvg"].append(e)
-                if S.green[t]:
-                    groups["green"].append(e)
-                if S.bullA[t] and S.green[t]:
-                    groups["both"].append(e)
-                if any(S.bullNew[j] for j in range(t, min(len(b), t + c["win"] + 1))):
-                    groups["fvgAfter"].append(e)
-        res[str(m)] = {g: _agg(v) for g, v in groups.items()}
+    for side, lines in ((1, LONG_LINES), (-1, SHORT_LINES)):
+        out = {}
+        for m in lines:
+            groups = {"all": [], "fvg": [], "inertia": [], "both": [], "fvgAfter": []}
+            for S in syms:
+                fa, fn = S.fvg_with(side)
+                iw, _ = S.inertia_with(side)
+                for t in S.touches(L, m, side):
+                    if S.d[t] < c["from"]:
+                        continue
+                    e = _event(S, L, t, m, H, side)
+                    groups["all"].append(e)
+                    if fa[t]:
+                        groups["fvg"].append(e)
+                    if iw[t]:
+                        groups["inertia"].append(e)
+                    if fa[t] and iw[t]:
+                        groups["both"].append(e)
+                    if any(fn[j] for j in range(t, min(len(S.b), t + c["win"] + 1))):
+                        groups["fvgAfter"].append(e)
+            out[str(m)] = {g: _agg(v, m, side) for g, v in groups.items()}
+        res["long" if side > 0 else "short"] = out
     return res
 
 
-def _event(S, L, t, m, H):
+def _event(S, L, t, m, H, side):
+    """What followed one touch: days to close back across the line, to reach each line in the trade's direction,
+    to reach the next line against it; the worst move against and the forward returns (in the trade's direction)."""
     b = S.b
     n = len(b)
-    e = {"reclaim": None, "hit": {}, "lowerFirst": False}
+    e = {"reclaim": None, "hit": {}, "against": None}
     c0 = b[t][4]
-    lo = b[t][3]
+    worst = 0.0
+    fav = [k for k in range(-3, 4) if (k - m) * side > 0]
     for j in range(t, min(n, t + H + 1)):
-        if e["reclaim"] is None and b[j][4] > S.line(L, j, m):
+        if e["reclaim"] is None and (b[j][4] - S.line(L, j, m)) * side > 0:
             e["reclaim"] = j - t
-        for k in (-1, 0, 1) + ((-2,) if m == -3 else ()):
-            if k not in e["hit"] and j > t and b[j][2] >= S.line(L, j, k):
-                e["hit"][k] = j - t
-        if j > t and "low" not in e["hit"] and b[j][3] <= S.line(L, j, m - 1):
-            e["hit"]["low"] = j - t
-            if -1 not in e["hit"]:
-                e["lowerFirst"] = True
-        lo = min(lo, b[j][3])
-    e["dd"] = lo / c0 - 1
-    e["fwd"] = {h: (b[t + h][4] / c0 - 1) if t + h < n else None for h in (20, 60, 120)}
+        if j > t:
+            for k in fav:
+                if k not in e["hit"] and ((b[j][2] >= S.line(L, j, k)) if side > 0 else (b[j][3] <= S.line(L, j, k))):
+                    e["hit"][k] = j - t
+            if e["against"] is None and ((b[j][3] <= S.line(L, j, m - 1)) if side > 0 else (b[j][2] >= S.line(L, j, m + 1))):
+                e["against"] = j - t
+        worst = min(worst, (b[j][3] / c0 - 1) if side > 0 else (1 - b[j][2] / c0))
+    e["first"] = e["against"] is not None and (m + side not in e["hit"] or e["against"] < e["hit"][m + side])
+    e["dd"] = worst
+    e["fwd"] = {h: ((b[t + h][4] / c0 - 1) * side) if t + h < n else None for h in (20, 60, 120)}
     return e
 
 
@@ -269,7 +291,7 @@ def _med(xs):
     return xs[len(xs) // 2] if xs else None
 
 
-def _agg(es):
+def _agg(es, m, side):
     n = len(es)
     if not n:
         return {"n": 0}
@@ -277,11 +299,11 @@ def _agg(es):
     out = {"n": n, "reclaim5": pct(lambda e: e["reclaim"] is not None and e["reclaim"] <= 5),
            "reclaim10": pct(lambda e: e["reclaim"] is not None and e["reclaim"] <= 10),
            "reclaim20": pct(lambda e: e["reclaim"] is not None and e["reclaim"] <= 20),
-           "lower": pct(lambda e: "low" in e["hit"]), "lowerFirst": pct(lambda e: e["lowerFirst"]), "dd": _med(e["dd"] for e in es)}
-    for k in (-2, -1, 0, 1):
-        hit = [e["hit"][k] for e in es if k in e["hit"]]
-        out[f"hit{k}"] = round(len(hit) / n, 3) if any(k in e["hit"] for e in es) or k != -2 else None
-        out[f"days{k}"] = _med(hit)
+           "against": pct(lambda e: e["against"] is not None), "againstFirst": pct(lambda e: e["first"]), "dd": _med(e["dd"] for e in es), "hit": {}}
+    for k in range(-3, 4):
+        if (k - m) * side > 0:
+            hit = [e["hit"][k] for e in es if k in e["hit"]]
+            out["hit"][str(k)] = [round(len(hit) / n, 3), _med(hit)]
     for h in (20, 60, 120):
         v = [e["fwd"][h] for e in es if e["fwd"][h] is not None]
         out[f"fwd{h}"] = _med(v)
@@ -292,13 +314,17 @@ def _agg(es):
 # ---------------------------------------------------------------- strategy
 
 def trades(syms, c):
-    L, m = c["length"], c["line"]
+    L, m, side = c["length"], c["line"], (1 if c["side"] == "long" else -1)
+    if (c["target"] - m) * side <= 0:
+        return []                                       # the target must be beyond the touched line, in the trade's direction
     cost = c["cost"] / 100
     out = []
     for S in syms:
         b, n = S.b, len(S.b)
+        fa, fn = S.fvg_with(side)
+        iw, ia = S.inertia_with(side)
         busy = -1
-        for t in S.touches(L, m):
+        for t in S.touches(L, m, side):
             if t <= busy or S.d[t] < c["from"]:
                 continue
             e = None
@@ -306,35 +332,35 @@ def trades(syms, c):
                 if c["entry"] == "touch":
                     e = t
                 elif c["entry"] == "reclaim":
-                    e = j if b[j][4] > S.line(L, j, m) else None
+                    e = j if (b[j][4] - S.line(L, j, m)) * side > 0 else None
                 else:
-                    e = j if S.bullNew[j] else None
+                    e = j if fn[j] else None
                 if e is not None:
-                    if c["fvg"] == "active" and not S.bullA[e]:
+                    if c["fvg"] == "active" and not fa[e]:
                         e = None
-                    elif c["fvg"] == "new" and not any(S.bullNew[k] for k in range(max(0, e - c["fvgK"] + 1), e + 1)):
+                    elif c["fvg"] == "new" and not any(fn[k] for k in range(max(0, e - c["fvgK"] + 1), e + 1)):
                         e = None
-                    elif c["inertia"] == "green" and not S.green[e]:
+                    elif c["inertia"] == "green" and not iw[e]:
                         e = None
-                    elif c["inertia"] == "notRed" and S.red[e]:
+                    elif c["inertia"] == "notRed" and ia[e]:
                         e = None
                 if e is not None or c["entry"] == "touch":
                     break
             if e is None or e <= busy:
                 continue
             px = b[e][4]
-            stop_px = px * (1 - c["stopPct"] / 100)
+            stop_px = px * (1 - side * c["stopPct"] / 100)
             x, why, xp = None, "time", None
             for j in range(e + 1, min(n, e + c["maxHold"] + 1)):
                 o, h, l, cl = b[j][1:5]
                 tg = S.line(L, j, c["target"])
-                if c["stop"] == "pct" and l <= stop_px:
-                    x, why, xp = j, "stop", min(o, stop_px)
+                if c["stop"] == "pct" and ((l <= stop_px) if side > 0 else (h >= stop_px)):
+                    x, why, xp = j, "stop", (min(o, stop_px) if side > 0 else max(o, stop_px))
                     break
-                if h >= tg:
-                    x, why, xp = j, "target", max(o, tg)
+                if (h >= tg) if side > 0 else (l <= tg):
+                    x, why, xp = j, "target", (max(o, tg) if side > 0 else min(o, tg))
                     break
-                if c["stop"] == "lower" and cl < S.line(L, j, m - 1):
+                if c["stop"] == "lower" and ((cl < S.line(L, j, m - 1)) if side > 0 else (cl > S.line(L, j, m + 1))):
                     x, why, xp = j, "stop", cl
                     break
             if x is None:
@@ -342,8 +368,9 @@ def trades(syms, c):
                 xp = b[x][4]
                 why = "time" if x == e + c["maxHold"] else "open"
             busy = x
-            out.append({"sym": S.sym, "entry": S.d[e], "exit": S.d[x], "px": round(px, 2), "xp": round(xp, 2), "ret": round(xp / px - 1 - 2 * cost, 4),
-                        "days": x - e, "why": why, "touch": S.d[t]})
+            ret = (xp / px - 1) if side > 0 else (1 - xp / px)
+            out.append({"sym": S.sym, "side": c["side"], "entry": S.d[e], "exit": S.d[x], "px": round(px, 2), "xp": round(xp, 2),
+                        "ret": round(ret - 2 * cost, 4), "days": x - e, "why": why, "touch": S.d[t]})
     out.sort(key=lambda r: r["entry"])
     return out
 
@@ -389,12 +416,13 @@ def today(syms, c):
         if base[t] is None or not sd[t]:
             continue
         z = (S.b[t][4] - base[t]) / sd[t]
-        tz = S.touches(L, m)
+        tz = S.touches(L, m, 1 if c["side"] == "long" else -1)
         last = S.d[tz[-1]] if tz else None
         out.append({"sym": S.sym, "d": S.d[t], "c": S.b[t][4], "z": round(z, 2), "lowZ": round((S.b[t][3] - base[t]) / sd[t], 2),
-                    "lines": {k: round(base[t] + k * sd[t], 2) for k in (-3, -2, -1, 0, 1)}, "bullFvg": S.bullA[t], "green": S.green[t],
+                    "highZ": round((S.b[t][2] - base[t]) / sd[t], 2),
+                    "lines": {k: round(base[t] + k * sd[t], 2) for k in (-3, -2, -1, 0, 1, 2, 3)}, "bullFvg": S.bullA[t], "bearFvg": S.bearA[t], "green": S.green[t],
                     "red": S.red[t], "lastTouch": last, "recent": bool(tz and t - tz[-1] <= c["win"])})
-    out.sort(key=lambda x: x["z"])
+    out.sort(key=lambda x: x["z"] if c["side"] == "long" else -x["z"])
     return out[:60]
 
 
@@ -436,6 +464,22 @@ def score(s, by, min_n):
     return s.get("t") or 0                              # "t": average return x sqrt(trades) / its spread
 
 
+def norm(p, base):
+    """Drop the settings that change nothing for these choices (no duplicate rows on the board); None if impossible."""
+    c = {**base, **p}
+    q = dict(p)
+    if c.get("stop") != "pct":
+        q.pop("stopPct", None)
+    if c.get("fvg") != "new":
+        q.pop("fvgK", None)
+    if c.get("entry") == "touch":
+        q.pop("win", None)
+    side = 1 if c.get("side", "long") == "long" else -1
+    if (int(c["target"]) - int(c["line"])) * side <= 0:
+        return None
+    return q
+
+
 def opt_job(sub, prog, deadline):
     st = store.get_json(_k(sub, "opt")) or {}
     if st.get("stop"):
@@ -450,6 +494,7 @@ def opt_job(sub, prog, deadline):
         return False                                    # prices still loading: go on in the next run
     rnd = random.Random()
     board = st.get("board") or []
+    board = [x for x in board if norm(x["p"], base) == x["p"]]           # old rows with ignored settings: dropped
     seen = {tuple(sorted(x["p"].items())) for x in board}
     by, min_n = st.get("by") or "t", int(st.get("minN") or 30)
     runs = 0
@@ -462,6 +507,9 @@ def opt_job(sub, prog, deadline):
             p = dict(rnd.choice(board[:10])["p"])
             k = rnd.choice(keys)
             p[k] = rnd.choice(SPACE[k])
+        p = norm(p, base)
+        if p is None:
+            continue
         sig = tuple(sorted(p.items()))
         if sig in seen:
             continue

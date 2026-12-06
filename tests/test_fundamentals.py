@@ -1157,8 +1157,22 @@ def test_sdc():
     assert tz and all(t >= 999 for t in tz)
     c = sdc.clean({"length": 1000, "from": "2000-01-01", "horizon": 120})
     st = sdc.study([S], c)
-    a = st["-2"]["all"]
-    assert a["n"] >= 1 and a["hit-1"] == 1.0 and a["days-1"] is not None, a
+    a = st["long"]["-2"]["all"]
+    assert a["n"] >= 1 and a["hit"]["-1"][0] == 1.0 and a["hit"]["-1"][1] is not None and "-3" not in a["hit"], a
+    # the short side, mirrored: a spike to the top of the channel, then a fall back
+    b2 = []
+    for i in range(1300):
+        p = 100 + 0.02 * i + math.sin(i / 7) + (4 * (i - 1100) if 1100 <= i < 1110 else max(0, 40 - 2 * (i - 1110)) if i >= 1110 else 0)
+        b2.append([f"2020-{i:05d}", p, p * 1.004, p * 0.996, p])
+    S2 = sdc.Sym("UP", b2)
+    c2 = {**c, "from": "2020-01095"}                                     # the spike's touch
+    sh = sdc.study([S2], c2)["short"]["2"]["all"]
+    assert sh["n"] >= 1 and sh["hit"]["1"][0] == 1.0 and "3" not in sh["hit"], sh
+    t2 = sdc.trades([S2], {**c2, "side": "short", "line": 2, "entry": "touch", "target": 1, "stop": "none"})
+    assert t2 and t2[0]["side"] == "short" and t2[0]["why"] == "target" and t2[0]["xp"] <= S2.line(1000, S2.d.index(t2[0]["exit"]), 1) + 0.01, t2
+    assert sdc.trades([S2], {**c, "side": "short", "line": 2, "target": 3}) == []          # a short target must be below the line
+    assert sdc.norm({"stop": "none", "stopPct": 5.0, "target": 0}, c) == {"stop": "none", "target": 0}
+    assert sdc.norm({"side": "short", "line": -2, "target": 0}, c) is None
     # strategy: reclaim entry, exit at the middle line or after maxHold
     ts = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none"})
     assert ts and ts[0]["why"] == "target" and ts[0]["xp"] >= S.line(1000, S.d.index(ts[0]["exit"]), -1) - 0.01, ts   # the line can fall below the entry
@@ -1171,7 +1185,7 @@ def test_sdc():
     res = v["res"]
     us = {x["sym"] for x in res["universe"]["rows"]}
     assert us == {"AAPL", "MSFT", "NVDA", "JPM", "XOM"}, us
-    assert "-2" in res["study"] and "train" in res["stats"] and res["cfg"]["extra"] == "KO"
+    assert "-2" in res["study"]["long"] and "2" in res["study"]["short"] and "train" in res["stats"] and res["cfg"]["extra"] == "KO"
     # the optimizer: only the ticked settings change
     st_, o = call("POST", "/sdc/opt", {"cfg": {"length": 500}, "keys": ["target", "stop"], "runs": 6, "minN": 1, "restart": True})
     st_, v = call("GET", "/sdc")
