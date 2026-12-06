@@ -810,6 +810,31 @@ def ivc_run(sub, claims, body, q):
     return ivcrush.run_start(sub, body.get("cfg") or {})
 
 
+@route("GET", "/sdc")
+def sdc_view(sub, claims, body, q):
+    import sdc
+    return sdc.view(sub)
+
+
+@route("POST", "/sdc")
+def sdc_run(sub, claims, body, q):
+    import sdc
+    return sdc.run_start(sub, (body or {}).get("cfg") or {})
+
+
+@route("POST", "/sdc/opt")
+def sdc_opt(sub, claims, body, q):
+    import sdc
+    b = body or {}
+    return sdc.opt_start(sub, b.get("cfg") or {}, b.get("keys"), b.get("by") or "t", b.get("minN") or 30, bool(b.get("restart")), b.get("runs"))
+
+
+@route("POST", "/sdc/opt/stop")
+def sdc_opt_stop(sub, claims, body, q):
+    import sdc
+    return sdc.opt_stop(sub)
+
+
 @route("GET", "/diag")
 def diag_view(sub, claims, body, q):
     import diag

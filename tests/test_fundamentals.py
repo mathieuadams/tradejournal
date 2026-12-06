@@ -1145,6 +1145,39 @@ def test_gaprun():
     assert te["A"]["n"] and te["D"]["n"] and te["A"]["end5"] > te["D"]["end5"], te
 
 
+def test_sdc():
+    import sdc
+    # the touch study on a made-up series: a drop to the bottom of the channel, then a recovery
+    b, p = [], 100.0
+    for i in range(1300):
+        p *= 1.0006 if i < 1100 else (0.985 if i < 1140 else 1.01)
+        b.append([f"2020-{i:05d}", p, p * 1.004, p * 0.996, p])
+    S = sdc.Sym("TEST", b)
+    tz = S.touches(1000, -2)
+    assert tz and all(t >= 999 for t in tz)
+    c = sdc.clean({"length": 1000, "from": "2000-01-01", "horizon": 120})
+    st = sdc.study([S], c)
+    a = st["-2"]["all"]
+    assert a["n"] >= 1 and a["hit-1"] == 1.0 and a["days-1"] is not None, a
+    # strategy: reclaim entry, exit at the middle line or after maxHold
+    ts = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none"})
+    assert ts and ts[0]["why"] == "target" and ts[0]["xp"] >= S.line(1000, S.d.index(ts[0]["exit"]), -1) - 0.01, ts   # the line can fall below the entry
+    # the whole run through the API: the universe drops the low-volume and the small company
+    call("PUT", "/fmp", {"key": "k" * 32})
+    st_, r = call("POST", "/sdc", {"cfg": {"length": 500, "from": "2012-01-01", "extra": "ko"}})
+    assert st_ == 200, r
+    st_, v = call("GET", "/sdc")
+    assert v["job"]["status"] == "done", v["job"]
+    res = v["res"]
+    us = {x["sym"] for x in res["universe"]["rows"]}
+    assert us == {"AAPL", "MSFT", "NVDA", "JPM", "XOM"}, us
+    assert "-2" in res["study"] and "train" in res["stats"] and res["cfg"]["extra"] == "KO"
+    # the optimizer: only the ticked settings change
+    st_, o = call("POST", "/sdc/opt", {"cfg": {"length": 500}, "keys": ["target", "stop"], "runs": 6, "minN": 1, "restart": True})
+    st_, v = call("GET", "/sdc")
+    assert v["opt"]["keys"] == ["target", "stop"] and all(set(x["p"]) == {"target", "stop"} for x in v["opt"]["board"]), v["opt"]
+
+
 def test_diag():
     import diag
     from datetime import date, timedelta

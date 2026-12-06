@@ -74,22 +74,27 @@ def clean(c):
 # ---------------------------------------------------------------- the confidence, on daily bars [[d, o, h, l, c, v], ...]
 
 def _linreg_rising(c, n):
+    """ta.linreg(close, n, 0) > its previous value, per day (rolling sums: O(days))."""
     out = [False] * len(c)
-    prev = None
+    if n < 2:
+        return out
     sx = n * (n - 1) / 2
     sxx = (n - 1) * n * (2 * n - 1) / 6
     den = n * sxx - sx * sx
-    for i in range(len(c)):
-        if i < n - 1:
-            continue
-        w = c[i - n + 1:i + 1]
-        sy = sum(w)
-        sxy = sum(k * y for k, y in enumerate(w))
-        a = (n * sxy - sx * sy) / den
-        b = (sy - a * sx) / n
-        v = a * (n - 1) + b
-        out[i] = prev is not None and v > prev
-        prev = v
+    sy = sky = 0.0
+    prev = None
+    for i, y in enumerate(c):
+        sy += y
+        sky += i * y
+        if i >= n:
+            sy -= c[i - n]
+            sky -= (i - n) * c[i - n]
+        if i >= n - 1:
+            sxy = sky - (i - n + 1) * sy
+            sl = (n * sxy - sx * sy) / den
+            v = (sy - sl * sx) / n + sl * (n - 1)
+            out[i] = prev is not None and v > prev + 1e-12 * abs(v)
+            prev = v
     return out
 
 

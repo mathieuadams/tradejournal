@@ -188,6 +188,18 @@ def handler(event, ctx=None):
             import gaprun
             gaprun.run_job(sub, prog, dl, p.get("on") or "end5")
             set_status(sub, name, status="done", msg="Gap & run done.")
+        elif job == "sdcrun":                           # Std-dev channel: study + backtest
+            import sdc
+            if not sdc.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Std-dev channel: done.")
+        elif job == "sdcopt":                           # Std-dev channel: the optimizer, until stopped
+            import sdc
+            if not sdc.opt_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Optimizer stopped.")
         elif job == "diagrun":                          # Confidence diagonal: the watchlist backtest
             import diag
             diag.run_job(sub, prog, dl)
