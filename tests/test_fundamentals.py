@@ -1180,6 +1180,8 @@ def test_sdc():
     # strategy: reclaim entry, exit at the middle line or after maxHold
     ts = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none"})
     assert ts and ts[0]["why"] == "target" and ts[0]["xp"] >= S.line(1000, S.d.index(ts[0]["exit"]), -1) - 0.01, ts   # the line can fall below the entry
+    tf = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "fvgStop": "new"})   # a bearish FVG in the fall: out early
+    assert tf and tf[0]["why"] == "fvg" and tf[0]["days"] < ts[0]["days"] and S.bearNew[S.d.index(tf[0]["exit"])], tf
     # the whole run through the API: the universe drops the low-volume and the small company
     call("PUT", "/fmp", {"key": "k" * 32})
     st_, r = call("POST", "/sdc", {"cfg": {"length": 500, "from": "2012-01-01", "extra": "ko"}})

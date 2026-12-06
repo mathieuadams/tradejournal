@@ -21,7 +21,8 @@ Strategy (one position per symbol, entry at a daily close; side long or short, m
   filters at the entry: fvg = off / active (a bullish FVG is active, TOS memory) / new (one formed in the last `fvgK` days);
          inertia = off / green (70/40/20-day inertia all rising) / notRed.
   exit   the high reaches the `target` line (filled at it, or at the open above it); stop = none / lower (a close below the
-         next lower line) / pct (`stopPct`% under the entry); else after `maxHold` sessions at the close.
+         next lower line) / pct (`stopPct`% under the entry); fvgStop = new (an FVG against the trade forms: out at that
+         close) / active (one is active that wasn't at the entry); else after `maxHold` sessions at the close.
 Optimizer: random search over the settings ticked, ranked on the train period (before `split`), the test period beside it."""
 import math
 import random
@@ -33,13 +34,14 @@ from util import BadRequest, iso, now_ny
 
 FROM = "2008-01-01"
 DEFAULT = {"minCap": 50.0, "minVol": 5.0, "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
-           "fvg": "off", "fvgK": 10, "inertia": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "maxHold": 120,
+           "fvg": "off", "fvgK": 10, "inertia": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "fvgStop": "off", "maxHold": 120,
            "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05}
 SPACE = {"side": ["long", "short", "both"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
          "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "target": [-3, -2, -1, 0, 1, 2, 3],
-         "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "maxHold": [20, 40, 60, 120, 250]}
+         "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "fvgStop": ["off", "new", "active"], "maxHold": [20, 40, 60, 120, 250]}
 CHOICES = {"side": ("long", "short", "both"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
-           "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct")}
+           "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct"),
+           "fvgStop": ("off", "new", "active")}
 LONG_LINES, SHORT_LINES = (-3, -2, -1, 0, 1), (3, 2, 1, 0, -1)
 
 
@@ -328,6 +330,7 @@ def trades(syms, c):
     for S in syms:
         b, n = S.b, len(S.b)
         fa, fn = S.fvg_with(side)
+        xa, xn = S.fvg_with(-side)                      # FVGs against the trade (bearish for a long, bullish for a short)
         iw, ia = S.inertia_with(side)
         busy = -1
         for t in S.touches(L, m, side):
@@ -369,6 +372,9 @@ def trades(syms, c):
                 if c["stop"] == "lower" and ((cl < S.line(L, j, m - 1)) if side > 0 else (cl > S.line(L, j, m + 1))):
                     x, why, xp = j, "stop", cl
                     break
+                if (c["fvgStop"] == "new" and xn[j]) or (c["fvgStop"] == "active" and xa[j] and not xa[e]):
+                    x, why, xp = j, "fvg", cl              # an FVG against the trade: out at the close
+                    break
             if x is None:
                 x = min(n - 1, e + c["maxHold"])
                 xp = b[x][4]
@@ -394,7 +400,7 @@ def stats(ts):
     return {"n": len(ts), "win": round(len(w) / len(r), 3), "avg": round(avg, 4), "med": round(_med(r), 4), "pf": round(sum(w) / gl, 2) if gl > 0 else None,
             "days": round(days, 1), "perDay": round(avg / days, 5) if days > 0 else None, "t": round(avg / sdv * math.sqrt(len(r)), 2) if sdv > 0 else None,
             "worst": round(min(r), 4), "target": round(sum(1 for t in ts if t["why"] == "target") / len(ts), 3),
-            "stop": round(sum(1 for t in ts if t["why"] == "stop") / len(ts), 3)}
+            "stop": round(sum(1 for t in ts if t["why"] in ("stop", "fvg")) / len(ts), 3), "fvg": round(sum(1 for t in ts if t["why"] == "fvg") / len(ts), 3)}
 
 
 def split_stats(ts, split):
