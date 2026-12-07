@@ -1145,6 +1145,57 @@ def test_gaprun():
     assert te["A"]["n"] and te["D"]["n"] and te["A"]["end5"] > te["D"]["end5"], te
 
 
+def test_gotobi():
+    import gotobi, random
+    from datetime import date, timedelta
+    # the calendar: 2026 has 70 gotobi days, a Sunday 5th moves to Friday the 3rd, Feb's last day counts, holidays move back
+    g26 = gotobi.gotobi_days(date(2026, 1, 1), date(2026, 12, 31))
+    assert date(2026, 4, 3) in g26 and date(2026, 4, 5) not in g26          # Sunday 5 Apr -> Friday 3 Apr
+    assert date(2026, 2, 27) in g26                                          # last day of Feb 2026 (Saturday 28th -> Friday 27th)
+    assert date(2026, 5, 1) in g26 and date(2026, 5, 5) not in g26            # Golden Week: the 5th -> Friday 1 May
+    # the study on made-up minutes with a ramp into the fix and a drop after it on gotobi days only
+    G = gotobi.gotobi_days(date(2024, 1, 1), date(2025, 6, 30))
+    def rows(d, side):
+        if d.weekday() == 5 or d > date(2025, 6, 30) or d < date(2023, 12, 30):
+            return []
+        rng = random.Random(d.toordinal() * 7 + (side == "ASK")); out = []
+        nxt = d + timedelta(days=1)
+        for part, gg in (((0, 240), d in G), ((1320, 1440), nxt in G)):
+            rng2 = random.Random(d.toordinal() * 13 + part[0]); p = 150.0
+            for m in range(*part):
+                mm = m if m < 240 else m - 1440
+                drift = (0.05 if 0 <= mm < 55 else -0.1 if 55 <= mm < 90 else 0) if gg else 0
+                o = p; c = o + (drift + rng2.gauss(0, 0.5)) / 100
+                out.append([m, o + (0.005 if side == "ASK" else 0), max(o, c) + 0.002, min(o, c) - 0.002, c]); p = c
+        return out
+    real = gotobi._fetch
+    gotobi._fetch = rows
+    try:
+        assert gotobi.update(through=date(2025, 6, 30))
+        W, ask, bid = gotobi.load(date(2024, 1, 1), date(2025, 6, 30))
+        c = gotobi.clean({"start": "2024-01-01", "randoms": 300})
+        r = gotobi.study(c, W, ask, bid)
+    finally:
+        gotobi._fetch = real
+    assert abs(r["spread"] - 0.5) < 0.01, r["spread"]
+    assert r["gotobi"]["n"] > 60 and r["gotobi"]["pips"] > 1 and abs(r["other"]["pips"] + 0.7) < 1.0, (r["gotobi"], r["other"])
+    assert r["random"]["reached"] == 0 and r["path"]["into"][0] > 1 and r["path"]["after"][0] < -1
+    rp = {x["start"]: x for x in r["ramp"]}
+    z = rp["00:00"]
+    assert z["ramp"][0] > 1.5 and abs(z["ramp"][1]) < 1 and z["after"][0] < -2 and z["giveBack"] > 1 and z["long"]["gotobi"] > z["long"]["other"], z
+    assert rp["23:00"]["ramp"][0] > 1 and len(z["terciles"]) == 3 and sum(t["days"] for t in z["terciles"]) <= z["upDays"] * 3
+    # through the API
+    gotobi._fetch = rows
+    try:
+        st, x = call("POST", "/gotobi", {"cfg": {"start": "2024-01-01", "end": "2025-06-30", "randoms": 200, "ramp": "00:00, 9:30"}})
+        assert st == 200, x
+        st, v = call("GET", "/gotobi")
+    finally:
+        gotobi._fetch = real
+    assert v["job"]["status"] == "done", v["job"]
+    assert v["res"]["cfg"]["ramp"] == "00:00,09:30" and [x["start"] for x in v["res"]["ramp"]] == ["00:00"]   # 09:30 UTC is after the fix: the evening before is outside the data
+
+
 def test_sdc():
     import sdc
     # the touch study on a made-up series: a drop to the bottom of the channel, then a recovery

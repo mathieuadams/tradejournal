@@ -188,6 +188,12 @@ def handler(event, ctx=None):
             import gaprun
             gaprun.run_job(sub, prog, dl, p.get("on") or "end5")
             set_status(sub, name, status="done", msg="Gap & run done.")
+        elif job == "gotobirun":                        # Gotobi (USDJPY fix): download what's missing, then the study
+            import gotobi
+            if not gotobi.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Gotobi: done.")
         elif job == "sdcrun":                           # Std-dev channel: study + backtest
             import sdc
             if not sdc.run_job(sub, prog, dl):

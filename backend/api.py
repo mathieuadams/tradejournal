@@ -810,6 +810,18 @@ def ivc_run(sub, claims, body, q):
     return ivcrush.run_start(sub, body.get("cfg") or {})
 
 
+@route("GET", "/gotobi")
+def gotobi_view(sub, claims, body, q):
+    import gotobi
+    return gotobi.view(sub)
+
+
+@route("POST", "/gotobi")
+def gotobi_run(sub, claims, body, q):
+    import gotobi
+    return gotobi.run_start(sub, (body or {}).get("cfg") or {})
+
+
 @route("GET", "/sdc")
 def sdc_view(sub, claims, body, q):
     import sdc
