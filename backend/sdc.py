@@ -1,6 +1,7 @@
 """Swing -> Std-dev channel: how stocks behave when they touch the lower lines of a long standard-deviation channel.
 
-Universe: US-listed companies over `minCap` ($50B) market cap with over `minVol` (5M) shares traded a day on average
+Universe: US-listed companies over `minCap` ($50B) market cap with over `minVol` (5M) shares traded a day on average and a
+price today over `minPrice` ($10; priceAtEntry "yes": also at each touch / entry, on split-adjusted prices)
 (FMP screener + profile averageVolume; today's list applied to the past: survivorship bias, the big winners are in it).
 Prices: FMP dividend-adjusted daily bars from 2008.
 
@@ -18,6 +19,8 @@ each towards the lines beyond it.
 Strategy (one position per symbol, entry at a daily close; side long or short, mirrored: "green" = with the trade):
   entry  "touch": the touch day; "reclaim": the first close back above the touched line within `win` days;
          "fvg": the first new bullish FVG within `win` days of the touch.
+  channel direction (the regression slope, at the touch and the entry): slope = off / up / down / with (up for a long,
+         down for a short); applies to the study too.
   filters at the entry: fvg = off / active (a bullish FVG is active, TOS memory) / new (one formed in the last `fvgK` days);
          inertia = off / green (70/40/20-day inertia all rising) / notRed.
   exit   the high reaches the `target` line (filled at it, or at the open above it); stop = none / lower (a close below the
@@ -33,13 +36,13 @@ import store
 from util import BadRequest, iso, now_ny
 
 FROM = "2008-01-01"
-DEFAULT = {"minCap": 50.0, "minVol": 5.0, "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
-           "fvg": "off", "fvgK": 10, "inertia": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "fvgStop": "off", "maxHold": 120,
+DEFAULT = {"minCap": 50.0, "minVol": 5.0, "minPrice": 10.0, "priceAtEntry": "no", "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
+           "fvg": "off", "fvgK": 10, "inertia": "off", "slope": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "fvgStop": "off", "maxHold": 120,
            "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05}
 SPACE = {"side": ["long", "short", "both"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
-         "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "target": [-3, -2, -1, 0, 1, 2, 3],
+         "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "slope": ["off", "up", "down", "with"], "target": [-3, -2, -1, 0, 1, 2, 3],
          "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "fvgStop": ["off", "new", "active"], "maxHold": [20, 40, 60, 120, 250]}
-CHOICES = {"side": ("long", "short", "both"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
+CHOICES = {"slope": ("off", "up", "down", "with"), "priceAtEntry": ("no", "yes"), "side": ("long", "short", "both"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
            "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct"),
            "fvgStop": ("off", "new", "active")}
 LONG_LINES, SHORT_LINES = (-3, -2, -1, 0, 1), (3, 2, 1, 0, -1)
@@ -64,6 +67,7 @@ def clean(c):
     out["stopPct"] = max(0.5, min(60.0, out["stopPct"]))
     out["minCap"] = max(1.0, min(5000.0, out["minCap"]))
     out["minVol"] = max(0.0, min(500.0, out["minVol"]))
+    out["minPrice"] = max(0.0, min(10000.0, out["minPrice"]))
     out["cost"] = max(0.0, min(2.0, out["cost"]))
     for k in ("from", "split"):
         out[k] = str(out[k])[:10]
@@ -81,7 +85,7 @@ def universe(sub, c, refresh=False):
     key = _k(sub, "universe")
     hit = store.get_json(key) or {}
     if not refresh and hit.get("rows") and hit.get("at", "") >= iso(now_ny() - timedelta(days=7)) \
-            and hit.get("minCap") == c["minCap"] and hit.get("minVol") == c["minVol"]:
+            and hit.get("minCap") == c["minCap"] and hit.get("minVol") == c["minVol"] and hit.get("minPrice", 0) == c["minPrice"]:
         return hit
     import allstocks
     import fmp
@@ -93,6 +97,8 @@ def universe(sub, c, refresh=False):
         s = allstocks._alp(r.get("symbol"))
         if not s or r.get("isEtf") or r.get("isFund") or float(r.get("marketCap") or 0) < c["minCap"] * 1e9:
             continue
+        if r.get("price") is not None and float(r.get("price") or 0) < c["minPrice"]:
+            continue                                    # under the minimum price today
         av = None
         try:
             p = fmp._get(k, "profile", {"symbol": fmp._sym(s)}) or []
@@ -103,9 +109,10 @@ def universe(sub, c, refresh=False):
         av = float(av or r.get("volume") or 0)
         if av >= c["minVol"] * 1e6:
             rows.append({"sym": s, "name": r.get("companyName") or p.get("companyName") or s, "cap": round(float(r.get("marketCap") or 0) / 1e9, 1),
+                         "price": r.get("price"),
                          "avgVol": round(av / 1e6, 2), "sector": r.get("sector") or p.get("sector") or ""})
     rows.sort(key=lambda x: -x["cap"])
-    hit = {"rows": rows, "at": iso(now_ny()), "minCap": c["minCap"], "minVol": c["minVol"]}
+    hit = {"rows": rows, "at": iso(now_ny()), "minCap": c["minCap"], "minVol": c["minVol"], "minPrice": c["minPrice"]}
     store.put_json(key, hit)
     return hit
 
@@ -129,10 +136,13 @@ def prices(sub, sym):
     return b
 
 
-def channel(b, L):
+def channel(b, L, slope=None):
     """Point-in-time regression channel: (base, std) per day (None before `L` bars)."""
     n = len(b)
     base, sd = [None] * n, [None] * n
+    slope = [] if slope is None else slope
+    slope.clear()
+    slope.extend([None] * n)
     if n < L or L < 3:
         return base, sd
     sx = L * (L - 1) / 2
@@ -156,6 +166,7 @@ def channel(b, L):
             a = (sy - sl * sx) / L
             sse = syy - a * sy - sl * sxy
             base[t] = a + sl * (L - 1)
+            slope[t] = sl
             sd[t] = math.sqrt(max(0.0, sse) / (L - 1))
     return base, sd
 
@@ -168,6 +179,7 @@ class Sym:
         self.sym, self.b = sym, b
         self.d = [x[0] for x in b]
         self.ch = {}
+        self.slopes = {}
         fv = diag.fvg(b)
         self.bullA = [x[2] is not None for x in fv]
         self.bullNew = [x[4] for x in fv]
@@ -180,8 +192,21 @@ class Sym:
 
     def chan(self, L):
         if L not in self.ch:
-            self.ch[L] = channel(self.b, L)
+            sl = []
+            self.ch[L] = channel(self.b, L, sl)
+            self.slopes[L] = sl
         return self.ch[L]
+
+    def slope_ok(self, L, t, side, rule):
+        """The channel's direction (regression slope) at day t: rule off / up / down / with (up for a long, down for a short)."""
+        if rule == "off":
+            return True
+        self.chan(L)
+        sl = self.slopes[L][t]
+        if sl is None:
+            return False
+        want = (1 if side > 0 else -1) if rule == "with" else (1 if rule == "up" else -1)
+        return sl * want > 0
 
     def line(self, L, t, m):
         base, sd = self.chan(L)
@@ -246,7 +271,8 @@ def study(syms, c):
                 fa, fn = S.fvg_with(side)
                 iw, _ = S.inertia_with(side)
                 for t in S.touches(L, m, side):
-                    if S.d[t] < c["from"]:
+                    if S.d[t] < c["from"] or (c.get("priceAtEntry") == "yes" and S.b[t][4] < c.get("minPrice", 0)) \
+                            or not S.slope_ok(L, t, side, c.get("slope", "off")):
                         continue
                     e = _event(S, L, t, m, H, side)
                     groups["all"].append(e)
@@ -353,11 +379,15 @@ def trades(syms, c):
                         e = None
                     elif c["inertia"] == "notRed" and ia[e]:
                         e = None
+                    elif not S.slope_ok(L, e, side, c.get("slope", "off")):
+                        e = None
                 if e is not None or c["entry"] == "touch":
                     break
             if e is None or e <= busy:
                 continue
             px = b[e][4]
+            if c.get("priceAtEntry") == "yes" and px < c.get("minPrice", 0):
+                continue                                # under the minimum price at the entry (split-adjusted)
             stop_px = px * (1 - side * c["stopPct"] / 100)
             x, why, xp = None, "time", None
             for j in range(e + 1, min(n, e + c["maxHold"] + 1)):
@@ -432,10 +462,11 @@ def today(syms, c):
         if base[t] is None or not sd[t]:
             continue
         z = (S.b[t][4] - base[t]) / sd[t]
+        sl = S.slopes[L][t]
         tz = S.touches(L, m, -1 if c["side"] == "short" else 1)
         last = S.d[tz[-1]] if tz else None
         out.append({"sym": S.sym, "d": S.d[t], "c": S.b[t][4], "z": round(z, 2), "lowZ": round((S.b[t][3] - base[t]) / sd[t], 2),
-                    "highZ": round((S.b[t][2] - base[t]) / sd[t], 2),
+                    "highZ": round((S.b[t][2] - base[t]) / sd[t], 2), "slopeYr": round(sl * 252 / base[t], 4) if sl is not None and base[t] else None,
                     "lines": {k: round(base[t] + k * sd[t], 2) for k in (-3, -2, -1, 0, 1, 2, 3)}, "bullFvg": S.bullA[t], "bearFvg": S.bearA[t], "green": S.green[t],
                     "red": S.red[t], "lastTouch": last, "recent": bool(tz and t - tz[-1] <= c["win"])})
     out.sort(key=lambda x: x["z"] if c["side"] == "long" else -x["z"] if c["side"] == "short" else -abs(x["z"]))

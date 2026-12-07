@@ -670,8 +670,9 @@ def fake_sec_http(url, ua, timeout=40):
 def fake_fmp_get(key, path, params, timeout=40):
     from datetime import date as _dt
     if path == "company-screener" and params.get("marketCapMoreThan"):          # the large caps (std-dev channel universe)
-        return [{"symbol": s, "companyName": s + " Inc.", "marketCap": cap * 1e9, "sector": "Technology", "volume": 9e6, "isEtf": False, "isFund": False}
-                for s, cap in (("AAPL", 3500), ("MSFT", 3200), ("NVDA", 3000), ("JPM", 600), ("XOM", 450), ("THIN", 80), ("SMALLCAP", 20))]
+        return [{"symbol": s, "companyName": s + " Inc.", "marketCap": cap * 1e9, "sector": "Technology", "volume": 9e6, "isEtf": False, "isFund": False,
+                 "price": 7.5 if s == "CHEAP" else 150.0}
+                for s, cap in (("AAPL", 3500), ("MSFT", 3200), ("NVDA", 3000), ("JPM", 600), ("XOM", 450), ("THIN", 80), ("SMALLCAP", 20), ("CHEAP", 90))]
     if path == "company-screener":
         return [{"symbol": s, "isEtf": False, "isFund": False, "exchange": "NASDAQ"} for s in ("MOMO", "RUNR", "SLOW", "ZZNO", "QQBAD", "AKO-A", "XYZ-PA", "ABC-WS")] + [{"symbol": "ETFX", "isEtf": True}]
     if path == "delisted-companies":
@@ -737,7 +738,7 @@ def fake_fmp_get(key, path, params, timeout=40):
     if path == "profile":
         if params.get("symbol") == "DDD":
             return [{"symbol": params.get("symbol"), "cik": "0000001002", "companyName": "Delta Removed Co."}]
-        av = {"averageVolume": 1.2e6 if params.get("symbol") == "THIN" else 2.5e7} if params.get("symbol") in ("AAPL", "MSFT", "NVDA", "JPM", "XOM", "THIN") else {}
+        av = {"averageVolume": 1.2e6 if params.get("symbol") == "THIN" else 2.5e7} if params.get("symbol") in ("AAPL", "MSFT", "NVDA", "JPM", "XOM", "THIN", "CHEAP") else {}
         if params.get("symbol") in SEC_COS:              # listing dates (IV crush's newer-stock filter): the last one is recent
             return [{"symbol": params.get("symbol"), "ipoDate": "2023-06-15" if params.get("symbol") == sorted(SEC_COS)[-1] else "1995-03-01", **av}]
         return [{"symbol": params.get("symbol"), **av}] if av else []

@@ -1241,7 +1241,13 @@ def test_sdc():
     assert v["job"]["status"] == "done", v["job"]
     res = v["res"]
     us = {x["sym"] for x in res["universe"]["rows"]}
-    assert us == {"AAPL", "MSFT", "NVDA", "JPM", "XOM"}, us
+    assert us == {"AAPL", "MSFT", "NVDA", "JPM", "XOM"}, us                  # CHEAP: $7.50 today, under the $10 minimum
+    pa = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "priceAtEntry": "yes", "minPrice": 1e6})
+    assert pa == []                                                          # the price rule at the entry
+    up = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "slope": "up"})
+    dn = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "slope": "down"})
+    assert len(up) == len(ts) and dn == [] and S.slopes[1000][S.d.index(ts[0]["entry"])] > 0      # a rising channel at the touch
+    assert sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "slope": "with"}) == up
     assert "-2" in res["study"]["long"] and "2" in res["study"]["short"] and "train" in res["stats"] and res["cfg"]["extra"] == "KO"
     # the optimizer: only the ticked settings change
     st_, o = call("POST", "/sdc/opt", {"cfg": {"length": 500}, "keys": ["target", "stop"], "runs": 6, "minN": 1, "restart": True})
