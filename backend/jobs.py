@@ -28,7 +28,10 @@ def _invoke(payload):
 def status(sub, name):
     name = space.job(name)
     it = db.get(db.upk(sub), "JOB#" + name) or {}
-    return {k: v for k, v in it.items() if k not in ("PK", "SK")}
+    out = {k: v for k, v in it.items() if k not in ("PK", "SK")}
+    if out.get("status") == "running" and out.get("at", "") < iso(now_ny() - timedelta(minutes=20)):
+        out.update(status="error", msg="Stopped: no progress for 20 minutes (the run was cut off). Press Run again.")
+    return out
 
 
 def set_status(sub, name, **kw):

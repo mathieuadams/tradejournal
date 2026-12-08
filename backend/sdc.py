@@ -897,7 +897,9 @@ def run_job(sub, prog, deadline):
         syms, u, miss = load(sub, c, prog, deadline - 90)
     except TimeoutError:
         return False                                    # prices still loading (cached as they come): go on in the next run
-    prog("Study…")
+    if time.time() > deadline - 420:
+        return False                                    # loaded late in this run: study in a fresh one (the prices are cached now)
+    prog(f"Study ({len(syms)} stocks)…")
     st_ = study(syms, c)
     prog("Backtest…")
     ts = trades(syms, c)
