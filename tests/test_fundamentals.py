@@ -1254,7 +1254,7 @@ def test_sdc():
     assert sdc.norm({"opt": "stock", "optDelta": 0.5, "target": 0}, c) == {"opt": "stock", "target": 0}
     # the whole run through the API: the universe drops the low-volume and the small company
     call("PUT", "/fmp", {"key": "k" * 32})
-    st_, r = call("POST", "/sdc", {"cfg": {"length": 500, "from": "2012-01-01", "extra": "ko"}})
+    st_, r = call("POST", "/sdc", {"cfg": {"length": 500, "from": "2012-01-01", "extra": "ko", "pit": "no"}})
     assert st_ == 200, r
     st_, v = call("GET", "/sdc")
     assert v["job"]["status"] == "done", v["job"]
@@ -1268,6 +1268,20 @@ def test_sdc():
     assert len(up) == len(ts) and dn == [] and S.slopes[1000][S.d.index(ts[0]["entry"])] > 0      # a rising channel at the touch
     assert sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "slope": "with"}) == up
     assert "-2" in res["study"]["long"] and "2" in res["study"]["short"] and "train" in res["stats"] and res["cfg"]["extra"] == "KO"
+    # point in time: SMALL (over $50B before 2019) and GONE (delisted 2022) are in; THIN (volume) and CHEAP ($7.50) never
+    st_, r = call("POST", "/sdc", {"cfg": {"length": 500, "from": "2012-01-01", "pit": "yes", "line": -1, "target": 0, "entry": "touch", "stop": "none", "nRand": 300}})
+    st_, v = call("GET", "/sdc")
+    assert v["job"]["status"] == "done", v["job"]
+    res = v["res"]
+    ur = {x["sym"]: x for x in res["universe"]["rows"]}
+    assert set(ur) == {"AAPL", "MSFT", "NVDA", "JPM", "XOM", "SMALL", "GONE"} and res["universe"]["pit"], set(ur)
+    assert ur["SMALL"]["last"] < "2019-01-01" and ur["GONE"]["last"] <= "2022-06-30" and ur["NVDA"]["first"] < "2013-01-01", ur
+    assert all(not (t["sym"] == "SMALL" and t["entry"] >= "2019-01-01") for t in res["trades"])
+    assert all(x["sym"] != "GONE" and x["sym"] != "SMALL" for x in res["today"])
+    bn = res["bench"]
+    assert res["random"]["all"]["n"] > 100 and bn and set(bn["series"]) >= {"Strategy", "SPY same days", "QQQ same days", "Random (scaled)", "SPY buy & hold"}, bn and bn.keys()
+    assert len(bn["grid"]) == len(bn["series"]["Strategy"]) and bn["peak"] >= 1 and bn["same"]["SPY"]["n"] == res["stats"]["all"]["n"]
+    assert bn["series"]["Strategy"][-1] == round(sum(1000 * t["ret"] for t in res["trades"] if t["why"] != "open")) or len(res["trades"]) == 800
     # the optimizer: only the ticked settings change
     st_, o = call("POST", "/sdc/opt", {"cfg": {"length": 500}, "keys": ["target", "stop"], "runs": 6, "minN": 1, "restart": True})
     st_, v = call("GET", "/sdc")

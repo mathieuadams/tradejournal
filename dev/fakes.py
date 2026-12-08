@@ -672,9 +672,23 @@ def fake_fmp_get(key, path, params, timeout=40):
     if path == "company-screener" and params.get("marketCapMoreThan"):          # the large caps (std-dev channel universe)
         return [{"symbol": s, "companyName": s + " Inc.", "marketCap": cap * 1e9, "sector": "Technology", "volume": 9e6, "isEtf": False, "isFund": False,
                  "price": 7.5 if s == "CHEAP" else 150.0}
-                for s, cap in (("AAPL", 3500), ("MSFT", 3200), ("NVDA", 3000), ("JPM", 600), ("XOM", 450), ("THIN", 80), ("SMALLCAP", 20), ("CHEAP", 90))]
+                for s, cap in (("AAPL", 3500), ("MSFT", 3200), ("NVDA", 3000), ("JPM", 600), ("XOM", 450), ("THIN", 80), ("SMALL", 20), ("CHEAP", 90))]
     if path == "company-screener":
         return [{"symbol": s, "isEtf": False, "isFund": False, "exchange": "NASDAQ"} for s in ("MOMO", "RUNR", "SLOW", "ZZNO", "QQBAD", "AKO-A", "XYZ-PA", "ABC-WS")] + [{"symbol": "ETFX", "isEtf": True}]
+    if path == "historical-market-capitalization":           # point-in-time universe (std-dev channel)
+        caps = {"AAPL": 3500, "MSFT": 3200, "NVDA": 3000, "JPM": 600, "XOM": 450, "THIN": 80, "SMALL": 20, "CHEAP": 90, "GONE": 200, "OLDY": 5}
+        sy = params.get("symbol")
+        if sy not in caps:
+            return []
+        out, d, end = [], _dt.fromisoformat(params.get("from") or "2008-01-01"), _dt.fromisoformat(params.get("to") or _dt.today().isoformat())
+        while d <= end:
+            if d.weekday() < 5:
+                cp = 120 if sy == "SMALL" and d.year < 2019 else caps[sy]
+                out.append({"symbol": sy, "date": d.isoformat(), "marketCap": cp * 1e9})
+            d += timedelta(days=1)
+        return out[::-1][:int(params.get("limit") or 5000)]
+    if path == "splits":
+        return [{"symbol": "NVDA", "date": "2024-06-10", "numerator": 10, "denominator": 1}] if params.get("symbol") == "NVDA" else []
     if path == "delisted-companies":
         return [{"symbol": "GONE", "exchange": "NYSE", "delistedDate": "2022-06-30"}, {"symbol": "OLDY", "exchange": "NYSE", "delistedDate": "2012-01-01"}] if int(params.get("page") or 0) == 0 else []
     if path == "historical-price-eod/full" and params.get("symbol") == "^VIX":
@@ -702,8 +716,10 @@ def fake_fmp_get(key, path, params, timeout=40):
             if d.weekday() < 5 and holistudy.holiday_name(d) == "Special closure" and not (d.month == 1 and d.day == 1):
                 o = px
                 px *= 1 + rnd.gauss(0.0003, 0.011)
-                out.append({"symbol": params.get("symbol"), "date": d.isoformat(), "adjOpen": round(o, 2), "adjHigh": round(max(o, px) * 1.003, 2),
-                            "adjLow": round(min(o, px) * 0.997, 2), "adjClose": round(px, 2)})
+                k = 0.02 if params.get("symbol") == "CHEAP" else 1.0
+                out.append({"symbol": params.get("symbol"), "date": d.isoformat(), "adjOpen": round(o * k, 4), "adjHigh": round(max(o, px) * 1.003 * k, 4),
+                            "adjLow": round(min(o, px) * 0.997 * k, 4), "adjClose": round(px * k, 4),
+                            "volume": 1.2e6 if params.get("symbol") == "THIN" else 2.5e7})
             d += timedelta(days=1)
         return out[::-1]
     if path == "sp500-constituent":

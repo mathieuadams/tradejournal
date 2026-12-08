@@ -20,7 +20,7 @@ const SD_LBL = { side: 'Side', length: 'Channel length (bars)', line: 'Touched l
   inertia: 'Inertia filter', slope: 'Channel direction', target: 'Target line', stop: 'Stop', stopPct: 'Stop (%)', fvgStop: 'FVG stop', maxHold: 'Max hold (days)',
   opt: 'Trade with', optDelta: 'Delta', optDte: 'Days to expiry', optWidth: 'Credit spread width (%)' };
 const SIG = k => k === 0 ? 'Middle (0)' : (k > 0 ? '+' : '−') + Math.abs(k) + 'σ';
-const SD_OPT = { slope: [['off', 'Any'], ['up', 'Rising'], ['down', 'Falling'], ['with', 'With the trade (rising long / falling short)']], priceAtEntry: [['no', 'No (today only)'], ['yes', 'Yes (split-adjusted prices)']], side: [['long', 'Long (touch from above, up)'], ['short', 'Short (touch from below, down)'], ['both', 'Both (short mirrored: lines with the sign flipped)']], line: [-3, -2, -1, 0, 1, 2, 3].map(k => [k, SIG(k)]),
+const SD_OPT = { slope: [['off', 'Any'], ['up', 'Rising'], ['down', 'Falling'], ['with', 'With the trade (rising long / falling short)']], priceAtEntry: [['no', 'No (today only)'], ['yes', 'Yes (split-adjusted prices)']], pit: [['yes', 'Point in time (cap, volume, price at the entry)'], ['no', "Today's list (survivorship bias)"]], side: [['long', 'Long (touch from above, up)'], ['short', 'Short (touch from below, down)'], ['both', 'Both (short mirrored: lines with the sign flipped)']], line: [-3, -2, -1, 0, 1, 2, 3].map(k => [k, SIG(k)]),
   entry: [['touch', 'At the touch'], ['reclaim', 'Close back across the line'], ['fvg', 'First new FVG with the trade']],
   fvg: [['off', 'Off'], ['active', 'FVG with the trade active'], ['new', 'New FVG with the trade']], inertia: [['off', 'Off'], ['green', 'With the trade (green long / red short)'], ['notRed', 'Not against']],
   target: [-3, -2, -1, 0, 1, 2, 3].map(k => [k, SIG(k)]), stop: [['none', 'None'], ['lower', 'Close past the next line against'], ['pct', '% against the entry']],
@@ -33,6 +33,25 @@ function sdField(k, lab, st) {
   return `<label class="f">${lab}<input data-sd="${k}" ${st == null ? 'type="date"' : st === 'text' ? 'type="text" style="width:220px"' : `type="number" step="${st}" style="width:100px"`} value="${esc(String(c[k] ?? ''))}"></label>`;
 }
 
+function sdPnl(B) {
+  const names = Object.keys(B.series), col = { 'Strategy': '#4ea1ff', 'SPY same days': '#f0b429', 'QQQ same days': '#c084fc', 'Random (scaled)': '#94a3b8', 'SPY buy & hold': '#22c55e', 'QQQ buy & hold': '#ef4444' };
+  const W = 1000, H = 300, pl = 70, pb = 24, all = names.flatMap(n => B.series[n]), lo = Math.min(0, ...all), hi = Math.max(1, ...all), n = B.grid.length;
+  const X = i => pl + (W - pl - 10) * i / Math.max(1, n - 1), Y = v => 10 + (H - pb - 10) * (hi - v) / (hi - lo || 1);
+  const money = v => (v < 0 ? '−$' : '$') + Math.abs(Math.round(v)).toLocaleString();
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
+  const yrs = B.grid.map((g, i) => [g.slice(0, 4), i]).filter(([y, i]) => i === 0 || B.grid[i - 1].slice(0, 4) !== y);
+  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">
+    ${ticks.map(v => `<line x1="${pl}" x2="${W - 10}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2a3140" stroke-width="1"/><text x="${pl - 6}" y="${Y(v) + 4}" fill="#8b95a7" font-size="11" text-anchor="end">${money(v)}</text>`).join('')}
+    <line x1="${pl}" x2="${W - 10}" y1="${Y(0)}" y2="${Y(0)}" stroke="#55607a" stroke-width="1"/>
+    ${yrs.map(([y, i]) => `<text x="${X(i)}" y="${H - 6}" fill="#8b95a7" font-size="11" text-anchor="middle">${y}</text>`).join('')}
+    ${names.map(k => `<polyline fill="none" stroke="${col[k] || '#aaa'}" stroke-width="${k === 'Strategy' ? 2.4 : 1.4}" ${k.includes('hold') ? 'stroke-dasharray="5 4"' : ''} points="${B.series[k].map((v, i) => X(i).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ')}"/>`).join('')}</svg>`;
+  return `<section class="panel"><div class="hd"><h2>P&amp;L</h2><span class="dim" style="font-size:13px">$1,000 per trade, booked at the exit · peak ${B.peak} open at once = $${B.cap.toLocaleString()} of capital · ${B.years} years</span></div>
+    <div class="bd">${svg}<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin:6px 0">${names.map(k => `<span><span style="display:inline-block;width:14px;height:3px;background:${col[k] || '#aaa'};vertical-align:middle"></span> ${esc(k)}</span>`).join('')}</div>
+    <table class="tbl"><thead><tr><th></th><th class="r">P&amp;L</th><th class="r">Per year</th><th class="r">On the peak capital</th><th class="r">Max drawdown</th></tr></thead><tbody>
+    ${B.summary.map(x => `<tr><td>${esc(x.name)}</td><td class="r ${cls(x.pnl)}">${money(x.pnl)}</td><td class="r ${cls(x.perYr)}">${money(x.perYr)}</td><td class="r">${x.onCap == null ? '—' : (x.onCap * 100).toFixed(1) + '%'}</td><td class="r loss">${money(x.mdd)}</td></tr>`).join('')}</tbody></table>
+    <div class="note">Same days: each trade's $1,000 in SPY / QQQ from its entry to its exit instead. Buy &amp; hold: the peak capital in SPY / QQQ from the first entry. Random: the random trades' P&amp;L scaled to the strategy's number of trades. Month-end points; open trades not counted.</div></div></section>`;
+}
+
 function sdHtml() {
   const D = S.sd, v = D.v || {}, r = v.res, j = v.job || {}, run = j.status === 'running';
   const pc = x => x == null ? '—' : (x * 100).toFixed(1) + '%', dd = x => x == null ? '—' : x;
@@ -40,7 +59,8 @@ function sdHtml() {
       <button class="btn" data-sdb="reset">Defaults</button><button class="btn primary" data-sdb="run" style="margin-left:6px" ${run ? 'disabled' : ''}>${run ? 'Running…' : 'Run'}</button></div>
     ${run ? `<div class="bd dim">${esc(j.msg || 'Running…')}</div>` : j.status === 'error' ? `<div class="bd loss">${esc(j.msg || '')}</div>` : ''}
     <div class="bd"><div class="dim" style="font-size:12px;margin-bottom:4px">Universe</div><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
-      ${sdField('minCap', 'Market cap over ($B)', 1)}${sdField('minVol', 'Avg volume over (M shares)', 0.5)}${sdField('minPrice', 'Price over ($)', 1)}${sdField('priceAtEntry', 'Price rule also at the entry', 1)}${sdField('extra', 'Extra symbols', 'text')}</div></div>
+      ${sdField('pit', 'Universe', 1)}${sdField('minCap', 'Market cap over ($B)', 1)}${sdField('minVol', 'Avg volume over (M shares)', 0.5)}${sdField('minPrice', 'Price over ($)', 1)}${D.cfg.pit === 'no' ? sdField('priceAtEntry', 'Price rule also at the entry', 1) : sdField('candCap', 'Candidates: today over ($B) + delisted', 0.5)}${sdField('extra', 'Extra symbols', 'text')}${sdField('nRand', 'Random trades', 100)}</div>
+      ${D.cfg.pit !== 'no' ? '<div class="note">Point in time: a stock is in on a day if that day its market cap, 50-day average volume and real (un-split) price pass the rules. Candidates: today\'s stocks over the floor + the companies delisted since From. The first run reads the market-cap history of every candidate (several minutes, then cached).</div>' : ''}</div>
     <div class="bd"><div class="dim" style="font-size:12px;margin-bottom:4px">Study</div><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
       ${sdField('length', SD_LBL.length, 50)}${sdField('horizon', 'Look ahead (days)', 10)}${sdField('from', 'From', null)}${sdField('split', 'Train / test split', null)}</div></div>
     <div class="bd"><div class="dim" style="font-size:12px;margin-bottom:4px">Strategy</div><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
@@ -51,9 +71,9 @@ function sdHtml() {
       <div class="note">Same entries and exits, priced with Black-Scholes (IV = 60-day realized vol × the multiplier, floor 15%). Out at the stock's exit or at expiry, whichever comes first. Return = on the premium paid (call, debit) or on the risk (credit: width − credit).</div>
       <div class="note">The channel is fitted each day on the bars up to that day (no look-ahead), like the TradingView indicator on that day's last bar. Today's universe is used for the past (survivorship bias: the stocks that made it to $50B are in it).</div></div></section>`;
   if (!r) return h + sdOptHtml() + `<div class="panel"><div class="empty">Press Run (the first run loads the prices: a few minutes).</div></div>`;
-  h += `<section class="panel"><div class="hd"><h2>Universe</h2><span class="dim" style="font-size:13px">${r.universe.n} stocks · ${esc(r.universe.at.slice(0, 10))}</span><div class="grow"></div><button class="btn" data-sdb="uni">${D.showU ? 'Hide' : 'Show'}</button></div>
-    ${D.showU ? `<div class="bd" style="overflow:auto;max-height:360px"><table class="tbl"><thead><tr><th>Symbol</th><th>Name</th><th>Sector</th><th class="r">Price</th><th class="r">Cap ($B)</th><th class="r">Avg vol (M)</th></tr></thead><tbody>
-      ${r.universe.rows.map(x => `<tr><td>${esc(x.sym)}</td><td>${esc(x.name)}</td><td>${esc(x.sector)}</td><td class="r">${x.price == null ? '—' : (+x.price).toFixed(2)}</td><td class="r">${x.cap}</td><td class="r">${x.avgVol}</td></tr>`).join('')}</tbody></table></div>` : ''}
+  h += `<section class="panel"><div class="hd"><h2>Universe</h2><span class="dim" style="font-size:13px">${r.universe.n} stocks${r.universe.pit ? ' in at some point (point in time)' : ' (today\'s list)'} · ${esc(r.universe.at.slice(0, 10))}</span><div class="grow"></div><button class="btn" data-sdb="uni">${D.showU ? 'Hide' : 'Show'}</button></div>
+    ${D.showU ? `<div class="bd" style="overflow:auto;max-height:360px"><table class="tbl"><thead><tr><th>Symbol</th><th>Name</th><th>Sector</th><th class="r">Price</th><th class="r">Cap ($B)</th><th class="r">Avg vol (M)</th>${r.universe.pit ? '<th>In from</th><th>Last day in</th><th>Delisted</th>' : ''}</tr></thead><tbody>
+      ${r.universe.rows.map(x => `<tr><td>${esc(x.sym)}</td><td>${esc(x.name)}</td><td>${esc(x.sector)}</td><td class="r">${x.price == null ? '—' : (+x.price).toFixed(2)}</td><td class="r">${esc(String(x.cap ?? '—'))}</td><td class="r">${x.avgVol ?? '—'}</td>${r.universe.pit ? `<td>${esc(x.first || '')}</td><td>${esc(x.last || '')}</td><td>${esc(x.dl || '')}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : ''}
     ${r.missing && r.missing.length ? `<div class="bd note">No prices: ${esc(r.missing.join(', '))}</div>` : ''}</section>`;
   // the answer: touched a line → did it go on to the next lines (up for long touches, down for short ones), how often, how fast
   const GR = [['all', 'All touches'], ['fvg', 'FVG with the move active at the touch'], ['inertia', 'Inertia with the move (green up / red down)'], ['both', 'Both'], ['fvgAfter', `New FVG with the move within ${r.cfg.win} days`]];
@@ -75,9 +95,13 @@ function sdHtml() {
   const row = (lab, x) => `<tr><td>${lab}</td><td class="r">${x.n || 0}</td><td class="r">${pc(x.win)}</td><td class="r ${cls(x.avg)}">${pc(x.avg)}</td><td class="r ${cls(x.med)}">${pc(x.med)}</td><td class="r">${x.pf ?? '—'}</td>
     <td class="r">${x.days ?? '—'}</td><td class="r">${x.perDay == null ? '—' : (x.perDay * 100).toFixed(3) + '%'}</td><td class="r">${x.t ?? '—'}</td><td class="r">${pc(x.target)}</td><td class="r">${pc(x.stop)}</td><td class="r">${pc(x.fvg)}</td><td class="r loss">${pc(x.worst)}</td></tr>`;
   h += `<section class="panel"><div class="hd"><h2>Strategy</h2><span class="dim" style="font-size:13px">one position per stock · returns per trade after costs${r.cfg.opt && r.cfg.opt !== 'stock' ? ' · ' + esc(SD_OPT.opt.find(o => o[0] === r.cfg.opt)[1]) + ` · delta ${r.cfg.optDelta} · ${r.cfg.optDte}d` : ''}</span></div><div class="bd" style="overflow:auto"><table class="tbl"><thead><tr><th></th><th class="r">Trades</th><th class="r">Win</th><th class="r">Avg</th><th class="r">Median</th><th class="r">PF</th><th class="r">Avg days</th><th class="r">Per day held</th><th class="r">t-stat</th><th class="r">At target</th><th class="r">Stopped</th><th class="r">… by FVG</th><th class="r">Worst</th></tr></thead><tbody>
-    ${row('All', s.all)}${s.long ? row('&nbsp;&nbsp;Long', s.long) + row('&nbsp;&nbsp;Short', s.short) : ''}${row(`Train (before ${esc(r.cfg.split)})`, s.train)}${row('Test', s.test)}</tbody></table>
+    ${row('All', s.all)}${s.long ? row('&nbsp;&nbsp;Long', s.long) + row('&nbsp;&nbsp;Short', s.short) : ''}${row(`Train (before ${esc(r.cfg.split)})`, s.train)}${row('Test', s.test)}
+    ${r.random ? row(`<span class="dim">Random entries (${r.random.all.n}, same rules)</span>`, r.random.all) + row('<span class="dim">&nbsp;&nbsp;Random, train</span>', r.random.train) + row('<span class="dim">&nbsp;&nbsp;Random, test</span>', r.random.test) : ''}
+    ${r.bench ? Object.entries(r.bench.same).map(([k, x]) => row(`<span class="dim">${k} over the same days</span>`, x)).join('') : ''}</tbody></table>
+    ${r.bench ? `<div class="note">Trades that beat ${Object.entries(r.bench.beat).map(([k, x]) => `${k} over the same days: ${pc(x)}`).join(' · ')}</div>` : ''}
     <table class="tbl" style="margin-top:10px"><thead><tr><th>Year</th><th class="r">Trades</th><th class="r">Win</th><th class="r">Avg</th><th class="r">PF</th></tr></thead><tbody>
     ${r.years.map(y => `<tr><td>${y.year}</td><td class="r">${y.n}</td><td class="r">${pc(y.win)}</td><td class="r ${cls(y.avg)}">${pc(y.avg)}</td><td class="r">${y.pf ?? '—'}</td></tr>`).join('')}</tbody></table></div></section>`;
+  if (r.bench) h += sdPnl(r.bench);
   h += `<section class="panel"><div class="hd"><h2>Now</h2><span class="dim" style="font-size:13px">${r.cfg.side === 'short' ? 'closest to the top' : r.cfg.side === 'both' ? 'furthest from the middle' : 'closest to the bottom'} of the channel (z = σ from the middle)${r.open.length ? ` · ${r.open.length} open trade(s)` : ''}</span></div><div class="bd" style="overflow:auto;max-height:420px"><table class="tbl"><thead><tr><th>Symbol</th><th class="r">Close</th><th class="r">Channel / yr</th><th class="r">z</th><th class="r">Low z</th><th class="r">High z</th>${[-3, -2, -1, 0, 1, 2, 3].map(k => `<th class="r">${SIG(k)}</th>`).join('')}<th>Bull FVG</th><th>Bear FVG</th><th>Inertia</th><th>Last touch</th></tr></thead><tbody>
     ${r.today.map(x => `<tr><td><b>${esc(x.sym)}</b>${x.recent ? ' <span class="pill ok">touch</span>' : ''}${r.open.some(o => o.sym === x.sym) ? ' <span class="pill warn">open</span>' : ''}</td><td class="r">${x.c.toFixed(2)}</td><td class="r ${cls(x.slopeYr)}">${x.slopeYr == null ? '—' : (x.slopeYr * 100).toFixed(0) + '%'}</td><td class="r ${cls(x.z)}">${x.z}</td><td class="r">${x.lowZ}</td><td class="r">${x.highZ ?? ''}</td>
       ${[-3, -2, -1, 0, 1, 2, 3].map(k => `<td class="r">${x.lines[k] ?? ''}</td>`).join('')}<td>${x.bullFvg ? '✓' : ''}</td><td>${x.bearFvg ? '✓' : ''}</td><td>${x.green ? '<span class="gain">green</span>' : x.red ? '<span class="loss">red</span>' : 'yellow'}</td><td>${esc(x.lastTouch || '')}</td></tr>`).join('')}</tbody></table></div></section>`;
@@ -106,7 +130,7 @@ function sdOptHtml() {
 
 document.addEventListener('change', e => {
   const t = e.target, D = S.sd;
-  if (t.dataset && t.dataset.sd && D.cfg) { const k = t.dataset.sd, num = t.type === 'number' || ['line', 'target'].includes(k); D.cfg[k] = num ? +t.value : t.value; }
+  if (t.dataset && t.dataset.sd && D.cfg) { const k = t.dataset.sd, num = t.type === 'number' || ['line', 'target'].includes(k); D.cfg[k] = num ? +t.value : t.value; if (k === 'pit') $('#sw-body').innerHTML = sdHtml(); }
   if (t.id === 'sd-grp') { D.grp = t.value; $('#sw-body').innerHTML = sdHtml(); }
   if (t.dataset && t.dataset.sdk) { const ks = new Set(D.keys || []); t.checked ? ks.add(t.dataset.sdk) : ks.delete(t.dataset.sdk); D.keys = [...ks]; }
   if (t.id === 'sd-by') D.by = t.value;

@@ -1,8 +1,11 @@
 """Swing -> Std-dev channel: how stocks behave when they touch the lower lines of a long standard-deviation channel.
 
-Universe: US-listed companies over `minCap` ($50B) market cap with over `minVol` (5M) shares traded a day on average and a
-price today over `minPrice` ($10; priceAtEntry "yes": also at each touch / entry, on split-adjusted prices)
-(FMP screener + profile averageVolume; today's list applied to the past: survivorship bias, the big winners are in it).
+Universe, pit "yes" (point in time, the default): a stock is in on a day if that day its market cap (FMP history) was over
+`minCap`, its 50-day average volume over `minVol` M shares and its real (un-split) price over `minPrice`. Candidates: today's
+stocks over `candCap` ($2B) + the companies delisted since `from` - no survivorship bias from today's list.
+pit "no": today's companies over `minCap` / `minVol` / `minPrice` applied to the past (survivorship bias).
+Benchmarks: the same trades with SPY / QQQ over the same days, SPY / QQQ bought and held with the peak capital, and
+`nRand` random entries with the same rules.
 Prices: FMP dividend-adjusted daily bars from 2008.
 
 The channel is the TradingView "Standard Deviation Channel" (linear regression of the close over `length` bars, lines at
@@ -39,6 +42,7 @@ FROM = "2008-01-01"
 DEFAULT = {"minCap": 50.0, "minVol": 5.0, "minPrice": 10.0, "priceAtEntry": "no", "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
            "fvg": "off", "fvgK": 10, "inertia": "off", "slope": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "fvgStop": "off", "maxHold": 120,
            "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05,
+           "pit": "yes", "candCap": 2.0, "nRand": 2000,
            "opt": "stock", "optDelta": 0.6, "optDte": 90, "optWidth": 5.0, "ivMult": 1.2, "optCost": 3.0}
 SPACE = {"side": ["long", "short", "both"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
          "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "slope": ["off", "up", "down", "with"], "target": [-3, -2, -1, 0, 1, 2, 3],
@@ -46,7 +50,7 @@ SPACE = {"side": ["long", "short", "both"], "length": [500, 750, 1000, 1250, 150
          "opt": ["stock", "call", "debit", "credit"], "optDelta": [0.3, 0.4, 0.5, 0.6, 0.7, 0.8], "optDte": [30, 45, 60, 90, 120, 180], "optWidth": [3.0, 5.0, 10.0]}
 CHOICES = {"slope": ("off", "up", "down", "with"), "priceAtEntry": ("no", "yes"), "side": ("long", "short", "both"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
            "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct"),
-           "fvgStop": ("off", "new", "active"), "opt": ("stock", "call", "debit", "credit")}
+           "fvgStop": ("off", "new", "active"), "opt": ("stock", "call", "debit", "credit"), "pit": ("yes", "no")}
 LONG_LINES, SHORT_LINES = (-3, -2, -1, 0, 1), (3, 2, 1, 0, -1)
 
 
@@ -71,10 +75,17 @@ def clean(c):
     out["minVol"] = max(0.0, min(500.0, out["minVol"]))
     out["minPrice"] = max(0.0, min(10000.0, out["minPrice"]))
     out["cost"] = max(0.0, min(2.0, out["cost"]))
+    out["candCap"] = max(0.5, min(out["minCap"], out["candCap"]))
+    out["nRand"] = max(0, min(5000, out["nRand"]))
     for k in ("from", "split"):
         out[k] = str(out[k])[:10]
     out["extra"] = ",".join(s.strip().upper() for s in str(out["extra"]).replace(" ", ",").split(",") if s.strip() and "/" not in s)[:400]
     return out
+
+
+def date_diff(a, b):
+    from datetime import date
+    return (date.fromisoformat(b) - date.fromisoformat(a)).days
 
 
 def _k(sub, what):
@@ -119,10 +130,10 @@ def universe(sub, c, refresh=False):
     return hit
 
 
-def prices(sub, sym):
-    key = f"sdc/px/{sym}"
+def prices(sub, sym, until=None):
+    key = f"sdc/px2/{sym}"
     hit = store.get_json(key) or {}
-    if hit.get("b") and hit.get("at", "") >= iso(now_ny() - timedelta(hours=18)):
+    if hit.get("b") and (hit.get("at", "") >= iso(now_ny() - timedelta(hours=18)) or hit.get("final")):
         return hit["b"]
     import fmp
     try:
@@ -131,10 +142,12 @@ def prices(sub, sym):
         return hit.get("b")
     raw = raw if isinstance(raw, list) else (raw.get("historical") or [])
     b = sorted([str(r["date"])[:10], float(r.get("adjOpen") or r.get("open")), float(r.get("adjHigh") or r.get("high")),
-                float(r.get("adjLow") or r.get("low")), float(r.get("adjClose") or r.get("close"))]
+                float(r.get("adjLow") or r.get("low")), float(r.get("adjClose") or r.get("close")), float(r.get("volume") or 0)]
                for r in raw if r.get("date") and (r.get("adjClose") or r.get("close")) and (r.get("adjLow") or r.get("low")))
     b = [x for x in b if x[1] > 0 and x[2] >= x[3] > 0]
-    store.put_json(key, {"b": b, "at": iso(now_ny())})
+    if until:
+        b = [x for x in b if x[0] <= until]           # a delisted ticker: its bars stop there (a later company may reuse it)
+    store.put_json(key, {"b": b, "at": iso(now_ny()), "final": bool(until)})
     return b
 
 
@@ -191,6 +204,37 @@ class Sym:
         self.green = [x[0] for x in rg]
         self.red = [x[1] for x in rg]
         self.touch = {}
+        self.ok = None                                  # point in time: eligible that day (cap, volume, price)
+        self.av = [None] * len(b)
+
+    def set_pit(self, p, c):
+        """ok[i]: market cap that day >= minCap, 50-day average volume >= minVol M shares, the price then (split-adjusted
+        back to the real price) >= minPrice."""
+        import bisect
+        n = len(self.b)
+        cd = [x[0] for x in p["cap"]]
+        spl = p.get("spl") or []
+        sv, hasv = 0.0, any(x[5] for x in self.b[-60:]) if len(self.b[0]) > 5 else False
+        self.ok = [False] * n
+        for i, x in enumerate(self.b):
+            if hasv:
+                sv += x[5]
+                if i >= 50:
+                    sv -= self.b[i - 50][5]
+                self.av[i] = sv / min(i + 1, 50)
+            j = bisect.bisect_right(cd, x[0]) - 1
+            cap = p["cap"][j][1] if j >= 0 else None
+            if j >= 0 and x[0] > cd[-1] and (date_diff(cd[-1], x[0]) > 10):
+                cap = None                              # no market cap data near that day
+            f = 1.0
+            for d, r in spl:
+                if d > x[0]:
+                    f *= r
+            raw = x[4] * f
+            self.ok[i] = cap is not None and cap >= c["minCap"] and (not hasv or self.av[i] >= c["minVol"] * 1e6) and raw >= c["minPrice"]
+
+    def okay(self, i):
+        return self.ok is None or self.ok[i]
 
     def chan(self, L):
         if L not in self.ch:
@@ -238,7 +282,158 @@ class Sym:
         return (self.green, self.red) if side > 0 else (self.red, self.green)
 
 
+CAPIDX = "sdc/capidx"
+
+
+def candidates(sub, c):
+    """Point in time: every stock that may have been over minCap since `from`: today's listed stocks over candCap
+    ($2B, so the ones that shrank since are in) + the companies delisted since `from` (FMP). Cached a week."""
+    key = _k(sub, "cand")
+    hit = store.get_json(key) or {}
+    if hit.get("rows") and hit.get("at", "") >= iso(now_ny() - timedelta(days=7)) and hit.get("candCap") == c["candCap"] and hit.get("from") == c["from"]:
+        return hit
+    import allstocks
+    import fmp
+    k = fmp._key(sub)
+    raw = fmp._get(k, "company-screener", {"marketCapMoreThan": int(c["candCap"] * 1e9), "exchange": "NYSE,NASDAQ,AMEX", "isEtf": "false",
+                                           "isFund": "false", "isActivelyTrading": "true", "limit": 6000}) or []
+    rows = {}
+    for r in raw if isinstance(raw, list) else []:
+        s_ = allstocks._alp(r.get("symbol"))
+        if s_ and not r.get("isEtf") and not r.get("isFund"):
+            rows[s_] = {"sym": s_, "name": r.get("companyName") or s_, "sector": r.get("sector") or "", "price": r.get("price"),
+                        "capNow": round(float(r.get("marketCap") or 0) / 1e9, 1), "dl": None}
+    for page in range(300):
+        raw = fmp._get(k, "delisted-companies", {"page": page, "limit": 100}) or []
+        if not isinstance(raw, list) or not raw:
+            break
+        old = False
+        for r in raw:
+            s_, d = allstocks._alp(r.get("symbol")), str(r.get("delistedDate") or "")[:10]
+            if d and d < c["from"]:
+                old = True
+                continue
+            if s_ and str(r.get("exchange") or "").upper() in allstocks.EXCH and s_ not in rows:
+                rows[s_] = {"sym": s_, "name": r.get("companyName") or s_, "sector": "", "price": None, "capNow": None, "dl": d or None}
+        if old and page > 2:
+            break
+    hit = {"rows": sorted(rows.values(), key=lambda x: x["sym"]), "at": iso(now_ny()), "candCap": c["candCap"], "from": c["from"]}
+    store.put_json(key, hit)
+    return hit
+
+
+def _caps(sub, sym, dl):
+    """[[date, $B]] daily market cap from FMP (to the delisting date)."""
+    import fmp
+    raw = fmp._get(fmp._key(sub), "historical-market-capitalization", {"symbol": fmp._sym(sym), "from": FROM, "to": dl or None, "limit": 5000}) or []
+    out = sorted([str(r["date"])[:10], round(float(r["marketCap"]) / 1e9, 2)] for r in raw if isinstance(raw, list) and r.get("date") and r.get("marketCap"))
+    return [x for x in out if not dl or x[0] <= dl]
+
+
+def _splits(sub, sym):
+    import fmp
+    try:
+        raw = fmp._get(fmp._key(sub), "splits", {"symbol": fmp._sym(sym)}) or []
+    except Exception:
+        return []
+    return sorted([str(r["date"])[:10], float(r.get("numerator") or 1) / float(r.get("denominator") or 1)]
+                  for r in raw if isinstance(raw, list) and r.get("date") and r.get("numerator") and r.get("denominator"))
+
+
+def pit(sub, sym, dl):
+    """Market caps + splits for one symbol (cached; a month for a listed stock, for good once delisted)."""
+    key = f"sdc/pit/{sym}"
+    hit = store.get_json(key) or {}
+    if hit.get("cap") is not None and (dl or hit.get("at", "") >= iso(now_ny() - timedelta(days=30))):
+        return hit
+    hit = {"cap": _caps(sub, sym, dl), "spl": _splits(sub, sym), "at": iso(now_ny())}
+    store.put_json(key, hit)
+    return hit
+
+
+def _pool(fn, items, deadline, n=8):
+    """fn over items on n threads; stops taking new ones at the deadline. {item: result}."""
+    from concurrent.futures import ThreadPoolExecutor
+    out = {}
+    with ThreadPoolExecutor(n) as ex:
+        futs = {}
+        for it in items:
+            if deadline and time.time() > deadline:
+                break
+            futs[ex.submit(fn, it)] = it
+        for f, it in futs.items():
+            try:
+                out[it] = f.result()
+            except Exception:
+                out[it] = None
+    return out
+
+
+def load_pit(sub, c, prog=lambda m: None, deadline=None):
+    """Point-in-time universe: the candidates' highest market cap since `from` (index, one FMP call each, once), then
+    the bars of those that ever reached minCap; each Sym gets its day-by-day eligibility (cap, volume, price then)."""
+    cand = candidates(sub, c)
+    rows = {r["sym"]: r for r in cand["rows"]}
+    idx = store.get_json(CAPIDX) or {}
+    todo = [s_ for s_, r in rows.items() if s_ not in idx or (not r["dl"] and idx[s_].get("at", "") < iso(now_ny() - timedelta(days=30)))]
+    done = 0
+    while todo:
+        if deadline and time.time() > deadline:
+            store.put_json(CAPIDX, idx)
+            raise TimeoutError
+        part, todo = todo[:200], todo[200:]
+        prog(f"Point-in-time universe: market caps {len(rows) - len(todo)}/{len(rows)}…")
+
+        def one(s_):
+            p = pit(sub, s_, rows[s_]["dl"])
+            cs = [x[1] for x in p["cap"] if x[0] >= c["from"]]
+            return {"max": max(cs) if cs else 0.0, "at": p["at"]}
+        got = _pool(one, part, deadline)
+        for s_, v in got.items():
+            if v is not None:
+                idx[s_] = v
+        done += 1
+        if done % 5 == 0:
+            store.put_json(CAPIDX, idx)
+        if len(got) < len(part):
+            store.put_json(CAPIDX, idx)
+            raise TimeoutError
+    store.put_json(CAPIDX, idx)
+    keep = [s_ for s_ in rows if (idx.get(s_) or {}).get("max", 0) >= c["minCap"]]
+    extra = [s_ for s_ in (c.get("extra") or "").split(",") if s_]
+    for s_ in extra:
+        if s_ not in keep:
+            keep.append(s_)
+            rows.setdefault(s_, {"sym": s_, "name": s_, "sector": "", "price": None, "capNow": None, "dl": None})
+    prog(f"Prices: {len(keep)} stocks that were over ${c['minCap']:g}B at some point…")
+
+    def bars(s_):
+        return prices(sub, s_, rows[s_]["dl"]), pit(sub, s_, rows[s_]["dl"])
+    got = _pool(bars, keep, deadline)
+    if len(got) < len(keep):
+        raise TimeoutError
+    out, miss, urows = [], [], []
+    for s_ in keep:
+        b, p = got[s_] or (None, None)
+        if b and len(b) > 300:
+            S = Sym(s_, b)
+            if s_ not in extra:                         # the extra symbols: in every day, as asked
+                S.set_pit(p, c)
+            out.append(S)
+            on = [S.d[i] for i in range(len(S.d)) if S.okay(i) and S.d[i] >= c["from"]]
+            if on:
+                r = rows[s_]
+                urows.append({"sym": s_, "name": r["name"], "sector": r["sector"], "price": r["price"], "cap": r["capNow"] if r["capNow"] is not None else "delisted",
+                              "avgVol": round(S.av[-1] / 1e6, 2) if S.av[-1] else None, "first": on[0], "last": on[-1], "dl": r["dl"]})
+        else:
+            miss.append(s_)
+    urows.sort(key=lambda x: x["first"])
+    return out, {"rows": urows, "at": cand["at"], "n": len(urows), "pit": True}, miss
+
+
 def load(sub, c, prog=lambda m: None, deadline=None):
+    if c.get("pit") == "yes":
+        return load_pit(sub, c, prog, deadline)
     u = universe(sub, c)
     syms = [r["sym"] for r in u["rows"]]
     for s in (c.get("extra") or "").split(","):
@@ -273,7 +468,7 @@ def study(syms, c):
                 fa, fn = S.fvg_with(side)
                 iw, _ = S.inertia_with(side)
                 for t in S.touches(L, m, side):
-                    if S.d[t] < c["from"] or (c.get("priceAtEntry") == "yes" and S.b[t][4] < c.get("minPrice", 0)) \
+                    if S.d[t] < c["from"] or not S.okay(t) or (S.ok is None and c.get("priceAtEntry") == "yes" and S.b[t][4] < c.get("minPrice", 0)) \
                             or not S.slope_ok(L, t, side, c.get("slope", "off")):
                         continue
                     e = _event(S, L, t, m, H, side)
@@ -376,45 +571,16 @@ def _trades(syms, c):
                     e = j if (b[j][4] - S.line(L, j, m)) * side > 0 else None
                 else:
                     e = j if fn[j] else None
-                if e is not None:
-                    if c["fvg"] == "active" and not fa[e]:
-                        e = None
-                    elif c["fvg"] == "new" and not any(fn[k] for k in range(max(0, e - c["fvgK"] + 1), e + 1)):
-                        e = None
-                    elif c["inertia"] == "green" and not iw[e]:
-                        e = None
-                    elif c["inertia"] == "notRed" and ia[e]:
-                        e = None
-                    elif not S.slope_ok(L, e, side, c.get("slope", "off")):
-                        e = None
+                if e is not None and not _filters_ok(S, e, side, c, fa, fn, iw, ia):
+                    e = None
                 if e is not None or c["entry"] == "touch":
                     break
             if e is None or e <= busy:
                 continue
             px = b[e][4]
-            if c.get("priceAtEntry") == "yes" and px < c.get("minPrice", 0):
-                continue                                # under the minimum price at the entry (split-adjusted)
-            stop_px = px * (1 - side * c["stopPct"] / 100)
-            x, why, xp = None, "time", None
-            for j in range(e + 1, min(n, e + c["maxHold"] + 1)):
-                o, h, l, cl = b[j][1:5]
-                tg = S.line(L, j, c["target"])
-                if c["stop"] == "pct" and ((l <= stop_px) if side > 0 else (h >= stop_px)):
-                    x, why, xp = j, "stop", (min(o, stop_px) if side > 0 else max(o, stop_px))
-                    break
-                if (h >= tg) if side > 0 else (l <= tg):
-                    x, why, xp = j, "target", (max(o, tg) if side > 0 else min(o, tg))
-                    break
-                if c["stop"] == "lower" and ((cl < S.line(L, j, m - 1)) if side > 0 else (cl > S.line(L, j, m + 1))):
-                    x, why, xp = j, "stop", cl
-                    break
-                if (c["fvgStop"] == "new" and xn[j]) or (c["fvgStop"] == "active" and xa[j] and not xa[e]):
-                    x, why, xp = j, "fvg", cl              # an FVG against the trade: out at the close
-                    break
-            if x is None:
-                x = min(n - 1, e + c["maxHold"])
-                xp = b[x][4]
-                why = "time" if x == e + c["maxHold"] else "open"
+            if not S.okay(e) or (S.ok is None and c.get("priceAtEntry") == "yes" and px < c.get("minPrice", 0)):
+                continue                                # not in the universe that day / under the minimum price at the entry
+            x, why, xp = _exit(S, e, side, c, xa, xn)
             busy = x
             ret = (xp / px - 1) if side > 0 else (1 - xp / px)
             out.append({"sym": S.sym, "side": c["side"], "entry": S.d[e], "exit": S.d[x], "px": round(px, 2), "xp": round(xp, 2),
@@ -498,6 +664,161 @@ def options(syms, ts, c):
     return out
 
 
+def _filters_ok(S, e, side, c, fa, fn, iw, ia):
+    L = c["length"]
+    if c["fvg"] == "active" and not fa[e]:
+        return False
+    if c["fvg"] == "new" and not any(fn[k] for k in range(max(0, e - c["fvgK"] + 1), e + 1)):
+        return False
+    if c["inertia"] == "green" and not iw[e]:
+        return False
+    if c["inertia"] == "notRed" and ia[e]:
+        return False
+    return S.slope_ok(L, e, side, c.get("slope", "off"))
+
+
+def _exit(S, e, side, c, xa, xn):
+    """(exit bar, why, price) for a position opened at bar e's close: target line / stop / FVG stop / maxHold / open."""
+    b, n, L, m = S.b, len(S.b), c["length"], c["line"]
+    px = b[e][4]
+    stop_px = px * (1 - side * c["stopPct"] / 100)
+    for j in range(e + 1, min(n, e + c["maxHold"] + 1)):
+        o, h, l, cl = b[j][1:5]
+        tg = S.line(L, j, c["target"])
+        if c["stop"] == "pct" and ((l <= stop_px) if side > 0 else (h >= stop_px)):
+            return j, "stop", (min(o, stop_px) if side > 0 else max(o, stop_px))
+        if (h >= tg) if side > 0 else (l <= tg):
+            return j, "target", (max(o, tg) if side > 0 else min(o, tg))
+        if c["stop"] == "lower" and ((cl < S.line(L, j, m - 1)) if side > 0 else (cl > S.line(L, j, m + 1))):
+            return j, "stop", cl
+        if (c["fvgStop"] == "new" and xn[j]) or (c["fvgStop"] == "active" and xa[j] and not xa[e]):
+            return j, "fvg", cl                          # an FVG against the trade: out at the close
+    x = min(n - 1, e + c["maxHold"])
+    return x, ("time" if x == e + c["maxHold"] else "open"), b[x][4]
+
+
+def random_trades(syms, c, n=None, seed=7):
+    """The same rules with the touch replaced by a random day: a random stock, a random day (in the universe that day,
+    from `from`, channel and filters as set, the target beyond the price), same exits and costs; overlaps allowed."""
+    n = c.get("nRand", 2000) if n is None else n
+    rnd = random.Random(seed)
+    L, cost = c["length"], c["cost"] / 100
+    sides = [(1, {**c, "side": "long"}), (-1, {**c, "side": "short", "line": -c["line"], "target": -c["target"]})] if c["side"] == "both" \
+        else [(1 if c["side"] == "long" else -1, c)]
+    pools = []
+    for S in syms:
+        base, _ = S.chan(L)
+        lo = next((i for i in range(len(S.b)) if base[i] is not None and S.d[i] >= c["from"]), None)
+        if lo is not None and lo < len(S.b) - 2:
+            pools.append((S, lo))
+    out = []
+    if not pools:
+        return out
+    tries = 0
+    while len(out) < n and tries < n * 200:
+        tries += 1
+        S, lo = rnd.choice(pools)
+        side, cc = rnd.choice(sides)
+        e = rnd.randrange(lo, len(S.b) - 1)
+        px = S.b[e][4]
+        if not S.okay(e) or (S.ok is None and c.get("priceAtEntry") == "yes" and px < c.get("minPrice", 0)):
+            continue
+        tg = S.line(L, e, cc["target"])
+        if tg is None or (tg - px) * side <= 0:
+            continue
+        fa, fn = S.fvg_with(side)
+        iw, ia = S.inertia_with(side)
+        if not _filters_ok(S, e, side, cc, fa, fn, iw, ia):
+            continue
+        xa, xn = S.fvg_with(-side)
+        x, why, xp = _exit(S, e, side, cc, xa, xn)
+        ret = (xp / px - 1) if side > 0 else (1 - xp / px)
+        out.append({"sym": S.sym, "side": cc["side"], "entry": S.d[e], "exit": S.d[x], "px": round(px, 2), "xp": round(xp, 2),
+                    "ret": round(ret - 2 * cost, 4), "days": x - e, "why": why, "touch": S.d[e]})
+    out.sort(key=lambda r: r["entry"])
+    return options(syms, out, c)
+
+
+def _px_on(bars):
+    """date -> close, and a lookup for the last close on or before a date."""
+    import bisect
+    ds = [x[0] for x in bars]
+    cs = [x[4] for x in bars]
+
+    def at(d):
+        i = bisect.bisect_right(ds, d) - 1
+        return cs[i] if i >= 0 else None
+    return at
+
+
+def bench(ts, rts, idx):
+    """P&L with $1,000 per trade (booked at the exit) vs SPY / QQQ held over the same days with the same $1,000, the random
+    trades (scaled to the same number of trades), and SPY / QQQ bought and held with the peak capital the strategy used."""
+    closed = [t for t in ts if t["why"] != "open"]
+    if not closed:
+        return None
+    at = {k: _px_on(v) for k, v in idx.items() if v}
+    rows = {}
+    for k, f in at.items():
+        rr = []
+        for t in closed:
+            a, z = f(t["entry"]), f(t["exit"])
+            rr.append({**t, "ret": round(z / a - 1, 4) if a and z else 0.0})
+        rows[k] = rr
+    ev = sorted([(t["entry"], 1) for t in ts] + [(t["exit"], -1) for t in ts], key=lambda e: (e[0], e[1]))
+    peak = cur = 0
+    for _, d in ev:
+        cur += d
+        peak = max(peak, cur)
+    cap = peak * 1000.0
+    start, end = min(t["entry"] for t in ts), max(t["exit"] for t in ts)
+    # month-end grid
+    from datetime import date
+    grid, y, mth = [], int(start[:4]), int(start[5:7])
+    while True:
+        nxt = date(y + (mth == 12), mth % 12 + 1, 1)
+        d = (nxt - timedelta(days=1)).isoformat()
+        grid.append(min(d, end))
+        if d >= end:
+            break
+        y, mth = nxt.year, nxt.month
+    rclosed = [t for t in rts if t["why"] != "open"]
+    scale = len(closed) / len(rclosed) if rclosed else 0
+
+    def cum(lst, k=1.0):
+        lst = sorted(lst, key=lambda t: t["exit"])
+        out, s_, i = [], 0.0, 0
+        for g in grid:
+            while i < len(lst) and lst[i]["exit"] <= g:
+                s_ += 1000.0 * lst[i]["ret"] * k
+                i += 1
+            out.append(round(s_))
+        return out
+    series = {"Strategy": cum(closed)}
+    for k in rows:
+        series[f"{k} same days"] = cum(rows[k])
+    if rclosed:
+        series["Random (scaled)"] = cum(rclosed, scale)
+    for k, f in at.items():
+        a = f(start)
+        series[f"{k} buy & hold"] = [round(cap * (f(g) / a - 1)) if a and f(g) else 0 for g in grid]
+
+    def mdd(v):
+        pk, m = 0.0, 0.0
+        for x in v:
+            pk = max(pk, x)
+            m = min(m, x - pk)
+        return round(m)
+    yrs = max(0.5, (date.fromisoformat(end) - date.fromisoformat(start)).days / 365.25)
+    summ = []
+    for name, v in series.items():
+        summ.append({"name": name, "pnl": v[-1], "mdd": mdd(v), "perYr": round(v[-1] / yrs), "onCap": round(v[-1] / cap, 3) if cap else None})
+    sd = {k: stats(v) for k, v in rows.items()}
+    beat = {k: round(sum(1 for t, b in zip(closed, rows[k]) if t["ret"] > b["ret"]) / len(closed), 3) for k in rows}
+    return {"grid": grid, "series": series, "summary": summ, "peak": peak, "cap": cap, "years": round(yrs, 1), "same": sd, "beat": beat,
+            "random": stats(rts) if rts else None}
+
+
 def stats(ts):
     ts = [t for t in ts if t["why"] != "open"]
     if not ts:
@@ -537,10 +858,11 @@ def today(syms, c):
     """Symbols touching / near the lower lines now."""
     L, m = c["length"], c["line"]
     out = []
+    latest = max((S.d[-1] for S in syms), default="2000-01-01")
     for S in syms:
         t = len(S.b) - 1
         base, sd = S.chan(L)
-        if base[t] is None or not sd[t]:
+        if base[t] is None or not sd[t] or not S.okay(t) or date_diff(S.d[t], latest) > 10:
             continue
         z = (S.b[t][4] - base[t]) / sd[t]
         sl = S.slopes[L][t]
@@ -567,9 +889,17 @@ def run_job(sub, prog, deadline):
     st_ = study(syms, c)
     prog("Backtest…")
     ts = trades(syms, c)
-    res = {"cfg": c, "at": iso(now_ny()), "universe": {"n": len(u["rows"]), "rows": u["rows"], "at": u["at"]}, "missing": miss,
+    prog("Random trades and SPY / QQQ…")
+    rts = random_trades(syms, c) if c["nRand"] else []
+    idx = {}
+    for k in ("SPY", "QQQ"):
+        try:
+            idx[k] = prices(sub, k)
+        except Exception:
+            idx[k] = None
+    res = {"cfg": c, "at": iso(now_ny()), "universe": {"n": len(u["rows"]), "rows": u["rows"], "at": u["at"], "pit": bool(u.get("pit"))}, "missing": miss,
            "study": st_, "stats": split_stats(ts, c["split"]), "years": by_year(ts), "trades": ts[-800:], "today": today(syms, c),
-           "open": [t for t in ts if t["why"] == "open"]}
+           "open": [t for t in ts if t["why"] == "open"], "random": split_stats(rts, c["split"]) if rts else None, "bench": bench(ts, rts, idx)}
     store.put_json(_k(sub, "res"), res)
     return True
 
