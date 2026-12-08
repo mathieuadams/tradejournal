@@ -187,3 +187,7 @@ Outputs:
       - !Sub
         - "ec2-${Dashed}.${AWS::Region}.compute.amazonaws.com"
         - Dashed: !Join ["-", !Split [".", !Ref PublicIp]]
+  InstanceId:
+    Value: !Ref Instance
+  ReleaseBucket:
+    Value: !Ref ReleaseBucket
