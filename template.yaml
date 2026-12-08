@@ -277,7 +277,7 @@ Resources:
     Properties:
       Handler: jobs.handler
       Timeout: 900
-      MemorySize: 2048
+      MemorySize: 4096
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - S3CrudPolicy: { BucketName: !Ref DataBucket }

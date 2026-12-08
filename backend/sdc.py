@@ -186,6 +186,33 @@ def channel(b, L, slope=None):
     return base, sd
 
 
+def eligible(b, p, c):
+    """ok[i]: market cap that day >= minCap, 50-day average volume >= minVol M shares, the price then (split-adjusted
+    back to the real price) >= minPrice; and the 50-day average volume per day."""
+    import bisect
+    n = len(b)
+    cd = [x[0] for x in p["cap"]]
+    spl = p.get("spl") or []
+    hasv = len(b[0]) > 5 and any(x[5] for x in b[-60:])
+    sv, ok, av = 0.0, [False] * n, [None] * n
+    for i, x in enumerate(b):
+        if hasv:
+            sv += x[5]
+            if i >= 50:
+                sv -= b[i - 50][5]
+            av[i] = sv / min(i + 1, 50)
+        j = bisect.bisect_right(cd, x[0]) - 1
+        cap = p["cap"][j][1] if j >= 0 and date_diff(cd[j], x[0]) <= 10 else None    # no market cap data near that day: out
+        if cap is None or cap < c["minCap"] or (hasv and av[i] < c["minVol"] * 1e6):
+            continue
+        f = 1.0
+        for d, r in spl:
+            if d > x[0]:
+                f *= r
+        ok[i] = x[4] * f >= c["minPrice"]
+    return ok, av
+
+
 class Sym:
     """One symbol's bars and the indicator series (channels cached per length)."""
 
@@ -208,30 +235,7 @@ class Sym:
         self.av = [None] * len(b)
 
     def set_pit(self, p, c):
-        """ok[i]: market cap that day >= minCap, 50-day average volume >= minVol M shares, the price then (split-adjusted
-        back to the real price) >= minPrice."""
-        import bisect
-        n = len(self.b)
-        cd = [x[0] for x in p["cap"]]
-        spl = p.get("spl") or []
-        sv, hasv = 0.0, any(x[5] for x in self.b[-60:]) if len(self.b[0]) > 5 else False
-        self.ok = [False] * n
-        for i, x in enumerate(self.b):
-            if hasv:
-                sv += x[5]
-                if i >= 50:
-                    sv -= self.b[i - 50][5]
-                self.av[i] = sv / min(i + 1, 50)
-            j = bisect.bisect_right(cd, x[0]) - 1
-            cap = p["cap"][j][1] if j >= 0 else None
-            if j >= 0 and x[0] > cd[-1] and (date_diff(cd[-1], x[0]) > 10):
-                cap = None                              # no market cap data near that day
-            f = 1.0
-            for d, r in spl:
-                if d > x[0]:
-                    f *= r
-            raw = x[4] * f
-            self.ok[i] = cap is not None and cap >= c["minCap"] and (not hasv or self.av[i] >= c["minVol"] * 1e6) and raw >= c["minPrice"]
+        self.ok, self.av = eligible(self.b, p, c)
 
     def okay(self, i):
         return self.ok is None or self.ok[i]
@@ -409,24 +413,32 @@ def load_pit(sub, c, prog=lambda m: None, deadline=None):
 
     def bars(s_):
         return prices(sub, s_, rows[s_]["dl"]), pit(sub, s_, rows[s_]["dl"])
-    got = _pool(bars, keep, deadline)
-    if len(got) < len(keep):
-        raise TimeoutError
+    from datetime import date
+    cut = (date.fromisoformat(c["from"]) - timedelta(days=int(c["length"] * 1.5) + 120)).isoformat()   # the bars the channel needs
     out, miss, urows = [], [], []
-    for s_ in keep:
-        b, p = got[s_] or (None, None)
-        if b and len(b) > 300:
+    for i0 in range(0, len(keep), 100):
+        if deadline and time.time() > deadline:
+            raise TimeoutError                          # the bars are cached as they come: the next run goes faster
+        prog(f"Prices: {min(len(keep), i0 + 100)}/{len(keep)} stocks that were over ${c['minCap']:g}B at some point ({len(out)} in the universe)…")
+        part = keep[i0:i0 + 100]
+        got = _pool(bars, part, None)
+        for s_ in part:
+            b, p = got.get(s_) or (None, None)
+            got[s_] = None
+            b = [x for x in (b or []) if x[0] >= cut]
+            if len(b) <= 300:
+                miss.append(s_)
+                continue
+            ok, av = (None, [None] * len(b)) if s_ in extra else eligible(b, p, c)   # the extra symbols: in every day, as asked
+            on = [b[i][0] for i in range(len(b)) if (ok is None or ok[i]) and b[i][0] >= c["from"]]
+            if not on:
+                continue                                # never in the universe since `from`: not loaded (memory)
             S = Sym(s_, b)
-            if s_ not in extra:                         # the extra symbols: in every day, as asked
-                S.set_pit(p, c)
+            S.ok, S.av = ok, av
             out.append(S)
-            on = [S.d[i] for i in range(len(S.d)) if S.okay(i) and S.d[i] >= c["from"]]
-            if on:
-                r = rows[s_]
-                urows.append({"sym": s_, "name": r["name"], "sector": r["sector"], "price": r["price"], "cap": r["capNow"] if r["capNow"] is not None else "delisted",
-                              "avgVol": round(S.av[-1] / 1e6, 2) if S.av[-1] else None, "first": on[0], "last": on[-1], "dl": r["dl"]})
-        else:
-            miss.append(s_)
+            r = rows[s_]
+            urows.append({"sym": s_, "name": r["name"], "sector": r["sector"], "price": r["price"], "cap": r["capNow"] if r["capNow"] is not None else "delisted",
+                          "avgVol": round(av[-1] / 1e6, 2) if av[-1] else None, "first": on[0], "last": on[-1], "dl": r["dl"]})
     urows.sort(key=lambda x: x["first"])
     return out, {"rows": urows, "at": cand["at"], "n": len(urows), "pit": True}, miss
 
