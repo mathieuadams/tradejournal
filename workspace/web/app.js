@@ -133,7 +133,12 @@ W.runScript = (src, bars, inputs, tab = W.tab(), skip = null) => {
 };
 function activeBars() { const t = W.tab(), S = W.getSeries(t.symbol, t.tf); return W.replay != null ? S.bars.slice(0, W.replay + 1) : S.bars; }
 W.activeBars = activeBars;
+let recomputeMs = 0;                              // how long the scripts took last time (the live re-run waits ~8x that)
 function recompute() {
+  const t0 = performance.now();
+  try { recomputeRun(); } finally { recomputeMs = performance.now() - t0; liveAt = Date.now(); }
+}
+function recomputeRun() {
   const tab = W.tab(), bars = activeBars(); if (!bars.length) { W.indOut = []; W.chart.setIndicators([]); return; }
   W.indOut = tab.indicators.map(ind => {
     const sc = W.scriptFor(ind); let out;
@@ -145,7 +150,15 @@ function recompute() {
   W.chart.setIndicators(W.indOut); W.emit('indicators');
 }
 W.recompute = recompute;
-const recomputeLive = throttle(recompute, 1000);
+// live ticks: the candles move with every price; the indicators are re-run every 5 minutes (and at once when the tab,
+// the symbol, the timeframe or a setting changes), never in a hidden tab
+const LIVE_RECALC_MS = 5 * 60 * 1000;
+let liveTimer = 0, liveAt = Date.now();
+function recomputeLive() {
+  if (liveTimer) return;
+  const wait = LIVE_RECALC_MS - (Date.now() - liveAt);
+  liveTimer = setTimeout(() => { liveTimer = 0; if (document.hidden) return; liveAt = Date.now(); recompute(); }, Math.max(0, wait));
+}
 W.addIndicator = (spec) => {
   const tab = W.tab(); const ind = { id: newId('i'), ...spec }; tab.indicators.push(ind); W.save(); recompute(); return ind;
 };
@@ -243,7 +256,7 @@ function onBar({ s, b }) {
     if (r && S.sym === tab.symbol && S.tf === tab.tf && W.replay == null) activeChange = r;
   }
   const q = W.quotes[s] || (W.quotes[s] = { name: s }); const prevLast = q.last; q.last = b[4];
-  if (activeChange) { W.chart.liveUpdate(activeChange === 'new'); if (activeChange === 'new') recompute(); else recomputeLive(); }
+  if (activeChange) { W.chart.liveUpdate(activeChange === 'new'); recomputeLive(); }
   const a = W.account, pos = a && a.positions.find(p => p.symbol === s);
   if (pos) { pos.last = b[4]; pos.pnl = (pos.last - pos.avg) * pos.qty; pos.value = pos.qty * pos.last; pos.pnl_pct = (pos.last / pos.avg - 1) * 100 * Math.sign(pos.qty); markAccount(); }
   W.emit('quote', { s, last: b[4], prev: prevLast });

@@ -49,6 +49,15 @@ setp COGNITO_REGION "$REGION"
 setp FUT_BUCKET "$(out DataBucketName)"
 aws cloudformation deploy --stack-name "$WS_STACK" --template-file workspace/infra/workspace.yaml --region "$REGION" \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "OriginSecret=$SECRET" "ParamPath=$P" "TableName=$(out TableName)" "KeyArn=$(out BrokerKeyArn)" "DataBucket=$(out DataBucketName)"
+# the server back to the stack's size if it was resized by hand or by the old trading-day schedule (1-2 min offline)
+WS_IID="$(wout InstanceId)"; WS_WANT="$(aws cloudformation describe-stacks --stack-name "$WS_STACK" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='InstanceType'].ParameterValue" --output text 2>/dev/null || true)"
+WS_HAVE="$(aws ec2 describe-instances --instance-ids "$WS_IID" --region "$REGION" --query "Reservations[0].Instances[0].InstanceType" --output text 2>/dev/null || true)"
+if [ -n "$WS_WANT" ] && [ "$WS_WANT" != "None" ] && [ -n "$WS_HAVE" ] && [ "$WS_HAVE" != "None" ] && [ "$WS_HAVE" != "$WS_WANT" ]; then
+  echo "Workspace server: $WS_HAVE -> $WS_WANT"
+  aws ec2 stop-instances --instance-ids "$WS_IID" --region "$REGION" >/dev/null && aws ec2 wait instance-stopped --instance-ids "$WS_IID" --region "$REGION"
+  aws ec2 modify-instance-attribute --instance-id "$WS_IID" --instance-type "{\"Value\": \"$WS_WANT\"}" --region "$REGION" || true
+  aws ec2 start-instances --instance-ids "$WS_IID" --region "$REGION" >/dev/null && aws ec2 wait instance-running --instance-ids "$WS_IID" --region "$REGION"
+fi
 [ -n "$(param ANTHROPIC_API_KEY)" ] || echo "Workspace AI is in demo mode: pass ANTHROPIC_API_KEY to deploy.sh in the workflow (env: ANTHROPIC_API_KEY: \${{ secrets.ANTHROPIC_API_KEY }})."
 REL="$(mktemp -d)/workspace.zip"
 (cd workspace && zip -qr "$REL" server web infra/ws-update.sh -x '*/__pycache__/*')
