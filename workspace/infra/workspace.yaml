@@ -32,9 +32,24 @@ Parameters:
   InstanceType:
     Type: String
     Default: t4g.micro
+    Description: Size outside the trading day (the instance is created with it)
+  DayInstanceType:
+    Type: String
+    Default: t4g.small
+    Description: Size during the trading day (weekdays 08:45-16:45 New York). Same as InstanceType = no resizing
+  DayStart:
+    Type: String
+    Default: "cron(45 8 ? * MON-FRI *)"
+  DayEnd:
+    Type: String
+    Default: "cron(45 16 ? * MON-FRI *)"
   ImageId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+
+Conditions:
+  UsEast1: !Equals [!Ref "AWS::Region", us-east-1]
+  Resize: !Not [!Equals [!Ref DayInstanceType, !Ref InstanceType]]
 
 Resources:
   ReleaseBucket:
@@ -165,9 +180,120 @@ Resources:
           systemctl daemon-reload
           systemctl enable --now workspace.service ws-backup.timer
 
+  # a fixed public address: the server keeps its DNS name when it is stopped / started to change size
+  PublicIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Instance
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}" }]
+
+  # trading-day size: stop, change the type, start (about 1-2 minutes offline at 08:45 and 16:45 New York, weekdays)
+  ResizeRole:
+    Type: AWS::IAM::Role
+    Condition: Resize
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies:
+        - PolicyName: resize
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [ec2:StopInstances, ec2:StartInstances, ec2:ModifyInstanceAttribute]
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+
+  ResizeFunction:
+    Type: AWS::Lambda::Function
+    Condition: Resize
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 600
+      Role: !GetAtt ResizeRole.Arn
+      Environment: { Variables: { INSTANCE_ID: !Ref Instance } }
+      Code:
+        ZipFile: |
+          import os, boto3
+          ec2 = boto3.client("ec2")
+          def handler(event, context):
+              iid, want = os.environ["INSTANCE_ID"], event["type"]
+              inst = ec2.describe_instances(InstanceIds=[iid])["Reservations"][0]["Instances"][0]
+              if inst["InstanceType"] == want:
+                  if inst["State"]["Name"] == "stopped":
+                      ec2.start_instances(InstanceIds=[iid])
+                  return {"type": want, "changed": False}
+              if inst["State"]["Name"] != "stopped":
+                  ec2.stop_instances(InstanceIds=[iid])
+                  ec2.get_waiter("instance_stopped").wait(InstanceIds=[iid], WaiterConfig={"Delay": 5, "MaxAttempts": 100})
+              try:
+                  ec2.modify_instance_attribute(InstanceId=iid, InstanceType={"Value": want})
+              finally:
+                  ec2.start_instances(InstanceIds=[iid])     # always back up, even if the new size is refused
+              ec2.get_waiter("instance_running").wait(InstanceIds=[iid], WaiterConfig={"Delay": 5, "MaxAttempts": 100})
+              return {"type": want, "changed": True}
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: Resize
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: scheduler.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{ Effect: Allow, Action: lambda:InvokeFunction, Resource: !GetAtt ResizeFunction.Arn }]
+
+  DayUp:
+    Type: AWS::Scheduler::Schedule
+    Condition: Resize
+    Properties:
+      Description: Workspace server to the trading-day size
+      ScheduleExpression: !Ref DayStart
+      ScheduleExpressionTimezone: America/New_York
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt ResizeFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"type": "${DayInstanceType}"}'
+        RetryPolicy: { MaximumRetryAttempts: 2 }
+
+  DayDown:
+    Type: AWS::Scheduler::Schedule
+    Condition: Resize
+    Properties:
+      Description: Workspace server back to the small size
+      ScheduleExpression: !Ref DayEnd
+      ScheduleExpressionTimezone: America/New_York
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt ResizeFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"type": "${InstanceType}"}'
+        RetryPolicy: { MaximumRetryAttempts: 2 }
+
 Outputs:
   InstanceDns:
-    Value: !GetAtt Instance.PublicDnsName
+    Description: The fixed address's DNS name (CloudFront's /ws origin)
+    Value: !If
+      - UsEast1
+      - !Sub
+        - "ec2-${Dashed}.compute-1.amazonaws.com"
+        - Dashed: !Join ["-", !Split [".", !Ref PublicIp]]
+      - !Sub
+        - "ec2-${Dashed}.${AWS::Region}.compute.amazonaws.com"
+        - Dashed: !Join ["-", !Split [".", !Ref PublicIp]]
+  ResizeFunction:
+    Condition: Resize
+    Value: !Ref ResizeFunction
   InstanceId:
     Value: !Ref Instance
   ReleaseBucket:
