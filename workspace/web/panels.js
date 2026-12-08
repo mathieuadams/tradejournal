@@ -16,7 +16,7 @@ export function initPanels() {
   $('#bottomToggle').onclick = () => toggleBottom();
   W.on('account', () => { if (current === 'order') updateOrderAccount(); if (!$('#bottompanel').hidden) renderBottomBody(); });
   W.on('quote', q => { if (current === 'watchlist') updateWlRow(q.s, q.prev); if (current === 'order' && q.s === W.tab().symbol) updateOrderPrice(); });
-  W.on('quotes', () => { if (current === 'watchlist') renderWatchlist($('#sidebody')); });
+  W.on('quotes', () => { if (current === 'watchlist') refreshWatchlist($('#sidebody')); });
   W.on('watchlist', () => { if (current === 'watchlist') renderWatchlist($('#sidebody')); });
   W.on('tab', () => { if (current === 'order' || current === 'tree' || current === 'watchlist') RENDER[current]($('#sidebody')); });
   W.on('indicators', () => { if (current === 'tree') renderTree($('#sidebody')); });
@@ -60,6 +60,16 @@ function renderWatchlist(el) {
   el.querySelector('[data-a=add]').onclick = () => openSymbolSearch('', { onPick: sym => { if (!W.state.watchlist.includes(sym)) { W.state.watchlist.push(sym); W.save(); W.resubscribe(); W.refreshQuotes(); renderWatchlist(el); } } });
   el.querySelector('[data-a=close]').onclick = () => openSide('watchlist');
 }
+function refreshWatchlist(el) {                   // quote poll: update the rows in place (no rebuild: the scroll and the selection stay)
+  const list = $('#wlList');
+  const have = list ? [...list.querySelectorAll('.wl-row')].map(r => r.dataset.s) : [];
+  if (!list || have.length !== W.state.watchlist.length || W.state.watchlist.some(s => !have.includes(s))) return renderWatchlist(el);
+  for (const s of have) {
+    const r = list.querySelector(`.wl-row[data-s="${CSS.escape(s)}"]`), q = W.quotes[s] || {}, sm = r && r.querySelector('div small');
+    if (sm && q.name && sm.textContent !== q.name) sm.textContent = q.name;
+    updateWlRow(s, null);
+  }
+}
 function wlOrder() {
   const so = W.state.wlSort, l = [...W.state.watchlist]; if (!so) return l;
   const v = s => { const q = W.quotes[s] || {}; return so.k === 'sym' ? s : so.k === 'last' ? q.last : q.last != null && q.prev ? (q.last - q.prev) / q.prev : null; };
@@ -68,7 +78,7 @@ function wlOrder() {
 let wlSortAt = 0;
 function resortWl() {                             // keep a price / % sort in order as quotes move (at most every 3 s, rows moved, not rebuilt)
   const so = W.state.wlSort; if (!so || so.k === 'sym' || Date.now() - wlSortAt < 3000) return; wlSortAt = Date.now();
-  const list = $('#wlList'); if (!list) return;
+  const list = $('#wlList'); if (!list || list.matches(':hover')) return;   // not while the mouse is on the list (rows would move under it)
   for (const s of wlOrder()) { const r = list.querySelector(`.wl-row[data-s="${CSS.escape(s)}"]`); if (r) list.appendChild(r); }
 }
 function wlRow(s) {
