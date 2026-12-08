@@ -38,13 +38,15 @@ from util import BadRequest, iso, now_ny
 FROM = "2008-01-01"
 DEFAULT = {"minCap": 50.0, "minVol": 5.0, "minPrice": 10.0, "priceAtEntry": "no", "extra": "", "length": 1000, "horizon": 120, "side": "long", "line": -2, "entry": "reclaim", "win": 10,
            "fvg": "off", "fvgK": 10, "inertia": "off", "slope": "off", "target": 0, "stop": "lower", "stopPct": 10.0, "fvgStop": "off", "maxHold": 120,
-           "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05}
+           "from": "2012-01-01", "split": "2021-01-01", "cost": 0.05,
+           "opt": "stock", "optDelta": 0.6, "optDte": 90, "optWidth": 5.0, "ivMult": 1.2, "optCost": 3.0}
 SPACE = {"side": ["long", "short", "both"], "length": [500, 750, 1000, 1250, 1500], "line": [-3, -2, -1, 0, 1, 2, 3], "entry": ["touch", "reclaim", "fvg"], "win": [3, 5, 10, 20],
          "fvg": ["off", "active", "new"], "fvgK": [5, 10, 20], "inertia": ["off", "green", "notRed"], "slope": ["off", "up", "down", "with"], "target": [-3, -2, -1, 0, 1, 2, 3],
-         "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "fvgStop": ["off", "new", "active"], "maxHold": [20, 40, 60, 120, 250]}
+         "stop": ["none", "lower", "pct"], "stopPct": [5.0, 8.0, 12.0, 20.0], "fvgStop": ["off", "new", "active"], "maxHold": [20, 40, 60, 120, 250],
+         "opt": ["stock", "call", "debit", "credit"], "optDelta": [0.3, 0.4, 0.5, 0.6, 0.7, 0.8], "optDte": [30, 45, 60, 90, 120, 180], "optWidth": [3.0, 5.0, 10.0]}
 CHOICES = {"slope": ("off", "up", "down", "with"), "priceAtEntry": ("no", "yes"), "side": ("long", "short", "both"), "line": (-3, -2, -1, 0, 1, 2, 3), "entry": ("touch", "reclaim", "fvg"), "fvg": ("off", "active", "new"),
            "inertia": ("off", "green", "notRed"), "target": (-3, -2, -1, 0, 1, 2, 3), "stop": ("none", "lower", "pct"),
-           "fvgStop": ("off", "new", "active")}
+           "fvgStop": ("off", "new", "active"), "opt": ("stock", "call", "debit", "credit")}
 LONG_LINES, SHORT_LINES = (-3, -2, -1, 0, 1), (3, 2, 1, 0, -1)
 
 
@@ -342,10 +344,14 @@ def _agg(es, m, side):
 # ---------------------------------------------------------------- strategy
 
 def trades(syms, c):
+    return options(syms, _trades(syms, c), c)
+
+
+def _trades(syms, c):
     """side "both": the long rules as set, and the short ones mirrored (touched line and target with the sign flipped),
     each side one position per stock at a time."""
     if c["side"] == "both":
-        out = trades(syms, {**c, "side": "long"}) + trades(syms, {**c, "side": "short", "line": -c["line"], "target": -c["target"]})
+        out = _trades(syms, {**c, "side": "long"}) + _trades(syms, {**c, "side": "short", "line": -c["line"], "target": -c["target"]})
         out.sort(key=lambda r: r["entry"])
         return out
     L, m, side = c["length"], c["line"], (1 if c["side"] == "long" else -1)
@@ -414,6 +420,81 @@ def trades(syms, c):
             out.append({"sym": S.sym, "side": c["side"], "entry": S.d[e], "exit": S.d[x], "px": round(px, 2), "xp": round(xp, 2),
                         "ret": round(ret - 2 * cost, 4), "days": x - e, "why": why, "touch": S.d[t]})
     out.sort(key=lambda r: r["entry"])
+    return out
+
+
+def _rv(b, e, n=60):
+    """Realized volatility (annualized) of the n closes up to bar e."""
+    lo = max(1, e - n + 1)
+    rs = [math.log(b[i][4] / b[i - 1][4]) for i in range(lo, e + 1) if b[i - 1][4] > 0 and b[i][4] > 0]
+    if len(rs) < 10:
+        return 0.3
+    m = sum(rs) / len(rs)
+    return math.sqrt(sum((x - m) ** 2 for x in rs) / (len(rs) - 1) * 252)
+
+
+def options(syms, ts, c):
+    """The same trades with options instead of the stock (Black-Scholes, IV = 60-day realized vol × ivMult, floor 15%).
+    call:   long call (put for a short) at optDelta, optDte days.
+    debit:  that call + a short call at the target line (puts for a short): capped at the target.
+    credit: short put at optDelta (call for a short) + a long put optWidth % further out; return on the risk (width − credit).
+    Out at the stock's exit or at expiry, whichever comes first. optCost = % of the option price paid per side."""
+    import qqqi
+    from datetime import date
+    if c.get("opt", "stock") == "stock":
+        return ts
+    by = {S.sym: S for S in syms}
+    k, cost = c["opt"], c["optCost"] / 100
+    out = []
+    for t in ts:
+        S = by[t["sym"]]
+        b, side = S.b, (1 if t["side"] == "long" else -1)
+        put = side < 0                                   # the option type bought (long call / long put); credit: the one sold
+        e = S.d.index(t["entry"])
+        x = S.d.index(t["exit"])
+        d0 = date.fromisoformat(t["entry"])
+        exp = d0.toordinal() + c["optDte"]
+        why = t["why"]
+        S0, S1 = t["px"], t["xp"]
+        if date.fromisoformat(t["exit"]).toordinal() > exp or (why == "open" and exp <= date.fromisoformat(S.d[-1]).toordinal()):
+            x = max(i for i in range(e, len(b)) if date.fromisoformat(S.d[i]).toordinal() <= exp)
+            S1, why = b[x][4], "expiry"
+        T0 = c["optDte"] / 365
+        T1 = max(0.0, (exp - date.fromisoformat(S.d[x]).toordinal()) / 365)
+        if why == "expiry":
+            T1 = 0.0
+        v0 = max(0.15, _rv(b, e)) * c["ivMult"]
+        v1 = max(0.15, _rv(b, x)) * c["ivMult"]
+        px = (lambda Sx, K, T, v: qqqi.put_px(Sx, K, T, v)) if put else (lambda Sx, K, T, v: qqqi.call_px(Sx, K, T, v))
+        if k in ("call", "debit"):
+            K1 = qqqi._round_k(S0, qqqi.strike_for_delta(S0, T0, v0, c["optDelta"], put))
+            K2 = None
+            if k == "debit":
+                tg = -c["target"] if (c["side"] == "both" and side < 0) else c["target"]
+                K2 = qqqi._round_k(S0, S.line(c["length"], e, tg))
+                if (K2 - K1) * side <= 0:
+                    continue                             # the target line is not past the strike: no spread
+            p0 = px(S0, K1, T0, v0) - (px(S0, K2, T0, v0) if K2 else 0)
+            p1 = px(S1, K1, T1, v1) - (px(S1, K2, T1, v1) if K2 else 0)
+            if p0 <= 0.01:
+                continue
+            ret = (p1 * (1 - cost) - p0 * (1 + cost)) / (p0 * (1 + cost))
+        else:
+            sold = not put                               # long trade: sell a put; short trade: sell a call
+            pxs = (lambda Sx, K, T, v: qqqi.put_px(Sx, K, T, v)) if sold else (lambda Sx, K, T, v: qqqi.call_px(Sx, K, T, v))
+            K1 = qqqi._round_k(S0, qqqi.strike_for_delta(S0, T0, v0, c["optDelta"], sold))
+            K2 = qqqi._round_k(S0, K1 * (1 - side * c["optWidth"] / 100))
+            w = abs(K1 - K2)
+            if w <= 0:
+                continue
+            cr = pxs(S0, K1, T0, v0) - pxs(S0, K2, T0, v0)
+            ex = pxs(S1, K1, T1, v1) - pxs(S1, K2, T1, v1)
+            risk = w - cr * (1 - cost)
+            if cr <= 0.01 or risk <= 0:
+                continue
+            ret = (cr * (1 - cost) - ex * (1 + cost)) / risk
+        out.append({**t, "exit": S.d[x], "xp": round(S1, 2), "days": x - e, "why": why, "sret": t["ret"], "ret": round(max(-1.0, ret), 4),
+                    "k": K1, "k2": K2, "iv": round(v0, 3)})
     return out
 
 
@@ -521,6 +602,11 @@ def norm(p, base):
         q.pop("fvgK", None)
     if c.get("entry") == "touch":
         q.pop("win", None)
+    if c.get("opt", "stock") == "stock":
+        for k in ("optDelta", "optDte", "optWidth"):
+            q.pop(k, None)
+    elif c.get("opt") != "credit":
+        q.pop("optWidth", None)
     side = -1 if c.get("side", "long") == "short" else 1          # "both": the long rules, the short side mirrored
     if (int(c["target"]) - int(c["line"])) * side <= 0:
         return None

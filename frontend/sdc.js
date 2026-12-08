@@ -17,12 +17,14 @@ async function sdLoad() {
 }
 
 const SD_LBL = { side: 'Side', length: 'Channel length (bars)', line: 'Touched line', entry: 'Entry', win: 'Entry window (days after the touch)', fvg: 'FVG filter', fvgK: 'New FVG within (days)',
-  inertia: 'Inertia filter', slope: 'Channel direction', target: 'Target line', stop: 'Stop', stopPct: 'Stop (%)', fvgStop: 'FVG stop', maxHold: 'Max hold (days)' };
+  inertia: 'Inertia filter', slope: 'Channel direction', target: 'Target line', stop: 'Stop', stopPct: 'Stop (%)', fvgStop: 'FVG stop', maxHold: 'Max hold (days)',
+  opt: 'Trade with', optDelta: 'Delta', optDte: 'Days to expiry', optWidth: 'Credit spread width (%)' };
 const SIG = k => k === 0 ? 'Middle (0)' : (k > 0 ? '+' : '−') + Math.abs(k) + 'σ';
 const SD_OPT = { slope: [['off', 'Any'], ['up', 'Rising'], ['down', 'Falling'], ['with', 'With the trade (rising long / falling short)']], priceAtEntry: [['no', 'No (today only)'], ['yes', 'Yes (split-adjusted prices)']], side: [['long', 'Long (touch from above, up)'], ['short', 'Short (touch from below, down)'], ['both', 'Both (short mirrored: lines with the sign flipped)']], line: [-3, -2, -1, 0, 1, 2, 3].map(k => [k, SIG(k)]),
   entry: [['touch', 'At the touch'], ['reclaim', 'Close back across the line'], ['fvg', 'First new FVG with the trade']],
   fvg: [['off', 'Off'], ['active', 'FVG with the trade active'], ['new', 'New FVG with the trade']], inertia: [['off', 'Off'], ['green', 'With the trade (green long / red short)'], ['notRed', 'Not against']],
   target: [-3, -2, -1, 0, 1, 2, 3].map(k => [k, SIG(k)]), stop: [['none', 'None'], ['lower', 'Close past the next line against'], ['pct', '% against the entry']],
+  opt: [['stock', 'Stock'], ['call', 'Long call (put for a short)'], ['debit', 'Debit spread: short strike at the target line'], ['credit', 'Credit spread: sell a put (call for a short) at the delta']],
   fvgStop: [['off', 'Off'], ['new', 'New FVG against (bearish long / bullish short)'], ['active', 'FVG against active (not at entry)']] };
 
 function sdField(k, lab, st) {
@@ -43,6 +45,10 @@ function sdHtml() {
       ${sdField('length', SD_LBL.length, 50)}${sdField('horizon', 'Look ahead (days)', 10)}${sdField('from', 'From', null)}${sdField('split', 'Train / test split', null)}</div></div>
     <div class="bd"><div class="dim" style="font-size:12px;margin-bottom:4px">Strategy</div><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
       ${['side', 'slope', 'line', 'entry', 'win', 'fvg', 'fvgK', 'inertia', 'target', 'stop', 'stopPct', 'fvgStop', 'maxHold'].map(k => sdField(k, SD_LBL[k], 1)).join('')}${sdField('cost', 'Cost per side (%)', 0.01)}</div>
+      </div>
+    <div class="bd"><div class="dim" style="font-size:12px;margin-bottom:4px">Options</div><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
+      ${sdField('opt', SD_LBL.opt, 1)}${sdField('optDelta', SD_LBL.optDelta, 0.05)}${sdField('optDte', SD_LBL.optDte, 5)}${sdField('optWidth', SD_LBL.optWidth, 1)}${sdField('ivMult', 'IV = realized vol ×', 0.05)}${sdField('optCost', 'Option cost per side (% of price)', 0.5)}</div>
+      <div class="note">Same entries and exits, priced with Black-Scholes (IV = 60-day realized vol × the multiplier, floor 15%). Out at the stock's exit or at expiry, whichever comes first. Return = on the premium paid (call, debit) or on the risk (credit: width − credit).</div>
       <div class="note">The channel is fitted each day on the bars up to that day (no look-ahead), like the TradingView indicator on that day's last bar. Today's universe is used for the past (survivorship bias: the stocks that made it to $50B are in it).</div></div></section>`;
   if (!r) return h + sdOptHtml() + `<div class="panel"><div class="empty">Press Run (the first run loads the prices: a few minutes).</div></div>`;
   h += `<section class="panel"><div class="hd"><h2>Universe</h2><span class="dim" style="font-size:13px">${r.universe.n} stocks · ${esc(r.universe.at.slice(0, 10))}</span><div class="grow"></div><button class="btn" data-sdb="uni">${D.showU ? 'Hide' : 'Show'}</button></div>
@@ -68,7 +74,7 @@ function sdHtml() {
   const s = r.stats;
   const row = (lab, x) => `<tr><td>${lab}</td><td class="r">${x.n || 0}</td><td class="r">${pc(x.win)}</td><td class="r ${cls(x.avg)}">${pc(x.avg)}</td><td class="r ${cls(x.med)}">${pc(x.med)}</td><td class="r">${x.pf ?? '—'}</td>
     <td class="r">${x.days ?? '—'}</td><td class="r">${x.perDay == null ? '—' : (x.perDay * 100).toFixed(3) + '%'}</td><td class="r">${x.t ?? '—'}</td><td class="r">${pc(x.target)}</td><td class="r">${pc(x.stop)}</td><td class="r">${pc(x.fvg)}</td><td class="r loss">${pc(x.worst)}</td></tr>`;
-  h += `<section class="panel"><div class="hd"><h2>Strategy</h2><span class="dim" style="font-size:13px">one position per stock · returns per trade after costs</span></div><div class="bd" style="overflow:auto"><table class="tbl"><thead><tr><th></th><th class="r">Trades</th><th class="r">Win</th><th class="r">Avg</th><th class="r">Median</th><th class="r">PF</th><th class="r">Avg days</th><th class="r">Per day held</th><th class="r">t-stat</th><th class="r">At target</th><th class="r">Stopped</th><th class="r">… by FVG</th><th class="r">Worst</th></tr></thead><tbody>
+  h += `<section class="panel"><div class="hd"><h2>Strategy</h2><span class="dim" style="font-size:13px">one position per stock · returns per trade after costs${r.cfg.opt && r.cfg.opt !== 'stock' ? ' · ' + esc(SD_OPT.opt.find(o => o[0] === r.cfg.opt)[1]) + ` · delta ${r.cfg.optDelta} · ${r.cfg.optDte}d` : ''}</span></div><div class="bd" style="overflow:auto"><table class="tbl"><thead><tr><th></th><th class="r">Trades</th><th class="r">Win</th><th class="r">Avg</th><th class="r">Median</th><th class="r">PF</th><th class="r">Avg days</th><th class="r">Per day held</th><th class="r">t-stat</th><th class="r">At target</th><th class="r">Stopped</th><th class="r">… by FVG</th><th class="r">Worst</th></tr></thead><tbody>
     ${row('All', s.all)}${s.long ? row('&nbsp;&nbsp;Long', s.long) + row('&nbsp;&nbsp;Short', s.short) : ''}${row(`Train (before ${esc(r.cfg.split)})`, s.train)}${row('Test', s.test)}</tbody></table>
     <table class="tbl" style="margin-top:10px"><thead><tr><th>Year</th><th class="r">Trades</th><th class="r">Win</th><th class="r">Avg</th><th class="r">PF</th></tr></thead><tbody>
     ${r.years.map(y => `<tr><td>${y.year}</td><td class="r">${y.n}</td><td class="r">${pc(y.win)}</td><td class="r ${cls(y.avg)}">${pc(y.avg)}</td><td class="r">${y.pf ?? '—'}</td></tr>`).join('')}</tbody></table></div></section>`;
@@ -76,8 +82,8 @@ function sdHtml() {
     ${r.today.map(x => `<tr><td><b>${esc(x.sym)}</b>${x.recent ? ' <span class="pill ok">touch</span>' : ''}${r.open.some(o => o.sym === x.sym) ? ' <span class="pill warn">open</span>' : ''}</td><td class="r">${x.c.toFixed(2)}</td><td class="r ${cls(x.slopeYr)}">${x.slopeYr == null ? '—' : (x.slopeYr * 100).toFixed(0) + '%'}</td><td class="r ${cls(x.z)}">${x.z}</td><td class="r">${x.lowZ}</td><td class="r">${x.highZ ?? ''}</td>
       ${[-3, -2, -1, 0, 1, 2, 3].map(k => `<td class="r">${x.lines[k] ?? ''}</td>`).join('')}<td>${x.bullFvg ? '✓' : ''}</td><td>${x.bearFvg ? '✓' : ''}</td><td>${x.green ? '<span class="gain">green</span>' : x.red ? '<span class="loss">red</span>' : 'yellow'}</td><td>${esc(x.lastTouch || '')}</td></tr>`).join('')}</tbody></table></div></section>`;
   h += sdOptHtml();
-  h += `<section class="panel"><div class="hd"><h2>Trades</h2><span class="dim" style="font-size:13px">last ${r.trades.length}</span><div class="grow"></div><button class="btn" data-sdb="csv">Export (CSV)</button></div><div class="bd" style="overflow:auto;max-height:480px"><table class="tbl"><thead><tr><th>Symbol</th><th>Touch</th><th>Entry</th><th>Exit</th><th class="r">In</th><th class="r">Out</th><th class="r">Return</th><th class="r">Days</th><th>Why</th></tr></thead><tbody>
-    ${r.trades.slice().reverse().map(t => `<tr><td>${esc(t.sym)} <span class="dim">${t.side === 'short' ? 'short' : 'long'}</span></td><td>${esc(t.touch)}</td><td>${esc(t.entry)}</td><td>${esc(t.exit)}</td><td class="r">${t.px}</td><td class="r">${t.xp}</td><td class="r ${cls(t.ret)}">${pc(t.ret)}</td><td class="r">${t.days}</td><td>${esc(t.why)}</td></tr>`).join('')}</tbody></table></div></section>`;
+  h += `<section class="panel"><div class="hd"><h2>Trades</h2><span class="dim" style="font-size:13px">last ${r.trades.length}</span><div class="grow"></div><button class="btn" data-sdb="csv">Export (CSV)</button></div><div class="bd" style="overflow:auto;max-height:480px"><table class="tbl"><thead><tr><th>Symbol</th><th>Touch</th><th>Entry</th><th>Exit</th><th class="r">In</th><th class="r">Out</th><th class="r">Return</th>${r.cfg.opt !== 'stock' ? '<th class="r">Strike</th><th class="r">2nd strike</th><th class="r">IV</th><th class="r">Stock</th>' : ''}<th class="r">Days</th><th>Why</th></tr></thead><tbody>
+    ${r.trades.slice().reverse().map(t => `<tr><td>${esc(t.sym)} <span class="dim">${t.side === 'short' ? 'short' : 'long'}</span></td><td>${esc(t.touch)}</td><td>${esc(t.entry)}</td><td>${esc(t.exit)}</td><td class="r">${t.px}</td><td class="r">${t.xp}</td><td class="r ${cls(t.ret)}">${pc(t.ret)}</td>${r.cfg.opt !== 'stock' ? `<td class="r">${t.k ?? ''}</td><td class="r">${t.k2 ?? ''}</td><td class="r">${t.iv == null ? '' : pc(t.iv)}</td><td class="r ${cls(t.sret)}">${pc(t.sret)}</td>` : ''}<td class="r">${t.days}</td><td>${esc(t.why)}</td></tr>`).join('')}</tbody></table></div></section>`;
   return h;
 }
 
@@ -118,7 +124,7 @@ document.addEventListener('click', async e => {
     if (a === 'use') { const x = D.v.opt.board[+b.dataset.i]; D.cfg = { ...D.cfg, ...x.p }; await api('/sdc', { method: 'POST', body: { cfg: D.cfg } }); toast('Settings applied: running.'); sdLoad(); }
     if (a === 'csv') {
       const r = D.v && D.v.res; if (!r) return;
-      const rows = ['symbol,side,touch,entry,exit,in,out,return,days,why', ...r.trades.map(t => [t.sym, t.side || 'long', t.touch, t.entry, t.exit, t.px, t.xp, t.ret, t.days, t.why].join(','))];
+      const rows = ['symbol,side,touch,entry,exit,in,out,return,days,why,strike,strike2,iv,stock_return', ...r.trades.map(t => [t.sym, t.side || 'long', t.touch, t.entry, t.exit, t.px, t.xp, t.ret, t.days, t.why, t.k ?? '', t.k2 ?? '', t.iv ?? '', t.sret ?? ''].join(','))];
       const u = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
       const l = document.createElement('a'); l.href = u; l.download = 'stddev_channel_trades.csv'; l.click(); URL.revokeObjectURL(u);
     }

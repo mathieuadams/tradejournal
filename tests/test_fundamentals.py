@@ -1233,6 +1233,25 @@ def test_sdc():
     assert ts and ts[0]["why"] == "target" and ts[0]["xp"] >= S.line(1000, S.d.index(ts[0]["exit"]), -1) - 0.01, ts   # the line can fall below the entry
     tf = sdc.trades([S], {**c, "entry": "touch", "target": -1, "stop": "none", "fvgStop": "new"})   # a bearish FVG in the fall: out early
     assert tf and tf[0]["why"] == "fvg" and tf[0]["days"] < ts[0]["days"] and S.bearNew[S.d.index(tf[0]["exit"])], tf
+    # options: the same trade with a call, a debit spread to the target line, a put credit spread
+    from datetime import date as _d, timedelta as _td
+    d0, ds = _d(2015, 1, 2), []
+    while len(ds) < 1300:
+        if d0.weekday() < 5:
+            ds.append(d0.isoformat())
+        d0 += _td(days=1)
+    S3 = sdc.Sym("TEST", [[ds[i]] + x[1:] for i, x in enumerate(b)])
+    cs = {**c, "entry": "touch", "target": -1, "stop": "none"}
+    st3 = sdc.trades([S3], cs)
+    oc = sdc.trades([S3], {**cs, "opt": "call", "optDelta": 0.6, "optDte": 120})
+    assert oc and oc[0]["sret"] == st3[0]["ret"] and oc[0]["ret"] < st3[0]["ret"] < 0 and oc[0]["k"] < oc[0]["px"], (oc, st3)
+    od = sdc.trades([S3], {**cs, "opt": "debit", "optDelta": 0.6, "optDte": 120})
+    assert od and od[0]["k2"] > od[0]["k"] and -1 <= od[0]["ret"] < 0, od
+    ocr = sdc.trades([S3], {**cs, "opt": "credit", "optDelta": 0.4, "optDte": 120, "optWidth": 5.0})
+    assert ocr and ocr[0]["k2"] < ocr[0]["k"] and -1 <= ocr[0]["ret"] < 0, ocr
+    oe = sdc.trades([S3], {**cs, "opt": "call", "optDte": 5})           # expires before the target: out at expiry
+    assert oe and oe[0]["why"] == "expiry" and oe[0]["days"] <= 5, oe
+    assert sdc.norm({"opt": "stock", "optDelta": 0.5, "target": 0}, c) == {"opt": "stock", "target": 0}
     # the whole run through the API: the universe drops the low-volume and the small company
     call("PUT", "/fmp", {"key": "k" * 32})
     st_, r = call("POST", "/sdc", {"cfg": {"length": 500, "from": "2012-01-01", "extra": "ko"}})
