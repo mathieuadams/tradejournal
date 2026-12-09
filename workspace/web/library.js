@@ -482,6 +482,25 @@ plot(b1 > 0 ? vw - b1 * sd : na, "Band 1 down", color.new(#5B8DEF, 30), 1)
 plot(b2 > 0 ? vw + b2 * sd : na, "Band 2 up", color.new(#E07AE0, 40), 1)
 plot(b2 > 0 ? vw - b2 * sd : na, "Band 2 down", color.new(#E07AE0, 40), 1)
 `, { aliases: 'vwap anchored asian session globex bands' }),
+S('ivr', 'IV Rank (1 year)', 'Volatility', 'The stock\'s implied volatility rank over the last year (0-100) through time, in a panel below the chart, with the IV itself (%). Daily values from Unusual Whales (the journal\'s token).', `
+indicator("IV Rank (1 year)", "IVR", overlay = false)
+// IV rank: where today's implied volatility sits in its range of the last year (0 = the year's low, 100 = its high).
+// Daily, from Unusual Whales (the token saved in the journal, Data -> Unusual Whales); on an intraday chart the
+// value is the last finished day's.
+showIv = input.bool(true, "Show the IV (%)")
+hiZ    = input.int(80, "High zone", minval = 50, maxval = 100)
+loZ    = input.int(20, "Low zone", minval = 0, maxval = 50)
+
+src  = "IVR:" + syminfo.ticker
+rank = request.security(src, "D", close)
+iv   = request.security(src, "D", open)
+
+hline(hiZ, "High zone", color.new(color.red, 40), hline.style_dashed)
+hline(50, "Middle", color.new(color.gray, 60), hline.style_dotted)
+hline(loZ, "Low zone", color.new(color.lime, 40), hline.style_dashed)
+plot(showIv ? iv : na, "IV %", color.new(color.orange, 30), 1)
+plot(rank, "IV rank", rank >= hiZ ? color.red : rank <= loZ ? color.lime : color.aqua, 2)
+`, { aliases: 'iv rank ivr implied volatility percentile options vol' }),
 S('vprofile', 'Session volume profile (from the Asian session)', 'Volume', 'A volume profile for every session, starting at 20:00 (Asian session) or a custom time: rows over the session range, value area and POC highlighted, POC line.', `
 indicator("Session volume profile (from the Asian session)", "Volume profile", overlay = true, max_boxes_count = 500, max_lines_count = 500)
 

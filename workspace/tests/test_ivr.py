@@ -1,0 +1,40 @@
+"""IV rank source: the year-by-year walk back, the 0-1 scales, the daily bars, the cache."""
+import os, sys, tempfile
+from datetime import date, timedelta
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
+import ivr
+
+
+def test_ivr():
+    d = tempfile.mkdtemp()
+    s = ivr.IVR("T", "us-east-1", d)
+    s.token = lambda: "tok"
+    calls = []
+
+    def fake_get(path, params):
+        calls.append(params["date"])
+        end = date.fromisoformat(params["date"])
+        if end < date(2019, 6, 1):
+            return {"data": []}
+        out, x = [], end - timedelta(days=364)
+        while x <= end:
+            if x.weekday() < 5:
+                out.append({"date": x.isoformat(), "iv_rank_1y": "0.42", "volatility": "0.31", "close": "100"})
+            x += timedelta(days=1)
+        return {"data": out}
+    s._get = fake_get
+    rows = s.series("aapl")
+    assert min(rows) < "2019-06-02" and max(rows) == max(r for r in rows), min(rows)
+    v = rows[max(rows)]
+    assert abs(v[1] - 42) < 1e-9 and abs(v[0] - 31) < 1e-9, v           # 0-1 scales -> 0-100 rank, IV in %
+    n = len(calls)
+    b, more = s.bars("AAPL", lambda e: e - e % 86400, 100)
+    assert len(b) == 100 and not more and b[-1][4] == 42 and b[-1][1] == 31 and len(calls) == n   # cached
+    assert os.path.exists(os.path.join(d, "ivr", "AAPL.json"))
+    b2, _ = s.bars("AAPL", lambda e: e - e % 86400, 5000, before=b[-1][0])
+    assert b2[-1][0] < b[-1][0]
+    print("ivr ok", len(rows), "days,", n, "calls")
+
+
+if __name__ == "__main__":
+    test_ivr()

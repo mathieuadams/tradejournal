@@ -864,8 +864,9 @@ def('alert', 'message,freq', () => NaN);
 // expression on the chart's own series is returned.
 export function secKey(sym, tf, ctx) {
   let s = String(sym == null ? '' : sym).trim(); const ha = s.startsWith('HA~'); if (ha) s = s.slice(3);
-  if (s.includes(':')) s = s.slice(s.indexOf(':') + 1);
-  s = s.replace(/[0-9]*!$/, '').toUpperCase(); if (!s || s === String(ctx.symbol).toUpperCase()) s = String(ctx.symbol).toUpperCase();
+  const ivr = /^IVR:/i.test(s);                                   // IV rank history ("IVR:<TICKER>", served by the workspace server)
+  if (ivr) s = s.replace(/^(IVR:)+/i, ''); else if (s.includes(':')) s = s.slice(s.indexOf(':') + 1);
+  s = s.replace(/[0-9]*!$/, '').toUpperCase(); if (ivr) s = 'IVR:' + (s || String(ctx.symbol).toUpperCase()); if (!s || s === String(ctx.symbol).toUpperCase()) s = String(ctx.symbol).toUpperCase();
   let t = String(tf == null ? '' : tf).trim(); if (!t) t = ctx.tf;
   if (/^\d+$/.test(t)) t = t + 'm'; if (/^[DWM]$/.test(t)) t = '1' + t;
   const tfs = tfSeconds(t), same = !ha && s === String(ctx.symbol).toUpperCase() && tfs === ctx.tfSec;

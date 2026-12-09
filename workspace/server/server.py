@@ -126,6 +126,10 @@ class Hub:
 
 
 MKT = make_market()
+IVR_SRC = None
+if os.environ.get("SCHWAB_TABLE"):                       # IV rank history (Unusual Whales, the journal's token) as "IVR:<TICKER>"
+    import ivr
+    IVR_SRC = ivr.IVR(os.environ["SCHWAB_TABLE"], os.environ.get("AWS_REGION") or os.environ.get("SCHWAB_REGION") or "us-east-1", DATA_DIR)
 HUB = Hub(MKT)
 ALPACA = alpaca_paper.AlpacaPaper(os.environ.get("ALPACA_KEY_ID", ""), os.environ.get("ALPACA_SECRET_KEY", ""))
 OPTIONS = options.Options(ALPACA, MKT.last)
@@ -254,6 +258,15 @@ class Handler(BaseHTTPRequestHandler):
             if not sym:
                 raise BadRequest("symbol is required")
             tf = q.get("tf", "1h")
+            if sym.startswith("IVR:"):                   # IV rank: daily, whatever the timeframe asked
+                if not IVR_SRC:
+                    raise BadRequest("IV rank needs the journal's Unusual Whales token (server not linked to the journal)")
+                try:
+                    bars, more = IVR_SRC.bars(sym[4:], lambda e: market.bucket_start(e, 1, "D"), max(10, min(5000, int(q.get("limit", 1500)))),
+                                              int(q["before"]) if q.get("before") else None)
+                except Exception as e:
+                    raise BadRequest(f"IV rank {sym[4:]}: {e}")
+                return self._json({"symbol": sym, "tf": "1D", "bars": bars, "more": False, "name": f"IV rank {sym[4:]}"})
             stock = not market.is_crypto(sym) and sym not in market.FUTURES
             rth = q.get("rth") == "1" and stock and market.tf_seconds(tf) < 86400
             if q.get("days"):        # research: N trading days of history (extended hours included for stocks, unless rth)
