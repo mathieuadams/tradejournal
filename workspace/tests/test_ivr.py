@@ -8,7 +8,7 @@ import ivr
 def test_ivr():
     d = tempfile.mkdtemp()
     s = ivr.IVR("T", "us-east-1", d)
-    s.token = lambda: "tok"
+    s.tokens = lambda: ["tok"]
     calls = []
 
     def fake_get(path, params):
@@ -33,6 +33,35 @@ def test_ivr():
     assert os.path.exists(os.path.join(d, "ivr", "AAPL.json"))
     b2, _ = s.bars("AAPL", lambda e: e - e % 86400, 5000, before=b[-1][0])
     assert b2[-1][0] < b[-1][0]
+    # tokens: the newest refused (401) -> the older one works and is kept
+    import urllib.request as ur, io, json as _j
+    s2 = ivr.IVR("T", "us-east-1", tempfile.mkdtemp())
+    s2.tokens = lambda: ["new", "old"]
+    seen = []
+
+    class R(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(req, timeout=60):
+        tok = req.headers["Authorization"].split()[1]
+        seen.append(tok)
+        if tok == "new":
+            raise ivr.urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b""))
+        return R(_j.dumps({"data": []}).encode())
+    o = ivr.urllib.request.urlopen
+    ivr.urllib.request.urlopen = fake_open
+    try:
+        assert s2._get("stock/X/iv-rank", {"date": "2026-01-02"}) == {"data": []} and s2.good == "old" and seen == ["new", "old"]
+        s2.tokens = lambda: ["new"]
+        s2.good = None
+        try:
+            s2._get("stock/X/iv-rank", {"date": "2026-01-02"})
+            assert False
+        except RuntimeError as e:
+            assert "refused" in str(e), e
+    finally:
+        ivr.urllib.request.urlopen = o
     print("ivr ok", len(rows), "days,", n, "calls")
 
 

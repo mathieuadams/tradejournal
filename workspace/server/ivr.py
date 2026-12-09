@@ -26,7 +26,7 @@ class IVR:
     def __init__(self, table, region, cache_dir):
         self.table, self.region, self.dir = table, region, os.path.join(cache_dir, "ivr")
         os.makedirs(self.dir, exist_ok=True)
-        self.tok, self.tok_at, self.err = None, 0.0, ""
+        self.toks, self.good, self.tok_at, self.err = None, None, 0.0, ""
         self.mem, self.lock = {}, threading.Lock()
 
     def _aws(self, *args):
@@ -35,11 +35,14 @@ class IVR:
             raise RuntimeError(r.stderr.strip()[:200])
         return json.loads(r.stdout or "null")
 
-    def token(self):
-        if self.tok and time.time() - self.tok_at < 600:
-            return self.tok
+    def tokens(self):
+        """Every Unusual Whales token saved in the table, newest first (the scan may find old / other accounts' ones)."""
+        if self.toks and time.time() - self.tok_at < 600:
+            return self.toks
         items = self._aws("dynamodb", "scan", "--table-name", self.table, "--filter-expression", "SK = :s",
-                          "--expression-attribute-values", '{":s":{"S":"DATASOURCE#uw"}}', "--projection-expression", "enc")["Items"]
+                          "--expression-attribute-values", '{":s":{"S":"DATASOURCE#uw"}}', "--projection-expression", "enc, savedAt")["Items"]
+        items.sort(key=lambda it: (it.get("savedAt") or {}).get("S") or "", reverse=True)
+        out = []
         for it in items:
             enc = (it.get("enc") or {}).get("S")
             if not enc:
@@ -49,28 +52,46 @@ class IVR:
                 f.write(base64.b64decode(enc))
             try:
                 plain = self._aws("kms", "decrypt", "--ciphertext-blob", "fileb://" + path)["Plaintext"]
+                out.append(base64.b64decode(plain).decode().strip())
+            except Exception as e:
+                self.err = str(e)[:160]
             finally:
                 os.remove(path)
-            self.tok, self.tok_at = base64.b64decode(plain).decode().strip(), time.time()
-            return self.tok
-        raise RuntimeError("no Unusual Whales token saved in the journal (Data -> Unusual Whales)")
+        if not out:
+            raise RuntimeError("no Unusual Whales token saved in the journal (Data -> Unusual Whales)")
+        self.toks, self.tok_at = out, time.time()
+        if self.good not in out:
+            self.good = None
+        return out
 
     def _get(self, path, params):
         url = BASE + path + "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.token(), "Accept": "application/json",
-                                                   "User-Agent": "tradejournal-workspace/1.0"})
-        for k in range(4):
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    return json.loads(r.read() or b"{}")
-            except urllib.error.HTTPError as e:
-                if e.code in (429, 503) and k < 3:
-                    time.sleep(2 + 3 * k)
-                    continue
-                if e.code in (400, 404, 422):
-                    return {}
-                raise RuntimeError(f"Unusual Whales error {e.code}")
-        return {}
+        toks = self.tokens()
+        order = ([self.good] if self.good else []) + [t for t in toks if t != self.good]
+        last = None
+        for tok in order:                                   # the newest token first; a refused one (401/403): the next
+            req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok, "Accept": "application/json",
+                                                       "User-Agent": "tradejournal-workspace/1.0"})
+            for k in range(4):
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        self.good = tok
+                        return json.loads(r.read() or b"{}")
+                except urllib.error.HTTPError as e:
+                    if e.code in (429, 503) and k < 3:
+                        time.sleep(2 + 3 * k)
+                        continue
+                    if e.code in (400, 404, 422):
+                        self.good = tok
+                        return {}
+                    last = e.code
+                    break
+            if last not in (401, 403):
+                break
+        if last in (401, 403):
+            self.toks = None                                # re-read the table next time (a new token may be saved)
+            raise RuntimeError(f"Unusual Whales refused the saved token{'s' if len(order) > 1 else ''} ({last}): save it again in the journal (Data -> Unusual Whales)")
+        raise RuntimeError(f"Unusual Whales error {last}")
 
     def fetch(self, sym):
         """{date: [IV %, rank]} from START to today."""
