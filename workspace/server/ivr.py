@@ -26,7 +26,7 @@ class IVR:
     def __init__(self, table, region, cache_dir):
         self.table, self.region, self.dir = table, region, os.path.join(cache_dir, "ivr")
         os.makedirs(self.dir, exist_ok=True)
-        self.toks, self.good, self.tok_at, self.err = None, None, 0.0, ""
+        self.toks, self.good, self.tok_at, self.err, self.why = None, None, 0.0, "", ""
         self.mem, self.lock = {}, threading.Lock()
 
     def _aws(self, *args):
@@ -71,7 +71,7 @@ class IVR:
         last = None
         for tok in order:                                   # the newest token first; a refused one (401/403): the next
             req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok, "Accept": "application/json",
-                                                       "User-Agent": "tradejournal-workspace/1.0"})
+                                                       "UW-CLIENT-API-ID": "100001", "User-Agent": "tradejournal-futures/1.0"})
             for k in range(4):
                 try:
                     with urllib.request.urlopen(req, timeout=60) as r:
@@ -85,13 +85,18 @@ class IVR:
                         self.good = tok
                         return {}
                     last = e.code
+                    try:                                    # Unusual Whales' own reason, for the error message
+                        msg = json.loads(e.read() or b"{}")
+                        self.why = str(msg.get("message") or msg.get("msg") or msg.get("error") or "")[:160]
+                    except Exception:
+                        self.why = ""
                     break
             if last not in (401, 403):
                 break
         if last in (401, 403):
             self.toks = None                                # re-read the table next time (a new token may be saved)
-            raise RuntimeError(f"Unusual Whales refused the saved token{'s' if len(order) > 1 else ''} ({last}): save it again in the journal (Data -> Unusual Whales)")
-        raise RuntimeError(f"Unusual Whales error {last}")
+            raise RuntimeError(f"Unusual Whales refused the saved token{'s' if len(order) > 1 else ''} ({last}{': ' + self.why if self.why else ''})")
+        raise RuntimeError(f"Unusual Whales error {last}{': ' + self.why if self.why else ''}")
 
     def fetch(self, sym):
         """{date: [IV %, rank]} from START to today."""

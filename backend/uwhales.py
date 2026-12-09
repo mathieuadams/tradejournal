@@ -44,7 +44,7 @@ def _err(e):
 def _get(token, path, params=None, timeout=60):
     url = BASE + path + ("?" + urllib.parse.urlencode({k: v for k, v in (params or {}).items() if v not in (None, "")}) if params else "")
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "Accept": "application/json",
-                                               "User-Agent": "tradejournal-futures/1.0"})
+                                               "UW-CLIENT-API-ID": "100001", "User-Agent": "tradejournal-futures/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
