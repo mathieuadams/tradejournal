@@ -125,8 +125,9 @@ W.runScript = (src, bars, inputs, tab = W.tab(), skip = null) => {
     opts.securities = {};
     for (const r of reqs) {
       const S = W.getSeries(r.sym, r.tf);
+      if (S.err) (opts.secErrors || (opts.secErrors = {}))[r.key] = String(S.err.message || S.err);
       if (S.bars.length) { opts.securities[r.key] = S.bars; if (S.bars[0].t > bars[0].t + S.tfSec && S.more && !S.extending && W.replay == null) W.extendSeries(S, bars[0].t); }
-      else if (!S.err && !S.promise) W.loadSeries(r.sym, r.tf).then(() => recompute()).catch(e => toast(`request.security ${r.sym} ${r.tf}: ${e.message}`, 'err'));
+      else if (!S.err && !S.promise) W.loadSeries(r.sym, r.tf).then(() => recompute()).catch(e => { toast(`request.security ${r.sym} ${r.tf}: ${e.message}`, 'err'); recompute(); });
     }
   }
   return run(c.ok, bars, opts);

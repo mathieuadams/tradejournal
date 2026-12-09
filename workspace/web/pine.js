@@ -891,7 +891,9 @@ def('request.security', 'symbol,timeframe,expression,gaps,lookahead', (c, a, st,
   if (c.secRec) { if (k.key === c.secRec.key) (c.secRec.vals[site] || (c.secRec.vals[site] = []))[c.i] = a[2]; return a[2]; }
   if (k.same) return a[2];
   const S = c.sec && c.sec[k.key];
-  if (!S) { const m = `request.security(): no ${k.sym} ${k.tf} data loaded yet; the chart's own series is used.`; c.warn(m); return a[2]; }
+  const why = c.secErr && c.secErr[k.key];                         // the load failed: say why
+  if (!S && k.sym.startsWith('IVR:')) { c.warn(`request.security(): no IV rank data for ${k.sym.slice(4)}${why ? ': ' + why : ' (yet)'}.`); return NaN; }   // never the stock's own prices
+  if (!S) { const m = `request.security(): no ${k.sym} ${k.tf} data ${why ? '(' + why + ')' : 'loaded yet'}; the chart's own series is used.`; c.warn(m); return a[2]; }
   const vals = S.vals[site]; if (!vals) return NaN;
   // lookahead_on: the higher-timeframe bar this candle belongs to (used as expr[1] it is the last closed one, no repainting);
   // otherwise the last one that has closed by the end of this candle
@@ -1326,7 +1328,7 @@ export function run(compiled, bars, opts = {}) {
     tp: j => tpc[j] || (tpc[j] = nyParts(B.t[j])),
     warn: msg => { if (!out.logs.some(l => l.msg === msg)) out.logs.push({ level: 'warning', bar: ctx.i, msg }); },
     pre: k => prec[k] || (prec[k] = precompute(k, B, ctx)),
-    probe: opts._probe || null, secRec: opts._secRec || null, sec,
+    probe: opts._probe || null, secRec: opts._secRec || null, sec, secErr: opts.secErrors || null,
   };
   const t0 = Date.now(), budget = opts.budgetMs || 4000;
   try {
