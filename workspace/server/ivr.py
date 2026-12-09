@@ -9,6 +9,7 @@ a year per call (date + timespan=1y), walking back to 2018 at most; cached on di
 import base64
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -27,6 +28,7 @@ class IVR:
         self.table, self.region, self.dir = table, region, os.path.join(cache_dir, "ivr")
         os.makedirs(self.dir, exist_ok=True)
         self.toks, self.good, self.tok_at, self.err, self.why = None, None, 0.0, "", ""
+        self.floor = None                                   # the earliest date the token's plan serves (from its 403)
         self.mem, self.lock = {}, threading.Lock()
 
     def _aws(self, *args):
@@ -87,9 +89,14 @@ class IVR:
                     last = e.code
                     try:                                    # Unusual Whales' own reason, for the error message
                         msg = json.loads(e.read() or b"{}")
-                        self.why = str(msg.get("message") or msg.get("msg") or msg.get("error") or "")[:160]
+                        self.why = str(msg.get("message") or msg.get("msg") or msg.get("error") or "")[:300]
                     except Exception:
                         self.why = ""
+                    m = re.search(r"earliest date[^0-9]*(\d{4}-\d{2}-\d{2})", self.why, re.I)
+                    if e.code == 403 and m:                 # the plan's history limit (API Basic / Advance): not a refusal
+                        self.floor = m.group(1)
+                        self.good = tok
+                        return {}
                     break
             if last not in (401, 403):
                 break
@@ -114,9 +121,13 @@ class IVR:
         d = date.today()
         miss = 0
         for _ in range(12):
+            if self.floor and d.isoformat() < self.floor:
+                break                                       # the plan's history starts there
             n0 = len(rows)
             r = self._get(f"stock/{sym.replace('.', '/')}/iv-rank", {"date": d.isoformat(), "timespan": "1y"})
             if not r:
+                if self.floor and d.isoformat() < self.floor:
+                    break
                 miss += 1
                 if miss > 4:
                     break

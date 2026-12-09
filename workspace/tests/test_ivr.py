@@ -62,6 +62,29 @@ def test_ivr():
             assert "refused" in str(e), e
     finally:
         ivr.urllib.request.urlopen = o
+    # the plan's history limit: a 403 "earliest date ... is 2024-01-11" ends the walk back, no error
+    s3 = ivr.IVR("T", "us-east-1", tempfile.mkdtemp())
+    s3.tokens = lambda: ["tok"]
+    asked = []
+
+    def open3(req, timeout=60):
+        q = dict(x.split("=") for x in req.full_url.split("?")[1].split("&"))
+        asked.append(q["date"])
+        if q["date"] < "2024-01-11":
+            body = _j.dumps({"message": "The earliest date currently available to this token is 2024-01-11, so " + q["date"] + " in query param date will not return historical data."}).encode()
+            raise ivr.urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(body))
+        end = date.fromisoformat(q["date"])
+        out, x = [], max(end - timedelta(days=364), date(2024, 1, 11))
+        while x <= end:
+            out.append({"date": x.isoformat(), "iv_rank_1y": "55", "volatility": "0.4"})
+            x += timedelta(days=1)
+        return R(_j.dumps({"data": out}).encode())
+    ivr.urllib.request.urlopen = open3
+    try:
+        rows3 = s3.series("CAT")
+    finally:
+        ivr.urllib.request.urlopen = o
+    assert rows3 and min(rows3) == "2024-01-11" and s3.floor == "2024-01-11" and len(asked) <= 5, (min(rows3), asked)
     print("ivr ok", len(rows), "days,", n, "calls")
 
 
