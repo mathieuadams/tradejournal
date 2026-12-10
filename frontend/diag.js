@@ -27,7 +27,10 @@ async function dgLoad() {
 
 const DG_F = [['exit', 'Exit', [['signal', 'Bear FVG / red / no bull FVG (or expiration)'], ['expiry', 'Hold the long to expiration']]], ['from', 'Trades from', null], ['win', 'Signal window (sessions)', 1], ['longDelta', 'Long call delta', 0.05], ['longDte', 'Long: days to expiration', 1], ['longDteMin', '… at least', 1],
   ['shortDelta', 'Short call delta', 0.05], ['shortMinDte', 'Short: weekly at least (days)', 1], ['take', 'Buy the short back at (% earned)', 5], ['ivMult', 'IV × 30-day realized', 0.05],
-  ['spread', 'Bid/ask spread (% of price)', 0.5], ['fee', 'Fee per contract ($)', 0.05]];
+  ['spread', 'Bid/ask spread (% of price)', 0.5], ['fee', 'Fee per contract ($)', 0.05],
+  ['ivSource', 'Option IV', [['uw', 'Unusual Whales IV that day (else realized × mult)'], ['realized', 'Realized × the multiplier']]],
+  ['sizing', 'Size', [['auto', 'Auto: IV rank × channel, learned before the split'], ['table', 'My table (below)'], ['flat', 'Flat: 1 contract']]],
+  ['split', 'Learn sizes before', null], ['maxSize', 'Max size (×)', 0.25], ['chanLen', 'Std-dev channel (bars)', 50]];
 const DG_COL = { green: '#00b43c', lightgreen: '#90ee90', yellow: '#ffff00', red: '#ff3232', darkred: '#c83232' };
 
 function dgHtml() {
@@ -58,6 +61,7 @@ function dgHtml() {
     <div><div class="k">Avg return on the debit</div><div class="v ${cls(s.avgRet)}">${pc(s.avgRet)}</div></div><div><div class="k">Profit factor</div><div class="v">${s.pf ?? '—'}</div></div><div><div class="k">Avg days</div><div class="v">${s.avgDays ?? '—'}</div></div>
     <div><div class="k">Long calls P/L</div><div class="v ${cls(s.longPl)}">${m(s.longPl)}</div></div><div><div class="k">Short calls net</div><div class="v ${cls(s.shortNet)}">${m(s.shortNet)}</div></div><div><div class="k">Shorts sold · kept ≥ target or expired</div><div class="v">${s.shorts ?? 0} · ${pc(s.takeRate)}</div></div></div>
     ${r.curve.length > 1 ? `<div style="margin-top:12px">${dgCurve(r.curve)}</div>` : ''}</div></section>`;
+  if (r.sizing) h += dgSizing(r);
   h += `<section class="panel"><div class="hd"><h2>By symbol</h2></div><div class="bd" style="overflow:auto"><table class="tbl"><thead><tr><th>Symbol</th><th class="r">Trades</th><th class="r">Win</th><th class="r">P/L</th><th class="r">Avg return</th><th class="r">PF</th><th class="r">Open</th></tr></thead><tbody>
     ${r.bySym.map(x => `<tr><td>${esc(x.sym)}</td><td class="r">${x.n}</td><td class="r">${pc(x.win)}</td><td class="r ${cls(x.pnl)}">${m(x.pnl)}</td><td class="r ${cls(x.avgRet)}">${pc(x.avgRet)}</td><td class="r">${x.pf ?? '—'}</td><td class="r">${x.open || ''}</td></tr>`).join('')}</tbody></table></div></section>`;
   h += `<section class="panel"><div class="hd"><h2>By year</h2></div><div class="bd"><table class="tbl"><thead><tr><th>Year</th><th class="r">Trades</th><th class="r">Win</th><th class="r">P/L</th></tr></thead><tbody>
@@ -68,6 +72,24 @@ function dgHtml() {
   return h;
 }
 
+function dgSizing(r) {
+  const Z = r.sizing, c = S.dg.cfg, m = x => x == null ? '—' : money(x, false), pc = x => x == null ? '—' : (x * 100).toFixed(1) + '%';
+  const iv = ([a, b]) => b > 100 ? `IVR ≥ ${a}` : `IVR ${a}–${b}`, zl = ([a, b]) => a <= -99 ? `≤ ${b}σ` : b >= 99 ? `≥ +${a}σ` : `${a > 0 ? '+' : ''}${a} → ${b > 0 ? '+' : ''}${b}σ`;
+  const tb = String(c.sizeTable || '').split(',').map(Number);
+  const cell = (g, k) => !g.n ? `<td class="dim r">—${c.sizing === 'table' ? `<br><input data-dgt="${k}" type="number" step="0.25" value="${tb[k] ?? 1}" style="width:56px">` : ''}</td>` :
+    `<td class="r"><span class="${cls(g.avgRet)}"><b>${pc(g.avgRet)}</b></span> <span class="dim">${g.n} · win ${pc(g.win)}</span><br>${c.sizing === 'table' ? `<input data-dgt="${k}" type="number" step="0.25" value="${tb[k] ?? 1}" style="width:56px">` : `<span class="${g.used > 1 ? 'gain' : g.used < 1 ? 'loss' : 'dim'}">× ${g.used}</span>`}</td>`;
+  const pr = (lab, a, b) => `<tr><td>${lab}</td><td class="r">${a.n}</td><td class="r ${cls(a.pnl)}">${m(a.pnl)}</td><td class="r loss">${m(a.mdd)}</td><td class="r">${pc(a.onDebit)}</td><td class="r ${cls(b.pnl)}">${m(b.pnl)}</td><td class="r loss">${m(b.mdd)}</td><td class="r">${pc(b.onDebit)}</td></tr>`;
+  const sig = (r.today || []).filter(x => x.signal);
+  return `<section class="panel"><div class="hd"><h2>Sizing by IV rank × std-dev channel</h2><span class="dim" style="font-size:13px">at the entry · ${Z.tagged} trades tagged · ${Z.mode === 'auto' ? `sizes learned on trades before ${esc(Z.split)}` : Z.mode === 'table' ? 'your table' : 'flat'}</span></div><div class="bd" style="overflow:auto">
+    <table class="tbl"><thead><tr><th>IV rank \ channel</th>${Z.zG.map(z => `<th class="r">${zl(z)}</th>`).join('')}</tr></thead><tbody>
+    ${Z.ivrG.map((g, i) => `<tr><td><b>${iv(g)}</b></td>${Z.zG.map((_, j) => cell(Z.grid[i * Z.zG.length + j], i * Z.zG.length + j)).join('')}</tr>`).join('')}</tbody></table>
+    <div class="note">Each cell: average return on the debit, trades, win rate, and the size used (×). Auto: 1 + (the cell's average − all trades' average) ÷ their spread, from 0 to ${c.maxSize}×, learned only on trades before the split (5+ trades, else 1×); trades without an IV rank or channel get 1×.</div>
+    <table class="tbl" style="margin-top:10px"><thead><tr><th></th><th class="r">Trades</th><th class="r">Flat P/L</th><th class="r">Flat max DD</th><th class="r">Flat on debits</th><th class="r">Sized P/L</th><th class="r">Sized max DD</th><th class="r">Sized on debits</th></tr></thead><tbody>
+    ${pr('All', Z.flat, Z.sized)}${pr(`<b>After ${esc(Z.split)} (out of sample)</b>`, Z.testFlat, Z.testSized)}</tbody></table>
+    ${sig.length ? `<div class="note">Signals today: ${sig.map(x => `<b>${esc(x.sym)}</b> × ${x.size ?? 1} <span class="dim">(IVR ${x.ivr ?? '—'}, ${x.z == null ? '—' : (x.z > 0 ? '+' : '') + x.z.toFixed(1) + 'σ'})</span>`).join(' · ')}</div>` : ''}
+    ${r.notes && r.notes.length ? `<div class="note dim">${esc(r.notes.join(' · '))}</div>` : ''}</div></section>`;
+}
+
 function dgCurve(cv) {
   const W = 900, H = 160, ys = cv.map(x => x[1]), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), sy = y => H - 6 - (y - lo) / ((hi - lo) || 1) * (H - 12);
   const pts = cv.map((x, i) => `${(i / (cv.length - 1) * W).toFixed(1)},${sy(x[1]).toFixed(1)}`).join(' ');
@@ -76,8 +98,10 @@ function dgCurve(cv) {
 }
 
 document.addEventListener('change', e => {
+  const tk = e.target.dataset && e.target.dataset.dgt;
+  if (tk != null && S.dg.cfg) { const a = String(S.dg.cfg.sizeTable || '').split(',').map(Number); while (a.length < 16) a.push(1); a[+tk] = +e.target.value; S.dg.cfg.sizeTable = a.map(x => isNaN(x) ? 1 : x).join(','); return; }
   const k = e.target.dataset && e.target.dataset.dg; if (!k || !S.dg.cfg) return;
-  S.dg.cfg[k] = e.target.type === 'number' ? +e.target.value : e.target.value; if (k === 'exit') $('#sw-body').innerHTML = dgHtml();
+  S.dg.cfg[k] = e.target.type === 'number' ? +e.target.value : e.target.value; if (k === 'exit' || k === 'sizing') $('#sw-body').innerHTML = dgHtml();
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest && e.target.closest('[data-dgb]'); if (!b) return;
@@ -87,8 +111,8 @@ document.addEventListener('click', async e => {
   if (a === 'run') { try { await api('/diag', { method: 'POST', body: { cfg: D.cfg } }); dgLoad(); } catch (err) { toast(err.message); } }
   if (a === 'csv') {
     const r = D.v && D.v.res; if (!r) return;
-    const rows = ['symbol,entry,exit,open,stock_in,stock_out,long_strike,long_exp,debit,long_end,shorts,shorts_kept,shorts_net,pnl,return,why',
-      ...r.trades.map(t => [t.sym, t.entry, t.exit, t.open, t.S0, t.S1, t.K, t.exp, t.debit, t.longEnd, t.shorts, t.won, t.shortNet, t.pnl, t.ret, t.why || ''].join(','))];
+    const rows = ['symbol,entry,exit,open,stock_in,stock_out,long_strike,long_exp,debit,long_end,shorts,shorts_kept,shorts_net,pnl,return,why,ivr,channel_z,size',
+      ...r.trades.map(t => [t.sym, t.entry, t.exit, t.open, t.S0, t.S1, t.K, t.exp, t.debit, t.longEnd, t.shorts, t.won, t.shortNet, t.pnl, t.ret, t.why || '', t.ivr ?? '', t.z ?? '', t.size ?? 1].join(','))];
     const u = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
     const l = document.createElement('a'); l.href = u; l.download = 'confidence_diagonal.csv'; l.click(); URL.revokeObjectURL(u);
   }

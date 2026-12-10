@@ -27,7 +27,11 @@ from util import BadRequest, iso, now_ny
 
 FROM = "2018-01-01"
 DEFAULT = {"symbols": "", "from": "2019-01-01", "win": 5, "longDelta": 0.60, "longDte": 60, "longDteMin": 40, "shortDelta": 0.20,
-           "shortMinDte": 3, "take": 75.0, "ivMult": 1.15, "spread": 4.0, "fee": 0.65, "ema": 21, "exit": "signal"}
+           "shortMinDte": 3, "take": 75.0, "ivMult": 1.15, "spread": 4.0, "fee": 0.65, "ema": 21, "exit": "signal",
+           "ivSource": "uw", "chanLen": 500, "sizing": "auto", "split": "2023-01-01", "sizeTable": "", "maxSize": 2.0}
+# sizing grid: IV rank groups x the close's place in the std-dev channel (σ), at the entry
+IVR_G = [(0, 20), (20, 50), (50, 80), (80, 101)]
+Z_G = [(-99, -2), (-2, 0), (0, 2), (2, 99)]
 SECTORS = {
     "XLK": "AAPL MSFT NVDA AVGO CRM ADBE AMD INTC CSCO TXN QCOM ORCL MU NOW PANW LRCX KLAC AMAT APP DDOG",
     "XLY": "AMZN TSLA HD MCD NKE LOW SBUX TJX BKNG TGT MAR GM F ROST EBAY",
@@ -62,6 +66,17 @@ def clean(c):
     out["spread"] = max(0.0, min(50.0, out["spread"]))
     out["ema"] = max(2, min(200, out["ema"]))
     out["exit"] = out["exit"] if out["exit"] in ("signal", "expiry") else "signal"
+    out["ivSource"] = out["ivSource"] if out["ivSource"] in ("uw", "realized") else "uw"
+    out["sizing"] = out["sizing"] if out["sizing"] in ("flat", "auto", "table") else "auto"
+    out["chanLen"] = max(50, min(2000, out["chanLen"]))
+    out["maxSize"] = max(1.0, min(5.0, out["maxSize"]))
+    tb = []
+    for x in str(out["sizeTable"] or "").split(","):
+        try:
+            tb.append(max(0.0, min(out["maxSize"], float(x))))
+        except ValueError:
+            tb.append(1.0)
+    out["sizeTable"] = ",".join(f"{x:g}" for x in (tb + [1.0] * 16)[:16])
     syms = []
     for s in str(out["symbols"]).replace(";", ",").replace(" ", ",").upper().split(","):
         s = s.strip()
@@ -290,7 +305,7 @@ def why_exit(x):
 
 # ---------------------------------------------------------------- options
 
-def _vol(b, i, n=30):
+def _rvol(b, i, n=30):
     if i < n + 1:
         return None
     r = [math.log(b[k][4] / b[k - 1][4]) for k in range(i - n + 1, i + 1) if b[k - 1][4] > 0 and b[k][4] > 0]
@@ -321,9 +336,18 @@ def weekly(d, min_dte, last):
     return f if f <= last else None
 
 
-def backtest(c, b, cf):
+def backtest(c, b, cf, ivmap=None):
+    """`ivmap` {date: IV (fraction)}: the option prices use that day's implied volatility (Unusual Whales) when there is
+    one; else the realized vol x ivMult."""
     import qqqi
     trades, open_ = [], None
+    ivmap = ivmap or {}
+
+    def _vol(b_, i_, n=30):                             # noqa: F811 - the IV (as a "realized x mult" stand-in) of day i_
+        x = ivmap.get(b_[i_][0])
+        if x:
+            return x / c["ivMult"]
+        return _rvol(b_, i_, n)
     fee, h = c["fee"], c["spread"] / 200
     sig = set(signals(cf, c["win"]))
     i = 0
@@ -454,6 +478,12 @@ def run(sub, c, prog=lambda m: None):
         eb = _bars(sub, e)
         etfs[e] = etf_conf(eb) if eb else {}
     rows, trades, today, missing = [], [], [], []
+    tok, notes = None, []
+    try:
+        import uwhales
+        tok = uwhales.token(sub)
+    except Exception as e:
+        notes.append(f"No Unusual Whales IV ({str(e)[:80]}): IV = realized x {c['ivMult']}, no IV rank.")
     for k, s in enumerate(syms):
         prog(f"{s} ({k + 1}/{len(syms)})…")
         b = _bars(sub, s)
@@ -462,9 +492,28 @@ def run(sub, c, prog=lambda m: None):
             continue
         sec = SECTOR_OF.get(s, "SPY")
         cf = confidence(b, etfs.get("SPY") or {}, etfs.get(sec) or {})
-        ts = backtest(c, b, cf)
+        ivr, ivmap = {}, {}
+        if tok:
+            try:
+                import ivstudy
+                for r_ in ivstudy.series(sub, tok, s):          # [date, close, rank, iv]
+                    ivr[r_[0]] = r_[2]
+                    if r_[3]:
+                        ivmap[r_[0]] = r_[3] / 100 if r_[3] > 3 else r_[3]
+            except Exception as e:
+                notes.append(f"{s}: no IV history ({str(e)[:60]})")
+        try:
+            import ivstudy
+            import sdc
+            zmap = ivstudy.chan_z(sdc.prices(sub, s), c["chanLen"])
+        except Exception:
+            zmap = {}
+        ts = backtest(c, b, cf, ivmap if c["ivSource"] == "uw" else None)
         for t in ts:
             t["sym"] = s
+            t["ivr"] = _last_on(ivr, t["entry"])
+            z = zmap.get(t["entry"])
+            t["z"] = z[0] if z else None
         trades += ts
         x = cf[-1]
         sig = signals(cf, c["win"])
@@ -473,19 +522,97 @@ def run(sub, c, prog=lambda m: None):
                       "ema": round(x["ema"], 2), "colorFlip": any(y["colorFlip"] for y in w), "fvgFlip": any(y["fvgFlip"] for y in w),
                       "bull": x["bull"], "bear": x["bear"], "signal": bool(sig and sig[-1] == len(cf) - 1 and entry_ok(x, c)),
                       "lastSignal": cf[sig[-1]]["d"] if sig else None, "sector": sec,
-                      "exitNow": bool(exit_now(x)),
+                      "exitNow": bool(exit_now(x)), "ivr": _last_on(ivr, x["d"]), "z": (zmap.get(x["d"]) or (None,))[0],
                       "open": next((t for t in ts if t["open"]), None)})
         closed = [t for t in ts if not t["open"]]
         rows.append({"sym": s, **_stats(closed), "open": sum(1 for t in ts if t["open"])})
     closed = [t for t in trades if not t["open"]]
     trades.sort(key=lambda t: t["entry"])
+    size = sizing(closed, c)
+    for t in trades:
+        t["size"] = size["mult"](t)
     curve, cum = [], 0.0
     for t in sorted(closed, key=lambda t: t["exit"]):
         cum += t["pnl"]
         curve.append([t["exit"], round(cum, 2)])
     today.sort(key=lambda x: (not x["signal"], -x["conf"]))
+    for x in today:                                     # the size the rule gives a signal today
+        if x["signal"]:
+            x["size"] = size["mult"]({"ivr": x.get("ivr"), "z": x.get("z")})
     return {"cfg": c, "at": iso(now_ny()), "stats": _stats(closed), "bySym": rows, "trades": trades[-500:], "today": today,
-            "curve": curve, "missing": missing, "years": _years(closed)}
+            "curve": curve, "missing": missing, "years": _years(closed), "sizing": {k: v for k, v in size.items() if k != "mult"},
+            "notes": notes[:12]}
+
+
+def _last_on(m, d):
+    """The value on day d, else the last one before it (within 5 days)."""
+    if d in m:
+        return m[d]
+    best = None
+    for k in m:
+        if k < d and (best is None or k > best):
+            best = k
+    return m[best] if best and (date.fromisoformat(d) - date.fromisoformat(best)).days <= 5 else None
+
+
+def _cellof(t):
+    """(IVR group, channel zone) of a trade's entry; None when unknown."""
+    if t.get("ivr") is None or t.get("z") is None:
+        return None
+    gi = next((k for k, (a, b) in enumerate(IVR_G) if a <= t["ivr"] < b), None)
+    zi = next((k for k, (a, b) in enumerate(Z_G) if a <= t["z"] < b), None)
+    return None if gi is None or zi is None else gi * len(Z_G) + zi
+
+
+def sizing(closed, c):
+    """Contracts per trade from the IV rank and the channel zone at the entry.
+    flat: 1. table: the 16 multipliers typed (IVR rows x zone columns). auto: from the trades before `split` only (no look
+    ahead): cell multiplier = 1 + (cell's average return - all's) / the returns' spread, 0..maxSize, needing 5+ trades
+    (else 1). Reports the grid, and flat vs sized on the test period (from `split`)."""
+    cells = [[] for _ in range(len(IVR_G) * len(Z_G))]
+    for t in closed:
+        k = _cellof(t)
+        if k is not None and t["ret"] is not None:
+            cells[k].append(t)
+    train = [t for t in closed if t["entry"] < c["split"] and t["ret"] is not None]
+    rs = [t["ret"] for t in train]
+    mu = sum(rs) / len(rs) if rs else 0.0
+    sd = math.sqrt(sum((x - mu) ** 2 for x in rs) / max(1, len(rs) - 1)) if len(rs) > 1 else 0.0
+    auto = []
+    for k in range(len(cells)):
+        tr = [t["ret"] for t in cells[k] if t["entry"] < c["split"]]
+        if len(tr) >= 5 and sd > 0:
+            auto.append(round(max(0.0, min(c["maxSize"], 1 + (sum(tr) / len(tr) - mu) / sd)), 2))
+        else:
+            auto.append(1.0)
+    table = [float(x) for x in c["sizeTable"].split(",")]
+    mults = auto if c["sizing"] == "auto" else table if c["sizing"] == "table" else [1.0] * len(cells)
+
+    def mult(t):
+        k = _cellof(t)
+        return 1.0 if k is None else mults[k]
+    grid = []
+    for k, g in enumerate(cells):
+        rr = [t["ret"] for t in g]
+        grid.append({"ivr": list(IVR_G[k // len(Z_G)]), "z": list(Z_G[k % len(Z_G)]), "n": len(g),
+                     "win": round(sum(1 for x in rr if x > 0) / len(rr), 3) if rr else None, "avgRet": round(sum(rr) / len(rr), 4) if rr else None,
+                     "pnl": round(sum(t["pnl"] for t in g), 2), "auto": auto[k], "used": mults[k]})
+
+    def perf(ts, sized):
+        pts = sorted(ts, key=lambda t: t["exit"])
+        cum = pk = mdd = 0.0
+        cap = 0.0
+        for t in pts:
+            m = mult(t) if sized else 1.0
+            cum += t["pnl"] * m
+            pk = max(pk, cum)
+            mdd = min(mdd, cum - pk)
+            cap += 100 * t["debit"] * m
+        n = sum(1 for t in pts if (mult(t) if sized else 1.0) > 0)
+        return {"n": n, "pnl": round(cum, 2), "mdd": round(mdd, 2), "onDebit": round(cum / cap, 4) if cap else None}
+    test = [t for t in closed if t["entry"] >= c["split"]]
+    return {"mode": c["sizing"], "grid": grid, "ivrG": IVR_G, "zG": Z_G, "split": c["split"], "tagged": sum(len(g) for g in cells),
+            "flat": perf(closed, False), "sized": perf(closed, True), "testFlat": perf(test, False), "testSized": perf(test, True), "mult": mult}
 
 
 def _stats(ts):

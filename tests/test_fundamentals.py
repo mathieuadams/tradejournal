@@ -1334,6 +1334,20 @@ def test_diag():
     assert res["stats"]["n"] == sum(x["n"] for x in res["bySym"])
     for t in res["trades"]:
         assert t["entry"] >= "2019-01-01" and t["debit"] > 0 and t["sym"] in ("AAPL", "NVDA")
+    assert res["sizing"] and len(res["sizing"]["grid"]) == 16 and res["sizing"]["flat"]["n"] == res["stats"]["n"]
+    # sizing: trades tagged with IVR / channel z -> auto sizes from the train period, table sizes as typed
+    c0 = diag.clean({"split": "2022-01-01", "maxSize": 2})
+    mk = lambda e, ivr, z, ret: {"entry": e, "exit": e, "ivr": ivr, "z": z, "ret": ret, "pnl": ret * 100, "debit": 1.0}
+    tr = [mk(f"2021-0{1 + i % 9}-01", 90, 2.5, -0.3) for i in range(6)] + [mk(f"2021-0{1 + i % 9}-02", 10, -2.5, 0.4) for i in range(6)] + \
+         [mk(f"2021-0{1 + i % 9}-03", 50, 0.5, 0.05) for i in range(6)] + [mk("2023-03-01", 90, 2.5, -0.2), mk("2023-03-02", 10, -2.5, 0.3)]
+    sz = diag.sizing(tr, c0)
+    assert sz["mult"](mk("x", 90, 2.5, 0)) < 1 < sz["mult"](mk("x", 10, -2.5, 0)) <= 2 and sz["mult"]({"ivr": None, "z": None}) == 1.0, sz["grid"]
+    assert sz["testSized"]["pnl"] > sz["testFlat"]["pnl"], (sz["testSized"], sz["testFlat"])
+    tb = ["1"] * 16
+    tb[3 * 4 + 3] = "0"                                  # IVR >= 80 and >= +2σ: skip
+    szt = diag.sizing(tr, diag.clean({"sizing": "table", "sizeTable": ",".join(tb)}))
+    assert szt["mult"](mk("x", 90, 2.5, 0)) == 0 and szt["mult"](mk("x", 10, -2.5, 0)) == 1
+    assert diag.clean({"sizeTable": "9,abc"})["sizeTable"].split(",")[:2] == ["2", "1"]
 
 
 def test_schwab():
