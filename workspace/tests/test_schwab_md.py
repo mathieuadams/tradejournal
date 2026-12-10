@@ -75,4 +75,26 @@ s.fail = True                                                                   
 time.sleep(2.5)
 assert a.want["stocks"] == {"DELL"} and a.quotes(["DELL"])["DELL"]["last"] == 1.0
 assert a.bars("DELL", "1h", 50)[0][-1][4] == 10.0
+# the login picked from the table: the newest one not past its 7-day refresh limit; all expired -> a clear message
+import base64 as _b64, json as _json
+L = schwab_md.Schwab("T", "us-east-1")
+blob = lambda tag: _b64.b64encode(_json.dumps({"refresh": tag, "appKey": "k", "appSecret": "s"}).encode()).decode()
+items = [{"enc": {"S": _b64.b64encode(b"old").decode()}, "loginAt": {"S": "2026-11-01T10:00:00-05:00"}, "refreshExpires": {"S": "2026-11-08T10:00:00-05:00"}},
+         {"enc": {"S": _b64.b64encode(b"new").decode()}, "loginAt": {"S": "2099-01-01T10:00:00-05:00"}, "refreshExpires": {"S": "2099-01-08T10:00:00-05:00"}},
+         {"enc": {"S": _b64.b64encode(b"mid").decode()}, "loginAt": {"S": "2098-06-01T10:00:00-05:00"}, "refreshExpires": {"S": "2098-06-08T10:00:00-05:00"}}]
+plain = {"old": blob("R-old"), "new": blob("R-new"), "mid": blob("R-mid")}
+def fake_aws(*args):
+    if args[0] == "dynamodb":
+        return {"Items": list(items)}
+    path = args[-1].replace("fileb://", "")
+    return {"Plaintext": plain[open(path, "rb").read().decode()]}
+L._aws = fake_aws
+assert L.load() and L.sec["refresh"] == "R-new"
+items[:] = items[:1]
+L.sec = None
+try:
+    L.load()
+    assert False
+except RuntimeError as e:
+    assert "expired" in str(e), e
 print("ok schwab_md")

@@ -43,11 +43,21 @@ class Schwab:
         return json.loads(r.stdout or "null")
 
     def load(self):
+        """The newest Schwab login in the table whose 7-day refresh token hasn't expired (the scan may also find old ones)."""
         items = self._aws("dynamodb", "scan", "--table-name", self.table, "--filter-expression", "SK = :s",
-                          "--expression-attribute-values", '{":s":{"S":"DATASOURCE#schwab"}}', "--projection-expression", "enc")["Items"]
+                          "--expression-attribute-values", '{":s":{"S":"DATASOURCE#schwab"}}',
+                          "--projection-expression", "enc, loginAt, refreshExpires")["Items"]
+        val = lambda it, k: (it.get(k) or {}).get("S") or ""
+        items.sort(key=lambda it: val(it, "loginAt"), reverse=True)
+        now = datetime.now(timezone.utc).isoformat()
+        expired = None
         for it in items:
-            enc = (it.get("enc") or {}).get("S")
-            if not enc:
+            enc = val(it, "enc")
+            if not enc or not val(it, "loginAt"):
+                continue
+            ex = val(it, "refreshExpires")
+            if ex and _utc(ex) < now:
+                expired = expired or ex[:16].replace("T", " ")
                 continue
             path = "/tmp/sch.bin"
             with open(path, "wb") as f:
@@ -63,6 +73,8 @@ class Schwab:
                         self.access, self.exp = sec.get("access"), datetime.fromisoformat(sec["accessExp"]).timestamp() if sec.get("accessExp") else 0
                     self.sec, self.loaded = sec, time.time()
                 return True
+        if expired:
+            raise RuntimeError(f"Schwab login expired ({expired}; Schwab's 7-day limit): log in again in the journal (Data -> Charles Schwab)")
         raise RuntimeError("no Schwab login saved in the journal (Data -> Charles Schwab)")
 
     def _reload(self):
@@ -143,6 +155,17 @@ class Schwab:
                  {"periodType": "day", "frequencyType": "minute", "frequency": freq})
         d = self.get("pricehistory", p)
         return [[int(c["datetime"] // 1000), c["open"], c["high"], c["low"], c["close"], c.get("volume", 0)] for c in d.get("candles") or []]
+
+
+def _utc(s):
+    """An ISO time (any offset, or none = UTC) as a comparable UTC ISO string."""
+    try:
+        d = datetime.fromisoformat(s)
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.astimezone(timezone.utc).isoformat()
+    except ValueError:
+        return s
 
 
 def attach(m, sch):
@@ -233,6 +256,7 @@ def attach(m, sch):
     def stream_status():
         if not sch.sec:
             st = o_status()
+            st["schwab"] = sch.err or "not connected"           # why the fallback (shown on the pill)
             if sch.err:
                 st["err"] = (st.get("err") or "") + f" · Schwab: {sch.err}"
             return st
