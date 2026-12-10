@@ -1948,10 +1948,20 @@ def test_ivstudy():
     assert res["fwd"]["1"]["rankSize"] > 0, res["fwd"]
     lv = res["levels"]
     assert sum(x["n"] for x in lv) == len(pts) and lv[-1]["size1"] is None or lv[-1]["size1"] > lv[0]["size1"], lv
-    # through the API with the fake Unusual Whales
+    # the channel zone: a z map on the same dates -> the zone table, +3σ rows found
+    zm = {r_[0]: ((3.5 if i % 10 == 0 else 0.2), 1) for i, r_ in enumerate(rows)}
+    res2 = ivstudy.analyse({"X": ivstudy.points(rows, 5, zm)}, ivstudy.clean({}))
+    z = res2["zone"]
+    assert z and z["rows"][-1]["all"]["n"] == sum(1 for p in ivstudy.points(rows, 5, zm) if p["z"] >= 3) > 0 and z["base"]["n"] == len(pts), z["rows"][-1]
+    b_ = [[r_[0], r_[1], r_[1] * 1.01, r_[1] * 0.99, r_[1], 1e6] for r_ in rows]
+    zz = ivstudy.chan_z(b_, 100)
+    assert len(zz) == len(rows) - 99 and all(isinstance(v[0], float) for v in zz.values())
+    # through the API with the fake Unusual Whales (+ fake FMP prices for the channel)
     call("PUT", "/uw", {"token": "uw_" + "t" * 30})
-    st_, r = call("POST", "/ivstudy", {"cfg": {"symbols": "AAPL, MSFT"}})
+    call("PUT", "/fmp", {"key": "k" * 32})
+    st_, r = call("POST", "/ivstudy", {"cfg": {"symbols": "AAPL, MSFT", "length": 200}})
     st_, v = call("GET", "/ivstudy")
     assert v["job"]["status"] == "done", v["job"]
     assert v["res"]["n"] >= 1 and "corr" in v["res"]["same"] and len(v["res"]["levels"]) == 5, v["res"]
+    assert v["res"]["zone"] and len(v["res"]["zone"]["rows"]) == 7, v["res"].get("zone")
     print("ivstudy ok", res["same"]["corr"], v["res"]["n"], "symbols")

@@ -16,10 +16,12 @@ import store
 from util import iso, now_ny
 
 DEFAULT = {"universe": "list", "symbols": "SPY,QQQ,IWM,AAPL,MSFT,NVDA,AMZN,META,GOOGL,TSLA,AMD,AVGO,NFLX,JPM,XOM",
-           "chgDays": 5, "bigMove": 2.0}
+           "chgDays": 5, "bigMove": 2.0, "length": 500}
 H = (1, 5, 20)
 LEVELS = [(0, 20), (20, 40), (40, 60), (60, 80), (80, 101)]
 CHG = [(-1000, -20), (-20, -5), (-5, 5), (5, 20), (20, 1000)]
+ZONES = [(-99, -3), (-3, -2), (-2, -1), (-1, 1), (1, 2), (2, 3), (3, 99)]   # the close's place in the std-dev channel (σ)
+IVG = [(0, 20), (20, 50), (50, 80), (80, 101)]
 
 
 def clean(c):
@@ -32,6 +34,10 @@ def clean(c):
         out["chgDays"] = max(1, min(60, int(out["chgDays"])))
     except (TypeError, ValueError):
         out["chgDays"] = DEFAULT["chgDays"]
+    try:
+        out["length"] = max(50, min(2000, int(out["length"])))
+    except (TypeError, ValueError):
+        out["length"] = DEFAULT["length"]
     try:
         out["bigMove"] = max(0.2, min(20.0, float(out["bigMove"])))
     except (TypeError, ValueError):
@@ -96,8 +102,21 @@ def _bucket_rows(pts, edges, key):
     return out
 
 
-def points(rows, chg):
-    """Per day: return, IVR change, the IVR change over `chg` days, forward returns."""
+def chan_z(b, L):
+    """{date: (z of the close in the point-in-time std-dev channel, slope sign)} from daily bars (FMP, longer history)."""
+    import sdc
+    sl = []
+    base, sd = sdc.channel(b, L, sl)
+    out = {}
+    for i, x in enumerate(b):
+        if base[i] is not None and sd[i]:
+            out[x[0]] = (round((x[4] - base[i]) / sd[i], 3), 1 if (sl[i] or 0) > 0 else -1)
+    return out
+
+
+def points(rows, chg, zmap=None):
+    """Per day: return, IVR change, the IVR change over `chg` days, forward returns (+ the channel z, slope)."""
+    zmap = zmap or {}
     pts = []
     for i in range(1, len(rows)):
         d, c, rk = rows[i][0], rows[i][1], rows[i][2]
@@ -108,6 +127,10 @@ def points(rows, chg):
              "dRk": (rk - rows[i - chg][2]) if i >= chg and rows[i - chg][2] is not None else None}
         for h in H:
             p[f"f{h}"] = rows[i + h][1] / c - 1 if i + h < len(rows) and rows[i + h][1] else None
+        lo = [rows[j][1] for j in range(i + 1, min(len(rows), i + 21)) if rows[j][1]]
+        p["dd20"] = min(lo) / c - 1 if len(lo) >= 15 else None       # the worst close within 20 days
+        z = zmap.get(d)
+        p["z"], p["slope"] = (z[0], z[1]) if z else (None, None)
         pts.append(p)
     return pts
 
@@ -152,10 +175,44 @@ def analyse(per, c):
         f = [p[f"f{h}"] for p in allp if p[f"f{h}"] is not None]
         base[str(h)] = {"avg": round(_mean(f), 5) if f else None, "up": round(sum(1 for x in f if x > 0) / len(f), 3) if f else None,
                         "size": round(_mean([abs(x) for x in f]), 5) if f else None}
-    return {"same": same, "levels": _bucket_rows(allp, LEVELS, "rank"),
+    zone = _zones(allp, c)
+    return {"zone": zone, "same": same, "levels": _bucket_rows(allp, LEVELS, "rank"),
             "changes": _bucket_rows([p for p in allp if p["dRk"] is not None], CHG, "dRk"),
             "fwd": fwd, "base": base, "syms": syms, "days": len(allp),
             "from": min((p["d"] for p in allp), default=None), "to": max((p["d"] for p in allp), default=None)}
+
+
+def _cell(g):
+    f5 = [p["f5"] for p in g if p["f5"] is not None]
+    f20 = [p["f20"] for p in g if p["f20"] is not None]
+    dd = [p["dd20"] for p in g if p["dd20"] is not None]
+    if not f20:
+        return {"n": len(g)}
+    m = _mean(f20)
+    sdv = math.sqrt(sum((x - m) ** 2 for x in f20) / max(1, len(f20) - 1)) if len(f20) > 1 else 0
+    return {"n": len(g), "avg5": round(_mean(f5), 4) if f5 else None, "avg20": round(m, 4), "down20": round(sum(1 for x in f20 if x < 0) / len(f20), 3),
+            "dd5": round(sum(1 for x in dd if x <= -0.05) / len(dd), 3) if dd else None, "t": round(m / sdv * math.sqrt(len(f20) / 20), 1) if sdv else None}
+
+
+def _zones(allp, c):
+    """The channel zone (σ) x the IV rank group -> the next 5 / 20 days: average, % down after 20 days, % that drop 5%+
+    at some close within 20 days. t: on independent 20-day blocks (n / 20)."""
+    q = [p for p in allp if p.get("z") is not None]
+    if not q:
+        return None
+    rows = []
+    for lo, hi in ZONES:
+        g = [p for p in q if lo <= p["z"] < hi]
+        row = {"lo": lo, "hi": hi, "all": _cell(g), "ivr": [_cell([p for p in g if a <= p["rank"] < b]) for a, b in IVG],
+               "rising": _cell([p for p in g if p["slope"] > 0]), "falling": _cell([p for p in g if p["slope"] < 0])}
+        rows.append(row)
+    top = [p for p in q if p["z"] >= 3]
+    bot = [p for p in q if p["z"] <= -3]
+    focus = {"top": {"highIvr": _cell([p for p in top if p["rank"] >= 80]), "lowIvr": _cell([p for p in top if p["rank"] < 50]),
+                     "highIvrRising": _cell([p for p in top if p["rank"] >= 80 and p["slope"] > 0]),
+                     "highIvrUp": _cell([p for p in top if p["rank"] >= 80 and (p["dRk"] or 0) >= 10])},
+             "bottom": {"highIvr": _cell([p for p in bot if p["rank"] >= 80]), "lowIvr": _cell([p for p in bot if p["rank"] < 50])}}
+    return {"rows": rows, "ivg": IVG, "focus": focus, "base": _cell(q), "days": len(q), "length": c["length"]}
 
 
 # ---------------------------------------------------------------- the run
@@ -184,7 +241,13 @@ def run_job(sub, prog, deadline):
         if len(rows) < 40:
             miss.append(f"{s} (no history)")
             continue
-        per[s] = points(rows, c["chgDays"])
+        try:
+            import sdc
+            zmap = chan_z(sdc.prices(sub, s), c["length"])
+        except Exception as e:
+            zmap = {}
+            miss.append(f"{s} channel ({str(e)[:40]})")
+        per[s] = points(rows, c["chgDays"], zmap)
     prog("Statistics…")
     res = analyse(per, c)
     res.update(cfg=c, at=iso(now_ny()), n=len(per), missing=miss)
