@@ -197,6 +197,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="Gotobi: done.")
+        elif job == "ivstudyrun":                       # IVR vs price
+            import ivstudy
+            if not ivstudy.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="IVR vs price: done.")
         elif job == "trsirun":                          # Triple RSI on the Nasdaq-100 / QQQ
             import trsi
             if not trsi.run_job(sub, prog, dl):

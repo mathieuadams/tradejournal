@@ -1928,3 +1928,30 @@ def test_trsi():
     st_, v = call("GET", "/trsi")
     assert v["res"]["stats"]["all"]["n"] == v["res"]["qqq"]["stats"]["all"]["n"]
     print("trsi ok", res["stats"]["all"].get("n"), "trades;", res["qqq"]["stats"]["all"]["n"], "on QQQ")
+
+
+def test_ivstudy():
+    import ivstudy, random
+    rnd = random.Random(5)
+    # made-up symbol: the IVR rises when the price falls (same-day link), a high IVR -> bigger next moves
+    rows, c, rk = [], 100.0, 50.0
+    from datetime import date as _d, timedelta as _td
+    for i in range(400):
+        vol = 0.01 + 0.02 * rk / 100
+        r = rnd.gauss(0, vol)
+        c *= 1 + r
+        rk = max(0.0, min(100.0, rk - r * 1500 + rnd.gauss(0, 2)))
+        rows.append([(_d(2024, 1, 1) + _td(days=i)).isoformat(), c, rk, 0.3])
+    pts = ivstudy.points(rows, 5)
+    res = ivstudy.analyse({"X": pts}, ivstudy.clean({}))
+    assert res["same"]["corr"] < -0.5 and res["same"]["downDays"]["dR"] > 0 > res["same"]["upDays"]["dR"], res["same"]
+    assert res["fwd"]["1"]["rankSize"] > 0, res["fwd"]
+    lv = res["levels"]
+    assert sum(x["n"] for x in lv) == len(pts) and lv[-1]["size1"] is None or lv[-1]["size1"] > lv[0]["size1"], lv
+    # through the API with the fake Unusual Whales
+    call("PUT", "/uw", {"token": "uw_" + "t" * 30})
+    st_, r = call("POST", "/ivstudy", {"cfg": {"symbols": "AAPL, MSFT"}})
+    st_, v = call("GET", "/ivstudy")
+    assert v["job"]["status"] == "done", v["job"]
+    assert v["res"]["n"] >= 1 and "corr" in v["res"]["same"] and len(v["res"]["levels"]) == 5, v["res"]
+    print("ivstudy ok", res["same"]["corr"], v["res"]["n"], "symbols")
