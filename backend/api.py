@@ -810,6 +810,18 @@ def ivc_run(sub, claims, body, q):
     return ivcrush.run_start(sub, body.get("cfg") or {})
 
 
+@route("GET", "/trsi")
+def trsi_view(sub, claims, body, q):
+    import trsi
+    return trsi.view(sub)
+
+
+@route("POST", "/trsi")
+def trsi_run(sub, claims, body, q):
+    import trsi
+    return trsi.run_start(sub, (body or {}).get("cfg") or {})
+
+
 @route("GET", "/gotobi")
 def gotobi_view(sub, claims, body, q):
     import gotobi

@@ -1878,3 +1878,53 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_trsi():
+    import trsi, fmp
+    # Wilder's RSI: a steady rise is 100, a steady fall 0; TradingView's 14-bar example level
+    assert trsi.rsi([float(i) for i in range(20)], 5)[-1] == 100.0 and trsi.rsi([float(20 - i) for i in range(20)], 5)[-1] == 0.0
+    # the four rules: a rise (RSI high, above the 200 MA) then three falling days into RSI < 30
+    c, x = [], 100.0
+    for i in range(260):
+        x += 1.0 if i % 2 == 0 else -0.8
+        c.append(x)
+    c += [x * 0.985, x * 0.97, x * 0.955]
+    r, ma = trsi.rsi(c, 5), trsi.sma(c, 200)
+    cfg = trsi.clean({})
+    assert trsi.signal(r, c, ma, len(c) - 1, cfg), (r[-5:], ma[-1])
+    assert not trsi.signal(r, c, ma, len(c) - 2, cfg)                       # only two falls so far
+    assert not trsi.signal(r, c, [x and x + 1000 for x in ma], len(c) - 1, cfg)   # under the MA
+    # a trade: in at the signal's close, out at the first close with RSI > 50
+    from datetime import date as _d, timedelta as _td
+    cc = c + [c[-1] * 1.01, c[-1] * 1.03, c[-1] * 1.06]
+    b = [[(_d(2015, 1, 1) + _td(days=i)).isoformat(), x, x + 0.1, x - 0.1, x, 1e6] for i, x in enumerate(cc)]
+    ts = trsi.trades("X", b, {**cfg, "from": "2015-01-01"})
+    assert len(ts) == 1 and ts[0]["px"] == round(c[-1], 2) and ts[0]["why"] == "target" and ts[0]["days"] >= 1 and ts[0]["ret"] > 0, ts
+    # membership, point in time: added / removed history replayed
+    o, ok_ = fmp._get, fmp._key
+    fmp._key = lambda sub: "k"
+    hist = [{"date": "2018-03-01", "symbol": "NEW", "removedTicker": "OLD"}, {"date": "2021-06-01", "symbol": "OLD", "removedTicker": "MID"}]
+    fmp._get = lambda k, path, params=None: [{"symbol": "NEW"}, {"symbol": "OLD"}, {"symbol": "KEEP"}] if path == "nasdaq-constituent" else hist if path.startswith("historical") else []
+    try:
+        import store
+        store.put_json("trsi/ndx", {})
+        m = trsi.members("u1")
+    finally:
+        fmp._get, fmp._key = o, ok_
+    assert trsi.member_on(m["NEW"], "2019-01-01") and not trsi.member_on(m["NEW"], "2017-01-01")
+    assert trsi.member_on(m["OLD"], "2017-01-01") and not trsi.member_on(m["OLD"], "2019-01-01") and trsi.member_on(m["OLD"], "2022-01-01")
+    assert trsi.member_on(m["MID"], "2020-01-01") and not trsi.member_on(m["MID"], "2022-01-01") and trsi.member_on(m["KEEP"], "2010-01-01")
+    # the whole run through the API (fake FMP: 2 members)
+    call("PUT", "/fmp", {"key": "k" * 32})
+    store.put_json("trsi/ndx", {})
+    st_, r = call("POST", "/trsi", {"cfg": {"from": "2010-01-01"}})
+    st_, v = call("GET", "/trsi")
+    assert v["job"]["status"] == "done", v["job"]
+    res = v["res"]
+    assert res["n"] == 2 and "all" in res["stats"] and res["qqq"]["stats"]["all"]["n"] > 0 and res["qqq"]["equity"]["x"] > 0, res["qqq"]
+    assert res["bench"] is None or "QQQ same days" in res["bench"]["series"]
+    st_, r = call("POST", "/trsi", {"cfg": {"universe": "qqq"}})
+    st_, v = call("GET", "/trsi")
+    assert v["res"]["stats"]["all"]["n"] == v["res"]["qqq"]["stats"]["all"]["n"]
+    print("trsi ok", res["stats"]["all"].get("n"), "trades;", res["qqq"]["stats"]["all"]["n"], "on QQQ")

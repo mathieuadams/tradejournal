@@ -197,6 +197,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="Gotobi: done.")
+        elif job == "trsirun":                          # Triple RSI on the Nasdaq-100 / QQQ
+            import trsi
+            if not trsi.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Triple RSI: done.")
         elif job == "sdcrun":                           # Std-dev channel: study + backtest
             import sdc
             if not sdc.run_job(sub, prog, dl):
