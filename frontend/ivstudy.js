@@ -24,9 +24,12 @@ function ivHtml() {
       <label class="f">Symbols<input data-iv="symbols" type="text" value="${esc(c.symbols)}" style="width:420px"></label>
       <label class="f">IVR change over (days)<input data-iv="chgDays" type="number" step="1" value="${c.chgDays}" style="width:90px"></label>
       <label class="f">Big move (%)<input data-iv="bigMove" type="number" step="0.5" value="${c.bigMove}" style="width:90px"></label>
+      <label class="f">Straddle held (trading days)<input data-iv="hold" type="number" step="1" value="${c.hold}" style="width:90px"></label>
+      <label class="f">Option cost, round trip (% of premium)<input data-iv="costPct" type="number" step="1" value="${c.costPct}" style="width:90px"></label>
       <label class="f">Std-dev channel length (bars)<input data-iv="length" type="number" step="50" value="${c.length}" style="width:110px"></label></div>
     <div class="bd note">Data: Unusual Whales daily IV rank (1 year) and close, as far back as your plan goes (API Basic / Advance: Jan 2024). IVR in points (0-100). Forward returns: close to close after 1 / 5 / 20 days.</div></section>`;
   if (!r) return h + `<div class="panel"><div class="empty">Press Run.</div></div>`;
+  if (r.vol) h += ivVol(r.vol);
   if (r.zone) h += ivZone(r.zone);
   const s = r.same;
   h += `<section class="panel"><div class="hd"><h2>Same day</h2><span class="dim" style="font-size:13px">${r.n} symbols · ${r.days} days · ${esc(r.from || '')} → ${esc(r.to || '')}</span></div><div class="bd">
@@ -51,6 +54,28 @@ function ivHtml() {
     ${r.syms.map(x => `<tr><td><b>${esc(x.sym)}</b></td><td>${esc(x.from)}</td><td class="r">${x.days}</td><td class="r">${x.rank}</td><td class="r">${cr(x.same)}</td><td class="r">${cr(x.rankDir20)}</td><td class="r">${cr(x.rankSize20)}</td><td class="r ${cls(x.up20HighRank)}">${pc(x.up20HighRank)}</td><td class="r ${cls(x.up20LowRank)}">${pc(x.up20LowRank)}</td></tr>`).join('')}</tbody></table>
     ${r.missing && r.missing.length ? `<div class="note">Skipped: ${esc(r.missing.join(', '))}</div>` : ''}</div></section>`;
   return h;
+}
+
+function ivVol(V) {
+  const pc = (x, d = 1) => x == null ? '—' : (x > 0 ? '+' : '') + (x * 100).toFixed(d) + '%', p0 = x => x == null ? '—' : (x * 100).toFixed(0) + '%';
+  const v1 = x => x == null ? '—' : (x * 100).toFixed(1);
+  const hd = `<tr><th></th><th class="r">Days</th><th class="r">IV</th><th class="r">Realized after</th><th class="r">IV − realized</th><th class="r">Premium</th><th class="r">Move</th><th class="r">Move ÷ premium</th><th class="r">Seller (of premium)</th><th class="r">Seller wins</th><th class="r">Worst 5%</th><th class="r">Worst</th><th class="r">Buyer</th><th class="r">t</th></tr>`;
+  const row = (lab, x) => !x || !x.n ? `<tr><td>${lab}</td><td class="r">0</td><td colspan="12"></td></tr>` :
+    `<tr><td>${lab}</td><td class="r">${x.n}</td><td class="r">${v1(x.iv)}</td><td class="r">${v1(x.rvf)}</td><td class="r ${cls(x.vrp)}">${x.vrp == null ? '—' : (x.vrp > 0 ? '+' : '') + v1(x.vrp)}</td><td class="r">${(x.prem * 100).toFixed(2)}%</td><td class="r">${(x.move * 100).toFixed(2)}%</td><td class="r">${x.ratio.toFixed(2)}</td><td class="r ${cls(x.sell)}"><b>${pc(x.sell)}</b></td><td class="r">${p0(x.win)}</td><td class="r loss">${pc(x.p5, 0)}</td><td class="r loss">${pc(x.worst, 0)}</td><td class="r ${cls(x.buy)}">${pc(x.buy)}</td><td class="r">${x.t ?? '—'}</td></tr>`;
+  const lv = x => x.hi > 100 ? `IVR ≥ ${x.lo}` : `IVR ${x.lo}–${x.hi}`, rr = x => x.hi >= 99 ? `IV/RV ≥ ${x.lo}` : `IV/RV ${x.lo}–${x.hi}`;
+  const ranks = [...new Set(V.combo.map(x => x.rank.join('-')))], ivrvs = [...new Set(V.combo.map(x => x.ivrv.join('-')))];
+  const cc = (rk, iv) => { const x = V.combo.find(z => z.rank.join('-') === rk && z.ivrv.join('-') === iv); return !x || x.n < 30 ? `<td class="r dim">${x ? x.n : 0}</td>` : `<td class="r ${cls(x.sell)}">${pc(x.sell, 0)} <span class="dim">(${x.n})</span></td>`; };
+  const lab = k => { const [a, b] = k.split('-').map(Number); return b >= 99 ? `≥ ${a}` : `${a}–${Math.min(100, b)}`; };
+  return `<section class="panel"><div class="hd"><h2>Volatility trading: the ${V.hold}-day straddle</h2><span class="dim" style="font-size:13px">sell (or buy) the at-the-money straddle at the day's IV, held to expiry · ${V.days} days · after ${V.cost}% of the premium round trip</span></div><div class="bd" style="overflow:auto">
+    <table class="tbl"><thead>${hd}</thead><tbody>${row('All', V.all)}${row('<b>No earnings inside</b>', V.noEarn)}${row('Earnings inside', V.earn)}</tbody></table>
+    <h3 style="margin:14px 0 4px;font-size:14px">By IV rank (no earnings inside)</h3><table class="tbl"><thead>${hd}</thead><tbody>${V.byRank.map(x => row(lv(x), x)).join('')}</tbody></table>
+    <h3 style="margin:14px 0 4px;font-size:14px">By IV ÷ the last 20 days' realized vol (no earnings inside)</h3><table class="tbl"><thead>${hd}</thead><tbody>${V.byIvrv.map(x => row(rr(x), x)).join('')}</tbody></table>
+    <h3 style="margin:14px 0 4px;font-size:14px">Seller's return: IV rank × IV/RV (no earnings inside; cells under 30 days greyed)</h3>
+    <table class="tbl"><thead><tr><th>IV rank \ IV/RV</th>${ivrvs.map(k => `<th class="r">${lab(k)}</th>`).join('')}</tr></thead><tbody>${ranks.map(rk => `<tr><td>${lab(rk)}</td>${ivrvs.map(iv => cc(rk, iv)).join('')}</tr>`).join('')}</tbody></table>
+    <h3 style="margin:14px 0 4px;font-size:14px">Per symbol (no earnings inside), best for the seller first</h3>
+    <table class="tbl"><thead><tr><th>Symbol</th><th class="r">Days</th><th class="r">IV</th><th class="r">IV − realized</th><th class="r">Move ÷ premium</th><th class="r">Seller</th><th class="r">Wins</th><th class="r">Worst</th><th class="r">IV now</th><th class="r">IVR now</th></tr></thead><tbody>
+    ${V.syms.map(x => `<tr><td><b>${esc(x.sym)}</b></td><td class="r">${x.n}</td><td class="r">${v1(x.iv)}</td><td class="r ${cls(x.vrp)}">${x.vrp == null ? '—' : v1(x.vrp)}</td><td class="r">${x.ratio.toFixed(2)}</td><td class="r ${cls(x.sell)}">${pc(x.sell)}</td><td class="r">${p0(x.win)}</td><td class="r loss">${pc(x.worst, 0)}</td><td class="r">${v1(x.ivNow)}</td><td class="r">${x.rankNow}</td></tr>`).join('')}</tbody></table>
+    <div class="note">IV: Unusual Whales' implied volatility that day (vol points). The straddle is priced with Black-Scholes at that IV (no skew, no rates) and settled at the close ${V.hold} trading days later; the real bid/ask and skew are what the cost setting stands for. Seller = (premium − move) ÷ premium; Buyer = the opposite after costs. t on independent ${V.hold}-day blocks. Move ÷ premium under 1 = the options were too expensive (sellers win).</div></div></section>`;
 }
 
 function ivZone(Z) {

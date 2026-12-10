@@ -16,7 +16,7 @@ import store
 from util import iso, now_ny
 
 DEFAULT = {"universe": "list", "symbols": "SPY,QQQ,IWM,AAPL,MSFT,NVDA,AMZN,META,GOOGL,TSLA,AMD,AVGO,NFLX,JPM,XOM",
-           "chgDays": 5, "bigMove": 2.0, "length": 500}
+           "chgDays": 5, "bigMove": 2.0, "length": 500, "hold": 20, "costPct": 5.0}
 H = (1, 5, 20)
 LEVELS = [(0, 20), (20, 40), (40, 60), (60, 80), (80, 101)]
 CHG = [(-1000, -20), (-20, -5), (-5, 5), (5, 20), (20, 1000)]
@@ -34,6 +34,15 @@ def clean(c):
         out["chgDays"] = max(1, min(60, int(out["chgDays"])))
     except (TypeError, ValueError):
         out["chgDays"] = DEFAULT["chgDays"]
+    for k, lo, hi in (("hold", 5, 60),):
+        try:
+            out[k] = max(lo, min(hi, int(out[k])))
+        except (TypeError, ValueError):
+            out[k] = DEFAULT[k]
+    try:
+        out["costPct"] = max(0.0, min(50.0, float(out["costPct"])))
+    except (TypeError, ValueError):
+        out["costPct"] = DEFAULT["costPct"]
     try:
         out["length"] = max(50, min(2000, int(out["length"])))
     except (TypeError, ValueError):
@@ -215,6 +224,88 @@ def _zones(allp, c):
     return {"rows": rows, "ivg": IVG, "focus": focus, "base": _cell(q), "days": len(q), "length": c["length"]}
 
 
+# ---------------------------------------------------------------- volatility trading: the straddle
+
+def _ncdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def straddle(iv, T):
+    """At-the-money straddle as a fraction of the price (Black-Scholes, no rates): 2 (2 N(σ√T / 2) - 1)."""
+    return 2 * (2 * _ncdf(iv * math.sqrt(T) / 2) - 1)
+
+
+IVRV = [(0, 0.8), (0.8, 1.0), (1.0, 1.25), (1.25, 1.6), (1.6, 99)]
+
+
+def vol_points(rows, hold, ern=()):
+    """Per day: the IV, the trailing 20-day realized vol, and the short at-the-money straddle sold at the IV and held
+    `hold` trading days to its expiry: premium (% of the price), the move, the seller's return on the premium, the
+    realized vol over the hold, and whether an earnings date falls inside."""
+    import bisect
+    out = []
+    cl = [r[1] for r in rows]
+    ern = sorted(ern)
+    for i in range(21, len(rows) - hold):
+        iv = rows[i][3]
+        if iv is None or not cl[i]:
+            continue
+        iv = iv / 100 if iv > 3 else iv                           # % -> fraction
+        if not 0.03 < iv < 5:
+            continue
+        lr = [math.log(cl[j] / cl[j - 1]) for j in range(i - 19, i + 1) if cl[j] and cl[j - 1]]
+        rv = math.sqrt(sum(x * x for x in lr) / len(lr) * 252) if len(lr) >= 15 else None
+        fr = [math.log(cl[j] / cl[j - 1]) for j in range(i + 1, i + hold + 1) if cl[j] and cl[j - 1]]
+        rvf = math.sqrt(sum(x * x for x in fr) / len(fr) * 252) if len(fr) >= hold * 0.8 else None
+        prem = straddle(iv, hold / 252)
+        mv = abs(cl[i + hold] / cl[i] - 1)
+        k = bisect.bisect_right(ern, rows[i][0])
+        e_in = k < len(ern) and ern[k] <= rows[i + hold][0]
+        out.append({"d": rows[i][0], "iv": iv, "rank": rows[i][2], "rv": rv, "ivrv": iv / rv if rv else None, "rvf": rvf,
+                    "prem": prem, "move": mv, "sell": (prem - mv) / prem, "earn": e_in})
+    return out
+
+
+def _vcell(g, cost):
+    g = [p for p in g]
+    if not g:
+        return {"n": 0}
+    sr = [p["sell"] - cost for p in g]                           # the seller, after the round-trip cost (share of the premium)
+    m = _mean(sr)
+    sdv = math.sqrt(sum((x - m) ** 2 for x in sr) / max(1, len(sr) - 1)) if len(sr) > 1 else 0
+    vrp = [p["iv"] - p["rvf"] for p in g if p["rvf"] is not None]
+    return {"n": len(g), "iv": round(_mean([p["iv"] for p in g]), 3), "rvf": round(_mean([p["rvf"] for p in g if p["rvf"] is not None]), 3) if vrp else None,
+            "vrp": round(_mean(vrp), 3) if vrp else None, "prem": round(_mean([p["prem"] for p in g]), 4), "move": round(_mean([p["move"] for p in g]), 4),
+            "ratio": round(_mean([p["move"] / p["prem"] for p in g]), 3), "sell": round(m, 3), "win": round(sum(1 for x in sr if x > 0) / len(sr), 3),
+            "worst": round(min(sr), 2), "p5": round(sorted(sr)[max(0, int(len(sr) * 0.05) - 1)], 2),
+            "buy": round(_mean([-x - 2 * cost for x in sr]) if sr else 0, 3), "t": round(m / sdv * math.sqrt(len(sr) / 20), 1) if sdv else None}
+
+
+def vol_study(vper, c):
+    cost = c["costPct"] / 100
+    allv = [p for v in vper.values() for p in v]
+    if not allv:
+        return None
+    noe = [p for p in allv if not p["earn"]]
+    grp = lambda pts, key, edges: [{"lo": lo, "hi": hi, **_vcell([p for p in pts if p.get(key) is not None and lo <= p[key] < hi], cost)} for lo, hi in edges]
+    combo = []
+    for lo, hi in LEVELS:
+        for a, b in IVRV:
+            g = [p for p in noe if lo <= p["rank"] < hi and p["ivrv"] is not None and a <= p["ivrv"] < b]
+            combo.append({"rank": [lo, hi], "ivrv": [a, b], **_vcell(g, cost)})
+    syms = []
+    for s_, v in vper.items():
+        ne = [p for p in v if not p["earn"]]
+        if len(ne) >= 40:
+            x = _vcell(ne, cost)
+            syms.append({"sym": s_, "n": x["n"], "iv": x["iv"], "vrp": x["vrp"], "ratio": x["ratio"], "sell": x["sell"], "win": x["win"], "worst": x["worst"],
+                         "ivNow": round(v[-1]["iv"], 3), "rankNow": v[-1]["rank"]})
+    syms.sort(key=lambda x: -x["sell"])
+    return {"all": _vcell(allv, cost), "noEarn": _vcell(noe, cost), "earn": _vcell([p for p in allv if p["earn"]], cost),
+            "byRank": grp(noe, "rank", LEVELS), "byIvrv": grp(noe, "ivrv", IVRV), "combo": combo, "syms": syms,
+            "hold": c["hold"], "cost": c["costPct"], "days": len(allv)}
+
+
 # ---------------------------------------------------------------- the run
 
 def run_job(sub, prog, deadline):
@@ -228,7 +319,7 @@ def run_job(sub, prog, deadline):
     else:
         syms = c["symbols"].split(",")
     tok = uwhales.token(sub)
-    per, miss = {}, []
+    per, miss, vper = {}, [], {}
     for i, s in enumerate(syms):
         if time.time() > deadline - 45:
             return False                                    # cached as they come: go on in a new run
@@ -248,8 +339,15 @@ def run_job(sub, prog, deadline):
             zmap = {}
             miss.append(f"{s} channel ({str(e)[:40]})")
         per[s] = points(rows, c["chgDays"], zmap)
+        try:
+            import fmp
+            ern = [e["date"] for e in fmp.earnings(sub, s)] if s not in ("SPY", "QQQ", "IWM", "DIA") else []
+        except Exception:
+            ern = []
+        vper[s] = vol_points(rows, c["hold"], ern)
     prog("Statistics…")
     res = analyse(per, c)
+    res["vol"] = vol_study(vper, c)
     res.update(cfg=c, at=iso(now_ny()), n=len(per), missing=miss)
     store.put_json(_k(sub, "res"), res)
     return True

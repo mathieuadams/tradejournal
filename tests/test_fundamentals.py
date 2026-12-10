@@ -1964,4 +1964,18 @@ def test_ivstudy():
     assert v["job"]["status"] == "done", v["job"]
     assert v["res"]["n"] >= 1 and "corr" in v["res"]["same"] and len(v["res"]["levels"]) == 5, v["res"]
     assert v["res"]["zone"] and len(v["res"]["zone"]["rows"]) == 7, v["res"].get("zone")
+    assert v["res"]["vol"] and v["res"]["vol"]["all"]["n"] > 0 and len(v["res"]["vol"]["combo"]) == 25, v["res"].get("vol")
+    # the straddle: an IV that matches the moves -> the seller about breaks even; IV twice the moves -> the seller wins
+    import math as _m, random as _r
+    rr_ = _r.Random(2)
+    def path(sig):
+        out_, c_ = [], 100.0
+        for i in range(600):
+            c_ *= _m.exp(rr_.gauss(0, sig / _m.sqrt(252)))
+            out_.append([(_d(2024, 1, 1) + _td(days=i)).isoformat(), c_, 50.0, 0.30])
+        return out_
+    fair = ivstudy.vol_study({"A": ivstudy.vol_points(path(0.30), 20)}, {**ivstudy.clean({}), "costPct": 0})["all"]
+    rich = ivstudy.vol_study({"A": ivstudy.vol_points(path(0.15), 20)}, {**ivstudy.clean({}), "costPct": 0})["all"]
+    assert abs(fair["ratio"] - 1) < 0.25 and rich["ratio"] < 0.7 and rich["sell"] > 0.25 and abs(fair["vrp"]) < 0.06, (fair, rich)
+    assert abs(ivstudy.straddle(0.3, 20 / 252) - 0.0675) < 0.002
     print("ivstudy ok", res["same"]["corr"], v["res"]["n"], "symbols")
