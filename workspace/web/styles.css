@@ -154,7 +154,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .inline-inp button { position: absolute; right: 4px; top: 4px; height: 24px; padding: 0 6px; border-radius: 4px; background: var(--hover); font-size: 11px; }
 
 /* watchlist */
-.wl-head, .wl-row { display: grid; grid-template-columns: 1fr 78px 70px; gap: 6px; align-items: center; padding: 0 12px; }
+.wl-head, .wl-row { display: grid; grid-template-columns: minmax(70px, 1fr) 70px 56px 64px; gap: 6px; align-items: center; padding: 0 12px; }
 .wl-head { height: 28px; font-size: 11px; color: var(--dim); border-bottom: 1px solid var(--line); }
 .wl-head span:not(:first-child), .wl-row span:not(:first-child) { text-align: right; }
 .wl-row { height: 46px; cursor: pointer; position: relative; }
@@ -449,3 +449,5 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .fl-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; font-size: 12.5px; }
 button.lnk { background: none; border: 0; padding: 0; color: var(--accent, #4ea1ff); cursor: pointer; font: inherit; }
 button.lnk:hover { text-decoration: underline; }
+.wl-row .sdz { font-size: 12px; } .wl-row .sdz small { display: block; font-size: 10px; color: var(--dim); font-weight: 400; }
+.wl-row .sdz.lo2 { color: #22c55e; font-weight: 600; } .wl-row .sdz.hi2 { color: #f23645; font-weight: 600; } .wl-row .sdz.mid { color: var(--dim); }

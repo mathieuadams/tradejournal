@@ -46,7 +46,12 @@ function renderWatchlist(el) {
   el.innerHTML = '';
   el.appendChild(h(`<div class="ph"><h3>Watchlist</h3><span class="grow"></span><button class="icon-btn" data-a="add" title="Add symbol">＋</button><button class="icon-btn x" data-a="close" title="Close">✕</button></div>`));
   const so = W.state.wlSort || {}, ar = k => so.k === k ? (so.dir > 0 ? ' ▲' : ' ▼') : '';
-  const head = h(`<div class="wl-head"><span data-k="sym" class="wl-sort" title="Sort by symbol">Symbol${ar('sym')}</span><span data-k="last" class="wl-sort" title="Sort by price">Last${ar('last')}</span><span data-k="chg" class="wl-sort" title="Sort by % today">Chg%${ar('chg')}</span></div>`);
+  const head = h(`<div class="wl-head"><span data-k="sym" class="wl-sort" title="Sort by symbol">Symbol${ar('sym')}</span><span data-k="last" class="wl-sort" title="Sort by price">Last${ar('last')}</span><span data-k="chg" class="wl-sort" title="Sort by % today">Chg%${ar('chg')}</span><span data-k="sd" class="wl-sort" title="Where the price is in the ${sdLen()}-day std-dev channel (σ from the middle; ↑ / ↓ the channel's direction). Click to sort; right-click to change the length.">σ${ar('sd')}</span></div>`);
+  head.oncontextmenu = e => {
+    if (!e.target.closest('[data-k=sd]')) return; e.preventDefault();
+    const v = prompt('Std-dev channel length (daily bars)', sdLen()); if (!v || !(+v >= 50)) return;
+    W.state.wlSdLen = Math.min(2000, Math.round(+v)); W.save(); renderWatchlist(el);
+  };
   head.onclick = e => {
     const k = e.target.closest('[data-k]')?.dataset.k; if (!k) return;
     const cur = W.state.wlSort || {};             // click: ascending (A→Z) / descending for numbers first, again: reverse, third: your own order
@@ -73,7 +78,7 @@ function refreshWatchlist(el) {                   // quote poll: update the rows
 }
 function wlOrder() {
   const so = W.state.wlSort, l = [...W.state.watchlist]; if (!so) return l;
-  const v = s => { const q = W.quotes[s] || {}; return so.k === 'sym' ? s : so.k === 'last' ? q.last : q.last != null && q.prev ? (q.last - q.prev) / q.prev : null; };
+  const v = s => { const q = W.quotes[s] || {}; return so.k === 'sym' ? s : so.k === 'last' ? q.last : so.k === 'sd' ? (sdz(s) || {}).z ?? null : q.last != null && q.prev ? (q.last - q.prev) / q.prev : null; };
   return l.sort((a, b) => { const x = v(a), y = v(b); if (x == null) return y == null ? 0 : 1; if (y == null) return -1; return (typeof x === 'string' ? x.localeCompare(y) : x - y) * so.dir; });
 }
 let wlSortAt = 0;
@@ -86,7 +91,7 @@ function wlRow(s) {
   const q = W.quotes[s] || {}, ch = q.last != null && q.prev ? q.last - q.prev : null, chp = ch != null ? ch / q.prev * 100 : null;
   const r = h(`<div class="wl-row ${s === W.tab().symbol ? 'on' : ''}" data-s="${esc(s)}"><div><b>${esc(s)}</b><small>${esc(q.name || '')}</small></div>
     <span class="num last">${q.last != null ? fmtPrice(q.last, priceDigits(q.last)) : '—'}<small class="${ch >= 0 ? 'up' : 'dn'} chg">${ch != null ? signed(ch, priceDigits(q.last)) : ''}</small></span>
-    <span class="num pc ${chp >= 0 ? 'up' : 'dn'}">${chp != null ? pct(chp) : ''}</span><button class="del" title="Remove">✕</button></div>`);
+    <span class="num pc ${chp >= 0 ? 'up' : 'dn'}">${chp != null ? pct(chp) : ''}</span>${sdCell(s)}<button class="del" title="Remove">✕</button></div>`);
   r.onclick = e => {
     if (e.target.closest('.del')) { e.stopPropagation(); W.state.watchlist = W.state.watchlist.filter(x => x !== s); W.save(); r.remove(); W.resubscribe(); return; }
     wlSel = s; W.setSymbol(s); renderDetail();
@@ -99,8 +104,39 @@ function updateWlRow(s, prevLast) {
   last.firstChild.nodeValue = fmtPrice(q.last, d);
   if (q.prev) { const ch = q.last - q.prev; const c = r.querySelector('.chg'); c.textContent = signed(ch, d); c.className = (ch >= 0 ? 'up' : 'dn') + ' chg'; const p = r.querySelector('.pc'); p.textContent = pct(ch / q.prev * 100); p.className = 'num pc ' + (ch >= 0 ? 'up' : 'dn'); }
   if (prevLast != null && prevLast !== q.last && Date.now() - (last._fl || 0) > 1200) { last._fl = Date.now(); last.classList.remove('flash-up', 'flash-dn'); void last.offsetWidth; last.classList.add(q.last > prevLast ? 'flash-up' : 'flash-dn'); }
+  const z = r.querySelector('.sdz'); if (z) z.outerHTML = sdCell(s);
   if (s === (wlSel || W.tab().symbol)) renderDetail();
   resortWl();
+}
+
+// where the price sits in the std-dev channel (the TradingView "Standard Deviation Channel": a linear regression of the
+// last `len` daily closes, the residuals' std dev with len - 1), with today's live price as the last close
+const sdLen = () => W.state.wlSdLen || 1000;
+function sdz(s) {
+  const S = W.getSeries(s, '1D'), L = sdLen();
+  if (!S.bars.length) { if (!S.promise && !S.err && !/^(IVR:|BTC|ETH)/.test(s)) W.loadSeries(s, '1D').then(() => { const r = $(`.wl-row[data-s="${CSS.escape(s)}"] .sdz`); if (r) r.outerHTML = sdCell(s); }).catch(() => {}); return null; }
+  const b = S.bars, n = Math.min(L, b.length); if (n < 50) return null;
+  const q = W.quotes[s] || {}, ys = b.slice(-n).map(x => x.c);
+  if (q.last != null) ys[n - 1] = q.last;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (let i = 0; i < n; i++) { sx += i; sy += ys[i]; sxx += i * i; sxy += i * ys[i]; }
+  const sl = (n * sxy - sx * sy) / (n * sxx - sx * sx), a = (sy - sl * sx) / n;
+  let sse = 0; for (let i = 0; i < n; i++) { const e = ys[i] - (a + sl * i); sse += e * e; }
+  const sd = Math.sqrt(sse / (n - 1)), mid = a + sl * (n - 1);
+  return sd ? { z: (ys[n - 1] - mid) / sd, mid, sd, up: sl > 0, n } : null;
+}
+function sdCell(s) {
+  const x = sdz(s);
+  if (!x) return '<span class="num sdz mid">—<small></small></span>';
+  const k = x.z <= -2 ? 'lo2' : x.z >= 2 ? 'hi2' : Math.abs(x.z) < 1 ? 'mid' : '';
+  const line = j => x.mid + j * x.sd, f = v => v.toFixed(v < 10 ? 2 : 1);
+  // the target: the next line back toward the middle (below it: the line above, a long; above it: the line below, a short)
+  const up = Math.floor(x.z + 0.1) + 1, dn = Math.ceil(x.z - 0.1) - 1,   // (within 0.1σ of a line: the one after)
+    tj = x.z < 0 ? up : dn, tgt = line(tj);
+  const lab = j => (j > 0 ? '+' : j < 0 ? '−' : '') + Math.abs(j) + 'σ';
+  const tip = `${x.n}-day channel, ${x.up ? 'rising' : 'falling'} · 1σ = ${f(x.sd)}\nNow ${x.z >= 0 ? '+' : ''}${x.z.toFixed(2)}σ\nNext line up: ${lab(up)} ${f(line(up))} (${((line(up) / (W.quotes[s] || {}).last - 1) * 100 || 0).toFixed(1)}%)\nNext line down: ${lab(dn)} ${f(line(dn))} (${((line(dn) / (W.quotes[s] || {}).last - 1) * 100 || 0).toFixed(1)}%)\n` +
+    [3, 2, 1, 0, -1, -2, -3].map(j => `${lab(j).padEnd(4)} ${f(line(j))}`).join('\n');
+  return `<span class="num sdz ${k}" title="${esc(tip)}">${x.z >= 0 ? '+' : ''}${x.z.toFixed(2)}${x.up ? '↑' : '↓'}<small>${tj > x.z ? '▲' : '▼'} ${f(tgt)}</small></span>`;
 }
 function renderDetail() {
   const el = $('#wlDetail'); if (!el) return; const s = wlSel || W.tab().symbol, q = W.quotes[s] || {};
