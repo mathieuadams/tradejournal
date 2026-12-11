@@ -52,6 +52,25 @@ function sdPnl(B) {
     <div class="note">Same days: each trade's $1,000 in SPY / QQQ from its entry to its exit instead. Buy &amp; hold: the peak capital in SPY / QQQ from the first entry. Random: the random trades' P&amp;L scaled to the strategy's number of trades. Month-end points; open trades not counted.</div></div></section>`;
 }
 
+function sdBreaks(r) {
+  const B = r.study.breaks, pc = x => x == null ? '—' : (x * 100).toFixed(1) + '%', dd = x => x == null ? '—' : x;
+  const SG = k => (k > 0 ? '+' : k < 0 ? '−' : '') + Math.abs(k) + 'σ';
+  const D = S.sd; D.brk = D.brk || 'all';
+  const tab = (key, title) => {
+    const d = key === 'down' ? -1 : 1;
+    return `<div class="dim" style="font-size:13px;margin:8px 0 4px">${title}</div><table class="tbl"><thead><tr><th>Broke</th><th class="r">Times</th><th class="r">Next line</th><th class="r">Reach it</th><th class="r">Reach the one after</th><th class="r">Close back across ≤10d</th><th class="r">Line behind first</th><th class="r">Next line first</th><th class="r">Median worst</th><th class="r">Median 20d</th><th class="r">Right at 20d</th></tr></thead><tbody>
+      ${['3', '2', '1', '0', '-1', '-2', '-3'].map(m => { const x = ((B[key] || {})[m] || {})[D.brk] || {}; const k = +m;
+        if (!x.n) return `<tr><td>${SG(k)}</td><td class="r">0</td><td colspan="9"></td></tr>`;
+        return `<tr><td><b>${SG(k)}</b></td><td class="r">${x.n}</td><td class="r">${SG(k + d)}</td><td class="r"><b>${pc(x.next)}</b> <span class="dim">(${dd(x.nextDays)}d)</span></td><td class="r">${pc(x.next2)} <span class="dim">(${dd(x.next2Days)}d)</span></td>
+          <td class="r">${pc(x.back10)}</td><td class="r loss">${pc(x.oppFirst)}</td><td class="r gain">${pc(x.nextFirst)}</td><td class="r loss">${pc(x.dd)}</td><td class="r ${cls(x.fwd20)}">${pc(x.fwd20)}</td><td class="r">${pc(x.win20)}</td></tr>`; }).join('')}</tbody></table>`;
+  };
+  return `<section class="panel"><div class="hd"><h2>Line breaks</h2><span class="dim" style="font-size:13px">the first close through a line → does it carry on to the next line, or come back? · within ${r.cfg.horizon} trading days</span><div class="grow"></div>
+      <select id="sd-brk">${[['all', 'All breaks'], ['rising', 'Channel rising'], ['falling', 'Channel falling']].map(([g, l]) => `<option value="${g}" ${D.brk === g ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div class="bd" style="overflow:auto">
+    ${tab('down', 'Broke DOWN through the line (a close under it after a close above) → the next line below?')}
+    ${tab('up', 'Broke UP through the line (a close above it after a close under) → the next line above?')}
+    <div class="note">"Next line first" vs "Line behind first": which it reaches first, the next line in the break's direction or the line on the other side of the one it broke. "Worst", "20d" and "Right" are in the break's direction (a break down gains when the price falls).</div></div></section>`;
+}
+
 function sdHtml() {
   const D = S.sd, v = D.v || {}, r = v.res, j = v.job || {}, run = j.status === 'running';
   const pc = x => x == null ? '—' : (x * 100).toFixed(1) + '%', dd = x => x == null ? '—' : x;
@@ -91,6 +110,7 @@ function sdHtml() {
     ${r.study.long ? side('long', ['-3', '-2', '-1', '0', '1'], 'Long: the low touches the line from above → does it go up to the lines above?') : ''}
     ${r.study.short ? side('short', ['3', '2', '1', '0', '-1'], 'Short: the high touches the line from below → does it go down to the lines below?') : '<div class="note">Run again for the short side.</div>'}
     <div class="note">A touch = the first day the low (long) / high (short) reaches the line. "Reach" = a later high (long) / low (short) at that day's line. "Worst" and "60d" are in the move's direction (a short gains when the price falls).</div></div></section>`;
+  if (r.study.breaks) h += sdBreaks(r);
   const s = r.stats;
   const row = (lab, x) => `<tr><td>${lab}</td><td class="r">${x.n || 0}</td><td class="r">${pc(x.win)}</td><td class="r ${cls(x.avg)}">${pc(x.avg)}</td><td class="r ${cls(x.med)}">${pc(x.med)}</td><td class="r">${x.pf ?? '—'}</td>
     <td class="r">${x.days ?? '—'}</td><td class="r">${x.perDay == null ? '—' : (x.perDay * 100).toFixed(3) + '%'}</td><td class="r">${x.t ?? '—'}</td><td class="r">${pc(x.target)}</td><td class="r">${pc(x.stop)}</td><td class="r">${pc(x.fvg)}</td><td class="r loss">${pc(x.worst)}</td></tr>`;
@@ -129,6 +149,7 @@ function sdOptHtml() {
 }
 
 document.addEventListener('change', e => {
+  if (e.target.id === 'sd-brk' && S.sd) { S.sd.brk = e.target.value; $('#sw-body').innerHTML = sdHtml(); return; }
   const t = e.target, D = S.sd;
   if (t.dataset && t.dataset.sd && D.cfg) { const k = t.dataset.sd, num = t.type === 'number' || ['line', 'target'].includes(k); D.cfg[k] = num ? +t.value : t.value; if (k === 'pit') $('#sw-body').innerHTML = sdHtml(); }
   if (t.id === 'sd-grp') { D.grp = t.value; $('#sw-body').innerHTML = sdHtml(); }

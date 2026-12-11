@@ -498,6 +498,68 @@ def study(syms, c):
     return res
 
 
+BREAK_LINES = (3, 2, 1, 0, -1, -2, -3)
+
+
+def breaks(syms, c):
+    """Line breaks: the first close beyond a line in the direction of travel (down: a close under the line after a close
+    above it; up: the opposite). What follows within the horizon: reach the next line in the break's direction (and the
+    one after), or close back across within 10 days, or reach the line on the other side first.
+    {"down": {line: stats}, "up": {line: stats}}, each also split by the channel's direction (rising / falling)."""
+    L, H = c["length"], c["horizon"]
+    ev = {(d, m): {"all": [], "rising": [], "falling": []} for d in (-1, 1) for m in BREAK_LINES}
+    for S in syms:
+        base, sd = S.chan(L)
+        b, n = S.b, len(S.b)
+        sl = S.slopes.get(L) or [None] * n
+        zc, zh, zl = [None] * n, [None] * n, [None] * n            # the close / high / low in σ from the middle, that day's line
+        for i in range(n):
+            if base[i] is not None and sd[i]:
+                zc[i], zh[i], zl[i] = (b[i][4] - base[i]) / sd[i], (b[i][2] - base[i]) / sd[i], (b[i][3] - base[i]) / sd[i]
+        for t in range(1, n):
+            if zc[t] is None or zc[t - 1] is None or S.d[t] < c["from"] or not S.okay(t):
+                continue
+            for m in BREAK_LINES:
+                d = -1 if zc[t] < m <= zc[t - 1] else 1 if zc[t - 1] <= m < zc[t] else 0
+                if not d:
+                    continue
+                e = {"next": None, "next2": None, "back": None, "opp": None}
+                c0, worst = b[t][4], 0.0
+                for j in range(t + 1, min(n, t + H + 1)):
+                    if zc[j] is None:
+                        continue
+                    if e["next"] is None and ((zh[j] >= m + 1) if d > 0 else (zl[j] <= m - 1)):
+                        e["next"] = j - t
+                    if e["next2"] is None and ((zh[j] >= m + 2) if d > 0 else (zl[j] <= m - 2)):
+                        e["next2"] = j - t
+                    if e["back"] is None and j - t <= 10 and (zc[j] - m) * d < 0:
+                        e["back"] = j - t
+                    if e["opp"] is None and ((zl[j] <= m - 1) if d > 0 else (zh[j] >= m + 1)):
+                        e["opp"] = j - t
+                    worst = min(worst, (b[j][3] / c0 - 1) if d > 0 else (1 - b[j][2] / c0))
+                e["dd"] = worst
+                e["fwd20"] = ((b[t + 20][4] / c0 - 1) * d) if t + 20 < n else None
+                g = ev[(d, m)]
+                g["all"].append(e)
+                if sl[t] is not None:
+                    g["rising" if sl[t] > 0 else "falling"].append(e)
+    return {key: {str(m): {g: _break_agg(v) for g, v in ev[(d, m)].items()} for m in BREAK_LINES} for d, key in ((-1, "down"), (1, "up"))}
+
+
+def _break_agg(es):
+    n = len(es)
+    if not n:
+        return {"n": 0}
+    pct = lambda f: round(sum(1 for e in es if f(e)) / n, 3)
+    return {"n": n, "next": pct(lambda e: e["next"] is not None), "nextDays": _med(e["next"] for e in es),
+            "next2": pct(lambda e: e["next2"] is not None), "next2Days": _med(e["next2"] for e in es),
+            "back10": pct(lambda e: e["back"] is not None), "opp": pct(lambda e: e["opp"] is not None),
+            "nextFirst": pct(lambda e: e["next"] is not None and (e["opp"] is None or e["next"] < e["opp"])),
+            "oppFirst": pct(lambda e: e["opp"] is not None and (e["next"] is None or e["opp"] < e["next"])),
+            "dd": _med(e["dd"] for e in es), "fwd20": _med(e["fwd20"] for e in es),
+            "win20": round(sum(1 for e in es if e["fwd20"] is not None and e["fwd20"] > 0) / max(1, sum(1 for e in es if e["fwd20"] is not None)), 3)}
+
+
 def _event(S, L, t, m, H, side):
     """What followed one touch: days to close back across the line, to reach each line in the trade's direction,
     to reach the next line against it; the worst move against and the forward returns (in the trade's direction)."""
@@ -901,6 +963,8 @@ def run_job(sub, prog, deadline):
         return False                                    # loaded late in this run: study in a fresh one (the prices are cached now)
     prog(f"Study ({len(syms)} stocks)…")
     st_ = study(syms, c)
+    prog("Line breaks…")
+    st_["breaks"] = breaks(syms, c)
     prog("Backtest…")
     ts = trades(syms, c)
     prog("Random trades and SPY / QQQ…")

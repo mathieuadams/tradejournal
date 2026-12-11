@@ -1198,6 +1198,19 @@ def test_gotobi():
 
 def test_sdc():
     import sdc
+    # line breaks: a steady channel, then a fall through -1σ that carries on to -2σ
+    import random as _r
+    rr = _r.Random(3)
+    bb, px = [], 100.0
+    from datetime import date as _dd, timedelta as _tdd
+    for i in range(700):
+        px = 100 + 0.02 * i + rr.gauss(0, 1.0) if i < 650 else bb[-1][4] * 0.985
+        bb.append([(_dd(2015, 1, 1) + _tdd(days=i)).isoformat(), px, px + 0.3, px - 0.3, px, 1e6])
+    Sb = sdc.Sym("BRK", bb)
+    br = sdc.breaks([Sb], {"length": 300, "horizon": 60, "from": "2015-01-01"})
+    dn = br["down"]["-1"]["all"]
+    assert dn["n"] >= 1 and dn["next"] > 0 and dn["nextFirst"] > 0, dn
+    assert set(br) == {"down", "up"} and br["up"]["0"]["all"]["n"] >= 1
     # the touch study on a made-up series: a drop to the bottom of the channel, then a recovery
     b, p = [], 100.0
     for i in range(1300):
