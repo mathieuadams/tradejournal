@@ -145,6 +145,33 @@ class IVR:
                 v[0] = v[0] * 100 if v[0] is not None else None
         return rows
 
+    def contract(self, occ):
+        """{date: {bid, ask, last, open, high, low, iv, und, vol, oi}} one contract's daily history (Unusual Whales
+        option-contract/<OCC>/historic); cached on disk: an expired contract for good, a live one 6 hours."""
+        path = os.path.join(self.dir, "c_" + occ + ".json")
+        exp = "20" + occ[-15:-13] + "-" + occ[-13:-11] + "-" + occ[-11:-9]
+        hit = None
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    hit = json.load(f)
+            except Exception:
+                hit = None
+        if hit and (exp < date.fromtimestamp(hit["at"]).isoformat() or time.time() - hit["at"] < 6 * 3600):
+            return hit["rows"]
+        r = self._get(f"option-contract/{occ}/historic", {})
+        rows = {}
+        for x in (r.get("chains") or r.get("data") or []) if isinstance(r, dict) else []:
+            d = str(x.get("date") or "")[:10]
+            if not d:
+                continue
+            g = lambda k: _n(x.get(k))
+            rows[d] = {"bid": g("nbbo_bid"), "ask": g("nbbo_ask"), "last": g("last_price"), "open": g("open_price"), "high": g("high_price"),
+                       "low": g("low_price"), "iv": g("implied_volatility"), "und": g("underlying_close"), "vol": g("volume"), "oi": g("open_interest")}
+        with open(path, "w") as f:
+            json.dump({"rows": rows, "at": time.time()}, f)
+        return rows
+
     def series(self, sym):
         sym = sym.upper()
         path = os.path.join(self.dir, sym.replace("/", "_") + ".json")

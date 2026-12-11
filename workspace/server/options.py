@@ -80,9 +80,19 @@ def parse_occ(sym):
 
 # ------------------------------------------------------------------------------------------- chains
 class Options:
-    def __init__(self, alpaca=None, last=None):
+    def __init__(self, alpaca=None, last=None, schwab=None):
         self.alp, self.last = alpaca, last          # alpaca_paper.AlpacaPaper (trading + data) · fn(sym) -> price
+        self.sch = schwab                           # schwab_md.Schwab: the chains, when its login is loaded
         self.cache, self.lock = {}, threading.Lock()
+
+    def schwab_ok(self):
+        try:
+            return bool(self.sch and self.sch.ready())
+        except Exception:
+            return False
+
+    def source(self):
+        return "schwab" if self.schwab_ok() else "alpaca" if self.live() else "simulated"
 
     def live(self):
         return bool(self.alp and self.alp.configured())
@@ -118,6 +128,12 @@ class Options:
     def expirations(self, und):
         now = datetime.now(NY)
         today = now.date().isoformat()
+        if self.schwab_ok():
+            try:
+                xs = self._cached(("sexp", und), 1800, lambda: sorted({c["exp"] for c in self.sch.chain(und)}))
+                return [e for e in xs if e > today or (e == today and now.hour < 16)]
+            except Exception:
+                pass
         xs = fake_expirations(und) if not self.live() else sorted({c["exp"] for c in self.contracts(und)})
         return [e for e in xs if e > today or (e == today and now.hour < 16)]       # today's expire at 16:00
 
@@ -125,9 +141,27 @@ class Options:
         spot = self.last(und) if self.last else None
         if not spot:
             raise ValueError(f"No price for {und}")
+        if self.schwab_ok():
+            try:
+                return self._cached(("schain", und, exp), 8, lambda: self._schwab_chain(und, exp, spot))
+            except Exception:
+                pass
         if not self.live():
             return self._fake_chain(und, exp, spot)
         return self._cached(("chain", und, exp), 8, lambda: self._live_chain(und, exp, spot))
+
+    def _schwab_chain(self, und, exp, spot):
+        T = years_to(exp)
+        rows = {}
+        for c in self.sch.chain(und, exp):
+            if c["exp"] != exp:
+                continue
+            leg = {k: c[k] for k in ("symbol", "bid", "ask", "last", "oi", "vol", "iv", "delta", "gamma", "theta", "vega")}
+            _fill(leg, spot, c["k"], T, c["call"])
+            rows.setdefault(c["k"], {"strike": c["k"]})["call" if c["call"] else "put"] = leg
+        if not rows:
+            raise ValueError("empty Schwab chain")
+        return {"symbol": und, "exp": exp, "spot": spot, "T": T, "source": "schwab", "rows": [rows[k] for k in sorted(rows)]}
 
     def _live_chain(self, und, exp, spot):
         cs = {c["symbol"]: c for c in self.contracts(und) if c["exp"] == exp}

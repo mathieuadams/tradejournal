@@ -132,7 +132,7 @@ if os.environ.get("SCHWAB_TABLE"):                       # IV rank history (Unus
     IVR_SRC = ivr.IVR(os.environ["SCHWAB_TABLE"], os.environ.get("AWS_REGION") or os.environ.get("SCHWAB_REGION") or "us-east-1", DATA_DIR)
 HUB = Hub(MKT)
 ALPACA = alpaca_paper.AlpacaPaper(os.environ.get("ALPACA_KEY_ID", ""), os.environ.get("ALPACA_SECRET_KEY", ""))
-OPTIONS = options.Options(ALPACA, MKT.last)
+OPTIONS = options.Options(ALPACA, MKT.last, getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None))
 FROZEN = Frozen(os.path.join(DATA_DIR, "frozen.json"), MKT, HUB.paper, interval=0 if os.environ.get("FROZEN_OFF") else 20, alpaca=ALPACA)
 STATE_PATH = os.path.join(DATA_DIR, "workspace.json")
 STATE_LOCK = threading.Lock()
@@ -312,6 +312,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._paper(p[5:].strip("/"), m)
         if p.startswith("options/"):
             return self._options(p[8:], q, m)
+        if p == "thinkback/contract" and m == "GET":
+            # one option contract's real daily prices (Unusual Whales history) for the ThinkBack
+            occ_ = re.sub(r"[^A-Z0-9.]", "", (q.get("occ") or "").upper())
+            if not re.fullmatch(r"[A-Z.]{1,6}\d{6}[CP]\d{8}", occ_):
+                raise BadRequest("occ=<OCC symbol>")
+            if not IVR_SRC:
+                return self._json({"occ": occ_, "rows": {}, "err": "no Unusual Whales token on the server"})
+            try:
+                return self._json({"occ": occ_, "rows": IVR_SRC.contract(occ_)})
+            except Exception as e:
+                return self._json({"occ": occ_, "rows": {}, "err": str(e)[:200]})
         if p == "alpaca" and m == "GET":
             # the Alpaca paper account the frozen strategies trade in
             if not ALPACA.configured():
@@ -358,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
         """Option chains (Alpaca, or Black-Scholes on simulated data) and option orders on the Alpaca paper account."""
         sym = re.sub(r"[^A-Z.]", "", (q.get("symbol") or "").upper())[:10]
         if what == "expirations" and m == "GET":
-            return self._json({"symbol": sym, "expirations": OPTIONS.expirations(sym), "source": "alpaca" if OPTIONS.live() else "simulated",
+            return self._json({"symbol": sym, "expirations": OPTIONS.expirations(sym), "source": OPTIONS.source(),
                                "spot": MKT.last(sym)})
         if what == "chain" and m == "GET":
             exp = q.get("exp") or ""

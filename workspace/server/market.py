@@ -134,6 +134,8 @@ class Market:
 
     def stream_status(self):
         """{"feed", "up", "err", "age" (seconds since the last live trade)} for the stock stream."""
+        if not hasattr(self, "st"):                      # the simulated market: always "up"
+            return {"feed": "simulated", "up": True, "err": "", "age": 0}
         x = self.st["stocks"]
         return {"feed": self.feed, "up": x["up"], "err": x["err"], "age": round(time.time() - x["tick"], 1) if x["tick"] else None}
 

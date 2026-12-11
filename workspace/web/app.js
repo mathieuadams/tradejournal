@@ -448,19 +448,19 @@ W.replay = null; let rpTimer = null;
 function startReplayPick() { if (W.replay != null) { exitReplay(); return; } setTool('replay-pick'); $('#replayBtn').classList.add('on'); toast('Click on the chart where the replay should start'); }
 function startReplay(i) {
   const S = W.getSeries(W.tab().symbol, W.tab().tf); i = Math.max(10, Math.min(S.bars.length - 2, i));
-  W.replay = i; W.chart.live = false; W.chart.setReplay(i); setTool('cursor'); $('#replayBtn').classList.add('on'); $('#replaybar').hidden = false; recompute(); replayInfo();
+  W.replay = i; W.chart.live = false; W.chart.setReplay(i); setTool('cursor'); $('#replayBtn').classList.add('on'); $('#replaybar').hidden = false; recompute(); replayInfo(); W.emit('replay', i);
 }
 function replayStep() {
   const S = W.getSeries(W.tab().symbol, W.tab().tf); if (W.replay == null) return;
   if (W.replay >= S.bars.length - 1) { pauseReplay(); toast('Replay reached the last bar'); return; }
   W.replay++; W.chart.setReplay(W.replay);
   const v = W.chart.view; if (W.replay > v.b - 3) { v.a += 1; v.b += 1; }
-  recompute(); replayInfo();
+  recompute(); replayInfo(); W.emit('replay', W.replay);
 }
 function replayInfo() { const S = W.getSeries(W.tab().symbol, W.tab().tf), b = S.bars[W.replay]; if (!b) return; const p = nyParts(b.t); $('#rpInfo').textContent = `${p.mon} ${p.d} ${String(p.h).padStart(2, '0')}:${String(p.mi).padStart(2, '0')} · ${S.bars.length - 1 - W.replay} bars left`; }
 function playReplay() { if (rpTimer) return pauseReplay(); $('#rpPlay').textContent = '❚❚'; const tick = () => { replayStep(); if (W.replay != null && rpTimer) rpTimer = setTimeout(tick, 1000 / +$('#rpSpeed').value); }; rpTimer = setTimeout(tick, 10); }
 function pauseReplay() { clearTimeout(rpTimer); rpTimer = null; $('#rpPlay').textContent = '▶'; }
-function exitReplay() { pauseReplay(); W.replay = null; W.chart.live = true; W.chart.setReplay(null); $('#replaybar').hidden = true; $('#replayBtn').classList.remove('on'); if (W.chart.tool === 'replay-pick') setTool('cursor'); recompute(); W.chart.fit(W.chart.view.b - W.chart.view.a); }
+function exitReplay() { pauseReplay(); W.replay = null; W.chart.live = true; W.chart.setReplay(null); $('#replaybar').hidden = true; $('#replayBtn').classList.remove('on'); if (W.chart.tool === 'replay-pick') setTool('cursor'); recompute(); W.chart.fit(W.chart.view.b - W.chart.view.a); W.emit('replay', null); }
 
 // ------------------------------------------------------------------------------------------------ chart context menu & drawing edit
 function chartContext(info) {

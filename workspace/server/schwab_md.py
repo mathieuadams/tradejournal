@@ -148,6 +148,33 @@ class Schwab:
                       "name": NAMES.get(s) or ref.get("description") or s, "t": (q.get("tradeTime") or 0) / 1000}
         return out
 
+    def chain(self, und, exp=None):
+        """The live option chain: [{symbol (OCC), exp, k, call, bid, ask, last, vol, oi, iv, delta, gamma, theta, vega}].
+        One expiration when `exp` is given (YYYY-MM-DD), else all."""
+        p = {"symbol": und, "contractType": "ALL", "strategy": "SINGLE", "includeUnderlyingQuote": "true"}
+        if exp:
+            p.update(fromDate=exp, toDate=exp)
+        d = self.get("chains", p)
+        out = []
+        for side, call in (("callExpDateMap", True), ("putExpDateMap", False)):
+            for ek, strikes in (d.get(side) or {}).items():
+                e = ek.split(":")[0]
+                for ks, cs in (strikes or {}).items():
+                    for c in cs or []:
+                        sym = (c.get("symbol") or "").replace(" ", "")
+                        def num(v):
+                            try:
+                                x = float(v)
+                                return None if x != x or x in (-999.0, 999.0) else x
+                            except (TypeError, ValueError):
+                                return None
+                        iv = num(c.get("volatility"))
+                        out.append({"symbol": sym, "exp": e, "k": float(ks), "call": call, "bid": num(c.get("bid")) or 0.0, "ask": num(c.get("ask")) or 0.0,
+                                    "last": num(c.get("last")), "vol": int(c.get("totalVolume") or 0), "oi": int(c.get("openInterest") or 0),
+                                    "iv": iv / 100 if iv and iv > 0 else None, "delta": num(c.get("delta")), "gamma": num(c.get("gamma")),
+                                    "theta": num(c.get("theta")), "vega": num(c.get("vega"))})
+        return out
+
     def history(self, sym, start, end, freq):
         """[[t, o, h, l, c, v]]: freq = minutes (1, 5, 10, 15, 30) or "D"."""
         p = {"symbol": sym, "startDate": int(start * 1000), "endDate": int(end * 1000), "needExtendedHoursData": "true"}
@@ -170,6 +197,7 @@ def _utc(s):
 
 def attach(m, sch):
     """Route market `m`'s (AlpacaMarket) stock quotes, live prices and recent bars through Schwab."""
+    m.schwab = sch
     o_quotes, o_bars, o_sub, o_status = m.quotes, m.bars, m.subscribe, m.stream_status
     live = {"syms": set(), "seen": {}, "vol": {}}
 

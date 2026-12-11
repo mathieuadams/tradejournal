@@ -447,3 +447,5 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .rs-or .t { text-align: left; }
 
 .fl-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; font-size: 12.5px; }
+button.lnk { background: none; border: 0; padding: 0; color: var(--accent, #4ea1ff); cursor: pointer; font: inherit; }
+button.lnk:hover { text-decoration: underline; }

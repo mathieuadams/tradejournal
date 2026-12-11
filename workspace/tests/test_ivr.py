@@ -90,3 +90,34 @@ def test_ivr():
 
 if __name__ == "__main__":
     test_ivr()
+
+
+def test_thinkback_server():
+    """The Schwab chain in the option panel, and one contract's daily history for the ThinkBack."""
+    import options
+    import schwab_md
+    sch = schwab_md.Schwab("T", "us-east-1")
+    sch.ready = lambda: True
+    sch.get = lambda path, p: {"callExpDateMap": {"2099-01-16:30": {"100.0": [{"symbol": "AAPL  990116C00100000", "bid": 5.0, "ask": 5.2, "last": 5.1,
+                                                                                 "totalVolume": 10, "openInterest": 99, "volatility": 31.5, "delta": 0.55, "gamma": 0.02, "theta": -0.05, "vega": 0.2}]}},
+                               "putExpDateMap": {"2099-01-16:30": {"100.0": [{"symbol": "AAPL  990116P00100000", "bid": 4.0, "ask": 4.3, "last": -999,
+                                                                                "totalVolume": 0, "openInterest": 5, "volatility": -999.0, "delta": -0.45}]}}}
+    O = options.Options(None, lambda s: 101.0, sch)
+    assert O.source() == "schwab" and O.expirations("AAPL") == ["2099-01-16"]
+    ch = O.chain("AAPL", "2099-01-16")
+    r0 = ch["rows"][0]
+    assert ch["source"] == "schwab" and r0["call"]["symbol"] == "AAPL990116C00100000" and abs(r0["call"]["iv"] - 0.315) < 1e-9 and r0["put"]["last"] is None, r0
+    assert r0["put"]["iv"] and r0["put"]["iv"] > 0                                   # missing IV: implied from the mid
+    # contract history
+    d = tempfile.mkdtemp()
+    s = ivr.IVR("T", "us-east-1", d)
+    s._get = lambda path, params: {"chains": [{"date": "2024-05-01", "nbbo_bid": "1.1", "nbbo_ask": "1.3", "last_price": "1.2", "implied_volatility": "0.4", "underlying_close": "170"}]}
+    rows = s.contract("AAPL240621C00180000")
+    assert rows["2024-05-01"]["bid"] == 1.1 and rows["2024-05-01"]["und"] == 170
+    s._get = lambda path, params: 1 / 0                                             # an expired contract: from the disk cache
+    assert s.contract("AAPL240621C00180000") == rows
+    print("thinkback server ok")
+
+
+if __name__ == "__main__":
+    test_thinkback_server()
