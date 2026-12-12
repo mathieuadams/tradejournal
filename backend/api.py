@@ -859,6 +859,13 @@ def papers_upload(sub, claims, body, q):
     return papers.upload(sub, body or {})
 
 
+@route("POST", "/papers/synth")
+def papers_synth(sub, claims, body, q):
+    import papers
+    papers.synth_start(sub)
+    return papers.view(sub)
+
+
 @route("POST", "/papers/process")
 def papers_process(sub, claims, body, q):
     import papers

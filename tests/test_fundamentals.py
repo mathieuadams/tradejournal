@@ -1979,7 +1979,28 @@ def test_papers():
     assert v["items"][0]["status"] == "done" and len(v["items"]) == 2
     st_, v = call("DELETE", "/papers/" + pid)
     assert len(v["items"]) == 1
-    print("papers ok", it["t"], res["trades"]["all"].get("n"), "trades")
+    # the playbook across all papers
+    st_, v = call("GET", "/papers")
+    assert v["synth"] and v["synth"]["headline"] and v["synth"]["n"] >= 1, v.get("synth")
+    st_, v = call("POST", "/papers/synth")
+    assert v["synth"]["n"] == 1 and v["job"]["status"] == "done"
+    # intraday: the ORB on 5-minute bars (fake Alpaca), stocks in play
+    import papers_intra as PI
+    bs = [[0, 10, 10.5, 9.9, 10.4, 5000], [5, 10.4, 10.6, 10.3, 10.55, 100], [10, 10.55, 10.6, 10.0, 10.1, 100], [15, 10.1, 11.5, 10.1, 11.4, 100], [385, 11.4, 11.6, 11.3, 11.5, 100]]
+    I = PI.clean({"stop": {"type": "range"}})
+    t = PI._trade(bs[1:], "long", 10.5, 9.9, 10.4, 1.0, I, 5, 390, 390, 0.0)
+    assert t["px"] == 10.5 and t["xp"] == 11.5 and t["why"] == "time" and abs(t["R"] - 1 / 0.6) < 0.01, t      # in at the range high, out at the close
+    t = PI._trade(bs[1:], "long", 10.5, 9.9, 10.4, 1.0, {**I, "stop": {"type": "atr", "mult": 0.1, "n": 14, "pct": 1}}, 5, 390, 390, 0.0)
+    assert t["why"] == "stop" and abs(t["xp"] - 10.4) < 1e-9 and t["R"] == -1.0, t                           # 0.1 ATR stop, hit in the entry bar
+    call("PUT", "/alpaca", {"keyId": "PK" + "a" * 18, "secret": "s" * 30, "feed": "sip"})
+    sp = {"mode": "intraday", "universe": {"type": "list", "symbols": ["AAPL", "MSFT", "NVDA"]}, "side": "long", "from": "2025-06-01", "cost_bps": 1,
+          "intraday": {"range_min": 5, "direction": "candle", "stop": {"type": "atr", "mult": 0.1, "n": 14}, "rvol_min": 0.5, "top_n": 2, "min_avg_vol": 0}}
+    pid2 = v["items"][0]["id"]
+    st_, d3 = call("POST", f"/papers/{pid2}/rerun", {"spec": sp})
+    r3 = d3["res"]
+    assert st_ == 200 and r3 and not r3.get("error") and r3["R"]["all"]["n"] > 10 and r3["port"]["all"]["days"] > 50, (r3 or {}).get("error") or r3.get("R")
+    assert all(x["n"] is not None for x in r3["R"]["rvol"]) and r3["now"], r3["now"]
+    print("papers ok", it["t"], res["trades"]["all"].get("n"), "trades; intraday", r3["R"]["all"])
 
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):

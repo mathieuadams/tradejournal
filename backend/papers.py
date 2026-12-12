@@ -152,7 +152,7 @@ def note(sub, pid, text):
 def view(sub):
     import claudeapi
     import jobs
-    return {"items": _index(sub), "job": jobs.status(sub, "papers"), "claude": claudeapi.status(sub),
+    return {"items": _index(sub), "job": jobs.status(sub, "papers"), "claude": claudeapi.status(sub), "synth": store.get_json(_k(sub, "synth")),
             "lists": {"kinds": KINDS, "timeframes": TIMEFRAMES, "styles": STYLES, "markets": MARKETS, "verdicts": VERDICTS}}
 
 
@@ -251,9 +251,10 @@ def _source(sub, it):
 
 # ---------------------------------------------------------------- reading (Claude)
 
-SPEC_DOC = """STRATEGY SPEC (JSON) — runs on DAILY bars (dividend-adjusted, US listed, 2008 to today). Fields:
+SPEC_DOC = """STRATEGY SPEC (JSON) — runs on DAILY bars (dividend-adjusted, US listed, 2008 to today), or for mode "intraday" on
+5-MINUTE bars (regular hours, split-adjusted, 2016 to today). Fields:
 {
- "mode": "signal" | "rotation",
+ "mode": "signal" | "rotation" | "intraday",
  "universe": {"type": "list", "symbols": ["SPY", ...]}   (up to 40 tickers; FMP symbols, indexes like "^VIX" allowed only inside "sym" refs)
            | {"type": "nasdaq100"} | {"type": "sp500"}    (point-in-time members, delisted names included)
            | {"type": "etfs"}                              (25 liquid ETFs: SPY QQQ IWM DIA EFA EEM TLT IEF SHY LQD HYG GLD SLV USO DBC VNQ + 9 sector SPDRs),
@@ -263,7 +264,15 @@ SPEC_DOC = """STRATEGY SPEC (JSON) — runs on DAILY bars (dividend-adjusted, US
  "entry": COND, "exit": COND or null, "fill": "close" (trade at the signal bar's close) | "next_open",
  "max_hold": bars (0 = none), "stop_pct": % (0 = none), "target_pct": % (0 = none), "max_positions": portfolio slots (equal weight 1/slots),
  -- mode "rotation" (cross-sectional; hold the top N by score, rebalance on a calendar):
- "rotation": {"score": EXPR, "pick": "top" | "bottom", "n": 10, "rebalance": "month" | "week" | "day", "filter": COND or null}
+ "rotation": {"score": EXPR, "pick": "top" | "bottom", "n": 10, "rebalance": "month" | "week" | "day", "filter": COND or null},
+ -- mode "intraday" (opening-range day trades, flat by exit_time; from >= 2016-01-01; universe list / nasdaq100 / sp500 / etfs):
+ "intraday": {"range_min": 5|10|15|30|60 (opening range minutes), "direction": "candle" (the range candle's direction; doji = no trade) | "both" | "long" | "short",
+   "entry": "stop" (stop order at the range high for longs / low for shorts) | "close" (at the range's last close),
+   "stop": {"type": "atr", "mult": 0.1, "n": 14} | {"type": "range"} | {"type": "pct", "pct": 1}, "target_r": 0 (0 = none),
+   "exit_time": "16:00", "last_entry": "15:55",
+   "rvol_min": 1.0 (opening-range volume / its average over rvol_n days), "rvol_n": 14, "top_n": 20 (per day, ranked by that relative volume),
+   "min_price": 5, "min_atr": 0.5 ($, 14-day), "min_avg_vol": 1000000 (14-day shares), "risk_pct": 1 (% of equity risked a trade), "max_lev": 4,
+   "filter": COND on daily bars, checked on yesterday's values, or null}
 }
 EXPR (a number series): a number | "open" | "high" | "low" | "close" | "volume"
  | {"f": NAME, ...args, "of": EXPR (default "close"), "shift": k (value k bars ago), "sym": "SPY" (evaluate on another ticker, aligned by date)}
@@ -278,6 +287,9 @@ COND: {"a": EXPR, "cmp": "<"|"<="|">"|">="|"=="|"crosses_above"|"crosses_below",
 Example (Connors RSI2 on SPY): {"mode":"signal","universe":{"type":"list","symbols":["SPY"]},"side":"long","from":"2008-01-01","cost_bps":2,
  "entry":{"all":[{"a":{"f":"rsi","n":2},"cmp":"<","b":10},{"a":"close","cmp":">","b":{"f":"sma","n":200}}]},
  "exit":{"a":"close","cmp":">","b":{"f":"sma","n":5}},"fill":"close","max_hold":10,"stop_pct":0,"target_pct":0,"max_positions":1}
+Example (5-minute ORB on stocks in play): {"mode":"intraday","universe":{"type":"nasdaq100"},"side":"long","from":"2016-01-01","cost_bps":1,
+ "intraday":{"range_min":5,"direction":"candle","entry":"stop","stop":{"type":"atr","mult":0.1,"n":14},"target_r":0,"exit_time":"16:00","last_entry":"15:55",
+ "rvol_min":1.0,"rvol_n":14,"top_n":20,"min_price":5,"min_atr":0.5,"min_avg_vol":1000000,"risk_pct":1,"max_lev":4,"filter":null}}
 Example (12-1 month momentum, top 10 Nasdaq-100 monthly): {"mode":"rotation","universe":{"type":"nasdaq100"},"side":"long","from":"2008-01-01","cost_bps":5,
  "rotation":{"score":{"op":"-","a":{"f":"roc","n":252},"b":{"f":"roc","n":21}},"pick":"top","n":10,"rebalance":"month",
  "filter":{"a":{"f":"close","sym":"SPY"},"cmp":">","b":{"f":"sma","n":200,"sym":"SPY"}}}}"""
@@ -299,7 +311,7 @@ READ_PROMPT = """Read this research paper and return ONE JSON object:
  "rules": ["the trading rules in plain English, numbered order, precise (lookbacks, thresholds, timing, sizing)"],
  "paper_stats": {"cagr": number or null, "sharpe": number or null, "win": 0-1 or null, "avg_trade": fraction or null, "mdd": negative fraction or null, "alpha": annual fraction or null},
  "caveats": ["data snooping, costs, capacity, survivorship, short sample, look-ahead… — what a skeptic should worry about"],
- "testable": true/false — can it be tested with the spec below (daily US bars, 2008+)? Be pragmatic: approximate (ETF for a futures market, an index proxy) and say so in "approx",
+ "testable": true/false — can it be tested with the spec below (daily US bars 2008+, or 5-minute US bars 2016+ for opening-range day trades)? Be pragmatic: approximate (ETF for a futures market, an index proxy) and say so in "approx",
  "untestable_reason": str or null, "approx": "how the spec departs from the paper" or null,
  "spec": the spec (if testable; for an "edge" paper write the simplest strategy that would capture the edge), else null,
  "variants": [up to 3 alternative specs worth testing (other parameters / universes), each {"name": str, "spec": {...}}]
@@ -332,7 +344,7 @@ def read(sub, it):
 
 VERDICT_PROMPT = """You read a trading paper and we backtested it. Compare the paper's claim with what the test shows and extract the real edge.
 THE PAPER (our reading): %s
-OUR BACKTEST (daily bars, costs included; "post" = after the paper's year, i.e. truly out of sample): %s
+OUR BACKTEST (daily or 5-minute bars, costs included; "post" = after the paper's year, i.e. truly out of sample; intraday runs add "R": R per trade by relative volume, entry time, side, year): %s
 Return ONE JSON object:
 {"verdict": one of %s ("works": holds after publication, beats the benchmark risk-adjusted; "decayed": worked before publication, much weaker after;
   "weak": positive but not worth trading after costs / vs buy-and-hold; "fails": no edge; "untested": could not test),
@@ -352,7 +364,7 @@ def verdict(sub, it, p, res):
     slim = {kk: p.get(kk) for kk in ("title", "year", "kind", "timeframe", "style", "markets", "edge", "rules", "paper_stats", "caveats", "approx")}
     r = None
     if res and not res.get("error"):
-        r = {kk: res.get(kk) for kk in ("spec", "universeN", "port", "bench", "trades", "years", "regimes", "weekday", "month", "variants", "split")}
+        r = {kk: res.get(kk) for kk in ("spec", "universeN", "port", "bench", "trades", "years", "regimes", "weekday", "month", "variants", "split", "R", "dataFrom")}
         r["years"] = [{kk: y.get(kk) for kk in ("year", "ret", "bench", "n")} for y in r.get("years") or []]
     else:
         r = {"untested": (res or {}).get("error") or p.get("untestable_reason") or "no spec"}
@@ -367,6 +379,57 @@ def verdict(sub, it, p, res):
     p["verdict"] = v
     store.put_json(_k(sub, f"p/{it['id']}"), p)
     return v
+
+
+SYNTH_PROMPT = """These are all the research papers we have read and tested (our backtests, after costs; "post" = Sharpe after the paper came out,
+"benchPost" = the benchmark's over the same years). Build the trader's playbook from them: what has actually held up, what hasn't, and the
+lessons that repeat across papers. Be concrete and cite papers by their id. Don't repeat a paper's own claim unless our test backs it.
+PAPERS: %s
+Return ONE JSON object:
+{"headline": "2-3 sentences: the state of the evidence so far",
+ "principles": [{"rule": "a transferable rule", "why": "the evidence", "papers": ["id", ...], "confidence": "high" | "medium" | "low"}],
+ "by_style": [{"style": str, "works": "what holds up", "fails": "what doesn't", "papers": ["id", ...]}],
+ "by_timeframe": [{"timeframe": str, "summary": str}],
+ "regimes": "what the regime breakdowns say across papers (trend / volatility)",
+ "filters": ["edges usable as filters or overlays for discretionary swing trades, each with its paper ids"],
+ "red_flags": ["patterns that signalled an overfit or decayed paper"],
+ "gaps": ["what we haven't tested yet that would most change the picture"],
+ "next_papers": ["kinds of papers / topics to look for next"]}
+JSON only."""
+
+
+def synth(sub, model=None):
+    import claudeapi
+    done = [x for x in _index(sub) if x.get("status") == "done"]
+    if not done:
+        return None
+    rows = [{"id": x["id"], "title": x.get("title"), "year": x.get("year"), "kind": x.get("kind"), "timeframe": x.get("timeframe"), "style": x.get("style"),
+             "markets": x.get("markets"), "verdict": x.get("verdict"), "score": x.get("score"), "claim": x.get("claim"), "edge": x.get("edge"),
+             "lesson": x.get("lesson"), "use": x.get("use"), "test": x.get("t"), "note": (x.get("note") or "")[:300]} for x in done]
+    for r in rows:                                          # the verdict's regime lines
+        p = store.get_json(_k(sub, f"p/{r['id']}")) or {}
+        v = p.get("verdict") or {}
+        r["works_when"], r["fails_when"] = (v.get("works_when") or "")[:300], (v.get("fails_when") or "")[:300]
+    out = claudeapi.as_json(claudeapi.ask(claudeapi.key(sub), model or "claude-sonnet-5-5", SYNTH_PROMPT % json.dumps(rows, default=str)[:150000],
+                                          system=READ_SYS, max_tokens=6000))
+    out.update(at=iso(now_ny()), n=len(done), ids=[x["id"] for x in done])
+    store.put_json(_k(sub, "synth"), out)
+    return out
+
+
+def synth_start(sub):
+    store.put_json(_k(sub, "synthreq"), {"at": iso(now_ny())})
+    return start(sub)
+
+
+def _synth_due(sub):
+    done = [x for x in _index(sub) if x.get("status") == "done"]
+    if not done:
+        return False
+    cur = store.get_json(_k(sub, "synth")) or {}
+    if store.get_json(_k(sub, "synthreq")):
+        return True
+    return set(cur.get("ids") or []) != {x["id"] for x in done} or max(x.get("doneAt") or "" for x in done) > cur.get("at", "")
 
 
 # ---------------------------------------------------------------- the rule language
@@ -433,8 +496,8 @@ def _check_cond(c, depth=0):
 
 
 def check_spec(s):
-    if s.get("mode") not in ("signal", "rotation"):
-        raise BadRequest("Spec: mode must be signal or rotation.")
+    if s.get("mode") not in ("signal", "rotation", "intraday"):
+        raise BadRequest("Spec: mode must be signal, rotation or intraday.")
     u = s.get("universe") or {}
     if u.get("type") not in ("list", "nasdaq100", "sp500", "etfs"):
         raise BadRequest("Spec: universe.type must be list / nasdaq100 / sp500 / etfs.")
@@ -444,7 +507,12 @@ def check_spec(s):
             raise BadRequest("Spec: 1-40 symbols (US tickers).")
     if s.get("side", "long") not in ("long", "short"):
         raise BadRequest("Spec: side is long or short.")
-    if s["mode"] == "signal":
+    if s["mode"] == "intraday":
+        import papers_intra
+        i = papers_intra.clean(s.get("intraday"))
+        if i["filter"] is not None:
+            _check_cond(i["filter"])
+    elif s["mode"] == "signal":
         _check_cond(s.get("entry"))
         if s.get("exit") is not None:
             _check_cond(s["exit"])
@@ -942,7 +1010,8 @@ def load(sub, spec_list, deadline, prog):
     need, mem = set(), {}
     for sp in spec_list:
         syms, m = _universe(sub, sp["universe"])
-        need |= set(syms)
+        if sp["mode"] != "intraday":
+            need |= set(syms)
         mem.update(m)
         need |= _refs(sp, set())
         need.add(sp.get("benchmark") or "SPY")
@@ -954,10 +1023,16 @@ def load(sub, spec_list, deadline, prog):
     return {s: Ser(s, b) for s, b in got.items() if b and len(b) > 20}, mem
 
 
-def backtest(spec, data, mem, split):
-    """One spec on loaded data -> the result (without the big arrays)."""
+def backtest(spec, data, mem, split, sub=None, prog=lambda m: None, deadline=None):
+    """One spec on loaded data -> the result (without the big arrays). Intraday: None when out of time fetching bars."""
     import sdc
     import trsi
+    if spec["mode"] == "intraday":
+        import papers_intra
+        u = spec["universe"]
+        syms = u["symbols"] if u["type"] == "list" else ETFS if u["type"] == "etfs" else sorted(mem)
+        oks = {s: (lambda d, iv=mem[s]: trsi.member_on(iv, d)) if u["type"] in ("nasdaq100", "sp500") and s in mem else (lambda d: True) for s in syms}
+        return papers_intra.backtest(sub, spec, data, mem, split, prog, deadline or time.time() + 600, list(dict.fromkeys(syms)), oks)
     if spec["universe"]["type"] == "list":
         syms = spec["universe"]["symbols"]
     elif spec["universe"]["type"] == "etfs":
@@ -1043,12 +1118,18 @@ def test(sub, it, p, prog, deadline):
     data, mem = got
     prog(f"{it.get('title', '')[:50]}: backtest…")
     split = _split(p)
-    res = backtest(good[0], data, mem, split)
+    res = backtest(good[0], data, mem, split, sub, prog, deadline)
+    if res is None:
+        return None
     res["variants"] = []
     for k, sp in enumerate(good[1:]):
         name = next((v.get("name") for v in p.get("variants") or [] if v.get("spec") is sp), f"Variant {k + 1}")
         try:
-            r = backtest(sp, data, mem, split)
+            if time.time() > deadline - 120:
+                break
+            r = backtest(sp, data, mem, split, sub, prog, deadline)
+            if r is None:
+                break
             res["variants"].append({"name": name, "spec": sp, "port": r["port"], "bench": r["bench"], "trades": r["trades"].get("all")})
         except Exception as e:
             res["variants"].append({"name": name, "spec": sp, "error": str(e)[:200]})
@@ -1073,7 +1154,7 @@ def _summary(p, res):
     v = p.get("verdict")
     if v:
         out.update(verdict=v.get("verdict"), score=v.get("score"), edge=(v.get("edge_found") or "")[:500], lesson=(v.get("lesson") or "")[:500],
-                   use=(v.get("use_it") or "")[:300])
+                   use=(v.get("use_it") or "")[:300], worksWhen=(v.get("works_when") or "")[:300], failsWhen=(v.get("fails_when") or "")[:300])
     return out
 
 
@@ -1082,6 +1163,12 @@ def run_job(sub, prog, deadline):
         ix = _index(sub)
         todo = next((x for x in reversed(ix) if x.get("status") in WAITING), None)
         if not todo:
+            if _synth_due(sub):
+                prog("Claude is updating the playbook (lessons across all papers)…")
+                try:
+                    synth(sub)
+                finally:
+                    store.delete(_k(sub, "synthreq"))
             return True
         if time.time() > deadline - 150:
             return False

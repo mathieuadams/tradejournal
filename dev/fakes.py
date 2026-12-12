@@ -841,7 +841,11 @@ def fake_claude(key, body):
     """Canned Claude: a reading for a paper, a verdict for the comparison, OK for the key check."""
     msg = body["messages"][0]["content"]
     text = msg if isinstance(msg, str) else " ".join(b.get("text", "") for b in msg if b.get("type") == "text")
-    if "OUR BACKTEST" in text:
+    if "trader's playbook" in text:
+        out = {"headline": "Few edges survive publication.", "principles": [{"rule": "Trade dips only in uptrends", "why": "Regime splits", "papers": [], "confidence": "medium"}],
+               "by_style": [{"style": "mean_reversion", "works": "Uptrends", "fails": "Bear markets", "papers": []}], "by_timeframe": [{"timeframe": "daily", "summary": "Thin"}],
+               "regimes": "Trend matters", "filters": ["SPY above its 200-day"], "red_flags": ["Filters chosen after the fact"], "gaps": ["Intraday"], "next_papers": ["Seasonality"]}
+    elif "OUR BACKTEST" in text:
         out = {"verdict": "weak", "score": 40, "edge_found": "Small positive edge.", "works_when": "Uptrends", "fails_when": "Bear markets",
                "vs_paper": "Weaker", "lesson": "Buy dips only in uptrends.", "use_it": "As a filter", "next_tests": ["Add a stop"]}
     elif "Read this research paper" in text:

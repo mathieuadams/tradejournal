@@ -49,9 +49,41 @@ function ppHtml() {
       <div><label class="f" style="display:block">…or paste the text<textarea id="pp-text" rows="3" style="width:100%" placeholder="Abstract + method + results">${esc(P.text)}</textarea></label>
         <div style="margin-top:6px;display:flex;gap:8px"><input id="pp-name" value="${esc(P.name)}" placeholder="Title" style="flex:1"><button class="btn" data-ppb="text">Add text</button></div></div>
     </div></section>`;
-  h += ppWorks(it) + ppLib(it);
+  h += ppLessons(v, it) + ppWorks(it) + ppLib(it);
   if (P.open && P.d) h += ppDetail(P.d);
   return h;
+}
+
+function ppLessons(v, items) {
+  const P = S.pp, done = items.filter(x => x.status === 'done'), sy = v.synth, run = (v.job || {}).status === 'running';
+  if (!done.length) return '';
+  const title = id => { const x = items.find(i => i.id === id); return x ? `<a href="#" data-ppo="${id}">${esc((x.title || '').slice(0, 50))}</a>` : ''; };
+  const refs = ids => (ids || []).map(title).filter(Boolean).join(', ');
+  const stale = !sy || sy.n !== done.length;
+  let h = `<section class="panel"><div class="hd"><h2>Lessons learned</h2><span class="dim" style="font-size:13px">${done.length} paper${done.length === 1 ? '' : 's'}${sy ? ` · playbook from ${sy.n} on ${esc((sy.at || '').slice(0, 10))}` : ''}${stale && sy ? ' · out of date' : ''}</span><div class="grow"></div>
+    <button class="btn" data-ppb="lessons">${P.allLessons ? 'Playbook' : 'Every lesson'}</button><button class="btn primary" data-ppb="synth" style="margin-left:6px" ${run ? 'disabled' : ''}>${sy ? 'Rebuild playbook' : 'Build playbook'}</button></div>`;
+  if (P.allLessons || !sy) {
+    const by = {};
+    for (const x of done) (by[x.style || 'other'] = by[x.style || 'other'] || []).push(x);
+    h += `<div class="bd" style="overflow:auto"><table class="tbl"><thead><tr><th>Paper</th><th>Verdict</th><th>Lesson</th><th>Use it</th><th>Works when</th><th>Fails when</th></tr></thead><tbody>
+      ${Object.entries(by).sort().map(([k, xs]) => `<tr><td colspan="6" style="padding-top:12px"><b>${esc(PP_LAB(k))}</b></td></tr>` + xs.sort((a, b) => (b.score || 0) - (a.score || 0)).map(x => `<tr>
+        <td style="min-width:180px"><a href="#" data-ppo="${x.id}">${esc((x.title || '').slice(0, 70))}</a><div class="dim" style="font-size:12px">${esc(x.timeframe || '')} · ${x.year || ''}</div></td>
+        <td><b class="${PP_VCOL[x.verdict] || ''}">${esc(x.verdict || '')}</b> ${x.score ?? ''}</td><td>${esc(x.lesson || '')}</td><td>${esc(x.use || '')}</td><td class="dim">${esc(x.worksWhen || '')}</td><td class="dim">${esc(x.failsWhen || '')}</td></tr>`).join('')).join('')}</tbody></table></div>`;
+    return h + '</section>';
+  }
+  const conf = { high: 'gain', medium: '', low: 'dim' };
+  h += `<div class="bd"><p style="margin-top:0;font-size:15px">${esc(sy.headline || '')}</p>
+    <h3 style="margin:10px 0 6px">Principles</h3><table class="tbl"><thead><tr><th>Rule</th><th>Why</th><th>Confidence</th><th>Papers</th></tr></thead><tbody>
+    ${(sy.principles || []).map(x => `<tr><td><b>${esc(x.rule || '')}</b></td><td>${esc(x.why || '')}</td><td class="${conf[x.confidence] || ''}">${esc(x.confidence || '')}</td><td style="font-size:12px">${refs(x.papers)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="bd" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px">
+      <div><h3 style="margin:0 0 6px">By style</h3>${(sy.by_style || []).map(x => `<div style="margin-bottom:8px"><b>${esc(PP_LAB(x.style))}</b><div><span class="gain">Works:</span> ${esc(x.works || '')}</div><div><span class="loss">Fails:</span> ${esc(x.fails || '')}</div><div style="font-size:12px">${refs(x.papers)}</div></div>`).join('')}</div>
+      <div><h3 style="margin:0 0 6px">By time frame</h3>${(sy.by_timeframe || []).map(x => `<div style="margin-bottom:6px"><b>${esc(x.timeframe || '')}</b>: ${esc(x.summary || '')}</div>`).join('')}
+        <h3 style="margin:12px 0 6px">Regimes</h3><div>${esc(sy.regimes || '')}</div></div>
+      <div><h3 style="margin:0 0 6px">Filters for swing trades</h3><ul style="margin:0;padding-left:18px">${(sy.filters || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        <h3 style="margin:12px 0 6px">Red flags in papers</h3><ul style="margin:0;padding-left:18px">${(sy.red_flags || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
+      <div><h3 style="margin:0 0 6px">Gaps</h3><ul style="margin:0;padding-left:18px">${(sy.gaps || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        <h3 style="margin:12px 0 6px">Papers to look for next</h3><ul style="margin:0;padding-left:18px">${(sy.next_papers || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>`;
+  return h + '</section>';
 }
 
 function ppWorks(items) {
@@ -157,16 +189,28 @@ function ppDetail(d) {
       <div style="overflow:auto"><h3 style="margin:0 0 6px">By year</h3><table class="tbl"><thead><tr><th>Year</th><th class="r">Strategy</th><th class="r">${esc(B.sym)}</th><th class="r">Trades</th></tr></thead><tbody>
         ${(r.years || []).map(x => `<tr><td>${x.year}</td><td class="r ${cls(x.ret)}">${ppPc(x.ret)}</td><td class="r dim">${ppPc(x.bench)}</td><td class="r">${x.n}</td></tr>`).join('')}</tbody></table></div>
       ${mini('Entry weekday', r.weekday || [])}${mini('Entry month', r.month || [])}</div>`;
+    if (r.R) {
+      const RR = r.R, rr = (lab, x) => !x || !x.n ? `<tr><td>${esc(lab)}</td><td class="r">0</td><td colspan="4"></td></tr>` : `<tr><td>${esc(lab)}</td><td class="r">${x.n}</td><td class="r ${cls(x.avgR)}"><b>${ppN(x.avgR, 3)}</b></td><td class="r">${ppPc(x.win)}</td><td class="r">${ppPc(x.stop)}</td><td class="r ${cls(x.sumR)}">${x.sumR}</td></tr>`;
+      const tb = (title, rows) => `<div style="overflow:auto"><h3 style="margin:0 0 6px">${title}</h3><table class="tbl"><thead><tr><th></th><th class="r">Trades</th><th class="r">Avg R</th><th class="r">Win</th><th class="r">Stopped</th><th class="r">Total R</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      const I = r.intraday || {};
+      h += `<div class="bd note">Intraday: 5-minute bars from ${esc(r.dataFrom || '')} · ${I.range_min}-min range, ${esc(I.direction)}, ${esc(I.entry)} entry, stop ${esc(I.stop.type === 'atr' ? I.stop.mult + '× ATR(' + I.stop.n + ')' : I.stop.type === 'pct' ? I.stop.pct + '%' : 'the range')}${I.target_r ? `, target ${I.target_r}R` : ''}, flat ${esc(I.exit_time)} · top ${I.top_n} by relative volume ≥ ${I.rvol_min} · ${I.risk_pct}% risk, ≤ ${I.max_lev}× leverage. A bar holding both the entry and the stop counts as stopped.</div>
+        <div class="bd" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px">
+        ${tb('R per trade', rr('All', RR.all) + rr(`Before ${sy}`, RR.pre) + rr(`After ${sy}`, RR.post) + (RR.side || []).map(x => rr(x.key, x)).join(''))}
+        ${tb('By relative volume', (RR.rvol || []).map(x => rr(x.key, x)).join(''))}
+        ${tb('By entry time', (RR.time || []).map(x => rr(x.key, x)).join(''))}
+        ${tb('By year', (RR.year || []).map(x => rr(x.key, x)).join(''))}</div>`;
+    }
     if ((r.variants || []).length) h += `<div class="bd" style="overflow:auto"><h3 style="margin:0 0 6px">Variants</h3><table class="tbl"><thead><tr><th></th><th class="r">CAGR</th><th class="r">Sharpe</th><th class="r">Sharpe before</th><th class="r">Sharpe after</th><th class="r">Max DD</th><th class="r">Trades</th><th></th></tr></thead><tbody>
       ${r.variants.map((x, i) => x.error ? `<tr><td>${esc(x.name)}</td><td colspan="7" class="loss">${esc(x.error)}</td></tr>` : `<tr><td>${esc(x.name)}</td><td class="r ${cls(x.port.all.cagr)}">${ppPc(x.port.all.cagr)}</td><td class="r"><b>${ppN(x.port.all.sharpe)}</b></td><td class="r">${ppN(x.port.pre.sharpe)}</td><td class="r">${ppN(x.port.post.sharpe)}</td><td class="r loss">${ppPc(x.port.all.mdd)}</td><td class="r">${(x.trades || {}).n ?? ''}</td><td><button class="btn" data-ppv="${i}">Load spec</button></td></tr>`).join('')}</tbody></table></div>`;
     const now = r.now || [], op = r.open || [];
     h += `<div class="bd"><h3 style="margin:0 0 6px">Now</h3>${r.holding ? `<div>Holding (last rebalance): <b>${esc(r.holding.join(', ') || 'nothing')}</b></div>` : ''}
-      ${now.length ? `<div>Entry signal on the last close: ${now.map(x => `<b class="gain">${esc(x.sym)}</b> ${x.close}`).join(' · ')}</div>` : r.spec.mode === 'signal' ? '<div class="dim">No entry signal on the last close.</div>' : ''}
+      ${r.nowLabel ? `<div>${esc(r.nowLabel)}: ${now.map(x => `<b>${esc(x.sym)}</b> ${x.rvol}× ${x.side ? `<span class="${cls(x.R)}">${esc(x.side)} ${ppN(x.R)}R</span>` : '<span class="dim">no trade</span>'}`).join(' · ') || '—'}</div>`
+        : now.length ? `<div>Entry signal on the last close: ${now.map(x => `<b class="gain">${esc(x.sym)}</b> ${x.close}`).join(' · ')}</div>` : r.spec.mode === 'signal' ? '<div class="dim">No entry signal on the last close.</div>' : ''}
       ${op.length && r.spec.mode === 'signal' ? `<div>Open: ${op.map(t => `${esc(t.sym)} since ${esc(t.entry)} (${ppPc(t.ret)})`).join(' · ')}</div>` : ''}</div>`;
     h += `<div class="bd"><button class="btn" data-ppb="csv">Export trades (CSV)</button> <span class="dim">${(r.list || []).length} closed trades</span></div>`;
   }
   const spec = P.spec != null ? P.spec : JSON.stringify(p.spec || {}, null, 1);
-  h += `<div class="bd"><h3 style="margin:0 0 6px">Strategy spec <span class="dim" style="font-size:13px;font-weight:normal">edit and run again (rule language: signal / rotation, sma ema rsi atr roc zscore vol ibs gap dow dom …, "sym" for another ticker)</span></h3>
+  h += `<div class="bd"><h3 style="margin:0 0 6px">Strategy spec <span class="dim" style="font-size:13px;font-weight:normal">edit and run again (rule language: signal / rotation / intraday (5-min ORB), sma ema rsi atr roc zscore vol ibs gap dow dom …, "sym" for another ticker)</span></h3>
     <textarea id="pp-spec" rows="12" style="width:100%;font-family:monospace;font-size:12px">${esc(spec)}</textarea>
     <div style="margin-top:6px"><button class="btn primary" data-ppb="rerun">Run this spec</button> <button class="btn" data-ppb="specreset">Back to the paper's</button></div></div>
     <div class="bd"><h3 style="margin:0 0 6px">My notes</h3><textarea id="pp-note" rows="3" style="width:100%">${esc(it.note || '')}</textarea></div></section>`;
@@ -225,6 +269,8 @@ document.addEventListener('click', async e => {
   try {
     if (a === 'url') { if (!P.url.trim()) return toast('Paste a link.'); await api('/papers', { method: 'POST', body: { url: P.url.trim(), model: P.model } }); P.url = ''; return ppLoad(); }
     if (a === 'text') { await api('/papers', { method: 'POST', body: { text: P.text, name: P.name, model: P.model } }); P.text = ''; P.name = ''; return ppLoad(); }
+    if (a === 'synth') { await api('/papers/synth', { method: 'POST' }); return ppLoad(); }
+    if (a === 'lessons') { P.allLessons = !P.allLessons; return ppRender(); }
     if (a === 'process') { await api('/papers/process', { method: 'POST' }); return ppLoad(); }
     if (a === 'close') { P.open = null; P.d = null; P.spec = null; return ppRender(); }
     if (a === 'del') { if (!confirm('Delete this paper and its results?')) return; await api('/papers/' + P.open, { method: 'DELETE' }); P.open = null; P.d = null; return ppLoad(); }
@@ -236,7 +282,7 @@ document.addEventListener('click', async e => {
     }
     if (a === 'csv') {
       const r = P.d && P.d.res; if (!r) return;
-      const rows = ['symbol,side,entry,exit,in,out,return,days,why', ...(r.list || []).map(t => [t.sym, t.side, t.entry, t.exit, t.px, t.xp, t.ret, t.days, t.why].join(','))];
+      const rows = ['symbol,side,entry,exit,in,out,return,days,why,R,rvol,time_in,time_out', ...(r.list || []).map(t => [t.sym, t.side, t.entry, t.exit, t.px, t.xp, t.ret, t.days, t.why, t.R ?? '', t.rvol ?? '', t.in ?? '', t.out ?? ''].join(','))];
       const u = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' }));
       const l = document.createElement('a'); l.href = u; l.download = 'paper_trades.csv'; l.click(); URL.revokeObjectURL(u);
     }
