@@ -259,7 +259,7 @@ SPEC_DOC = """STRATEGY SPEC (JSON) — runs on DAILY bars (dividend-adjusted, US
            | {"type": "nasdaq100"} | {"type": "sp500"}    (point-in-time members, delisted names included)
            | {"type": "etfs"}                              (25 liquid ETFs: SPY QQQ IWM DIA EFA EEM TLT IEF SHY LQD HYG GLD SLV USO DBC VNQ + 9 sector SPDRs),
  "side": "long" | "short",
- "from": "YYYY-MM-DD" (>= 2008-01-01), "cost_bps": 5 (per side), "benchmark": "SPY",
+ "from": "YYYY-MM-DD" (>= 2008-01-01), "cost_bps": 5 (per side), "benchmark": "SPY", "clean_data": true (repair bad prints and unadjusted splits),
  -- mode "signal" (per symbol, one position per symbol at a time):
  "entry": COND, "exit": COND or null, "fill": "close" (trade at the signal bar's close) | "next_open",
  "max_hold": bars (0 = none), "stop_pct": % (0 = none), "target_pct": % (0 = none), "max_positions": portfolio slots (equal weight 1/slots),
@@ -365,6 +365,8 @@ def verdict(sub, it, p, res):
     r = None
     if res and not res.get("error"):
         r = {kk: res.get(kk) for kk in ("spec", "universeN", "port", "bench", "trades", "years", "regimes", "weekday", "month", "variants", "split", "R", "dataFrom")}
+        o = res.get("outliers") or {}
+        r["outliers"] = {"glitches": (o.get("glitches") or [])[:20], "days": (o.get("days") or [])[:3]}
         r["years"] = [{kk: y.get(kk) for kk in ("year", "ret", "bench", "n")} for y in r.get("years") or []]
     else:
         r = {"untested": (res or {}).get("error") or p.get("untestable_reason") or "no spec"}
@@ -1047,6 +1049,7 @@ def backtest(spec, data, mem, split, sub=None, prog=lambda m: None, deadline=Non
         raise BadRequest("No price data for the universe: " + ", ".join(missing[:10]))
     bsym = spec.get("benchmark") or "SPY"
     bser = data.get(bsym) or data.get("SPY")
+    glitches = clean(list(dict.fromkeys(sers + [bser] + [data[x] for x in _refs(spec, set()) if x in data])), spec.get("clean_data", True) is not False)
     frm = max(spec.get("from") or "2008-01-01", "2008-01-01")
     cal = [d for d in bser.d if d >= frm]
     cost = float(spec.get("cost_bps", 5) or 0) / 1e4
@@ -1091,7 +1094,86 @@ def backtest(spec, data, mem, split, sub=None, prog=lambda m: None, deadline=Non
             "taken": len(taken), "signals": len(trades),
             "years": years(rs, brs, closed), "regimes": reg, "volCuts": rg.get("volCuts"), "weekday": wd, "month": mo, "curve": curve,
             "open": [slim(t) for t in trades if t["why"] == "open"][-60:], "now": now[:60], "holding": hold,
-            "list": [slim(t) for t in sorted(closed, key=lambda t: t["entry"])][-1500:], "at": iso(now_ny())}
+            "list": [slim(t) for t in sorted(closed, key=lambda t: t["entry"])][-4000:], "at": iso(now_ny()),
+            "outliers": {"cleaned": spec.get("clean_data", True) is not False, "glitches": glitches[:200],
+                         "days": top_days(rs, taken, slots), "trades": [slim(t) for t in sorted(trades, key=lambda t: -abs(t["ret"]))[:15]]}}
+
+
+SPLITS = (2, 3, 4, 5, 6, 8, 10, 15, 20, 25, 30, 40, 50, 100)
+
+
+def scan(s):
+    """Suspect daily bars: a one-day spike that comes back the next day (a bad print), a jump the size of a split that
+    wasn't adjusted, or any other move beyond +90% / -55% in a day (flagged only)."""
+    out, sp = [], -9
+    for i in range(1, s.n):
+        p, c = s.c[i - 1], s.c[i]
+        if not p or not c or i == sp + 1:                  # the day after a spike is just the way back
+            continue
+        r = c / p
+        if 0.45 < r < 1.9:
+            continue
+        nx = s.c[i + 1] if i + 1 < s.n else None
+        back = nx is not None and 0.7 < nx / p < 1.43
+        k = r if r >= 1 else 1 / r
+        near = min(SPLITS, key=lambda f: abs(k / f - 1))
+        split = abs(k / near - 1) < 0.04
+        if back:
+            sp = i
+        out.append({"sym": s.sym, "i": i, "date": s.d[i], "prev": round(p, 4), "close": round(c, 4), "next": round(nx, 4) if nx else None,
+                    "move": round(r - 1, 4), "kind": "spike" if back else "split" if split else "jump", "ratio": near if split and not back else None})
+    return out
+
+
+def repair(s, gl):
+    """Fix the clear errors in place: a spike bar -> the previous close; an unadjusted split -> the earlier bars scaled."""
+    done = []
+    for g in sorted(gl, key=lambda g: g["i"]):
+        i = g["i"]
+        if g["kind"] == "spike":
+            p = s.c[i - 1]
+            s.o[i] = s.h[i] = s.l[i] = s.c[i] = p
+            s.b[i] = [s.b[i][0], p, p, p, p] + list(s.b[i][5:])
+        elif g["kind"] == "split":
+            f = g["ratio"] if g["move"] > 0 else 1 / g["ratio"]
+            for j in range(i):
+                s.o[j], s.h[j], s.l[j], s.c[j] = s.o[j] * f, s.h[j] * f, s.l[j] * f, s.c[j] * f
+                s.b[j] = [s.b[j][0], s.o[j], s.h[j], s.l[j], s.c[j]] + list(s.b[j][5:])
+        else:
+            continue
+        done.append(g)
+    if done:
+        s.memo = {}
+    return done
+
+
+def clean(sers, on):
+    """Scan (and with `on`, repair) every series once; the list of what was found."""
+    out = []
+    for s in sers:
+        if getattr(s, "scanned", None) is None:
+            gl = scan(s)
+            fixed = {g["date"] for g in repair(s, gl)} if on else set()
+            s.scanned = [dict({k: v for k, v in g.items() if k != "i"}, fixed=g["date"] in fixed) for g in gl]
+        out += s.scanned
+    return out
+
+
+def top_days(rs, taken, slots, k=6):
+    """The biggest portfolio days and the positions that made them."""
+    big = sorted(rs, key=lambda x: -abs(x[1]))[:k]
+    want = {d for d, _ in big}
+    by = {}
+    for t in taken:
+        w = t.get("w") or 1 / max(1, slots or 1)
+        sg = -1 if t["side"] == "short" else 1
+        prev, pd = t["path"][0][1], t["entry"]
+        for d, p in t["path"][1:]:
+            if d in want:
+                by.setdefault(d, []).append({"sym": t["sym"], "from": round(prev, 4), "to": round(p, 4), "move": round(p / prev - 1, 4),
+                                             "contrib": round(w * sg * (p / prev - 1), 4), "w": round(w, 3), "entry": t["entry"]})
+            prev, pd = p, d
+    return [{"date": d, "ret": round(x, 4), "by": sorted(by.get(d, []), key=lambda y: -abs(y["contrib"]))[:5]} for d, x in big]
 
 
 def _split(p):

@@ -301,4 +301,8 @@ def backtest(sub, spec, data, mem, split, prog, deadline, syms, oks):
             "R": {"all": rstat(trades), "pre": rstat([t for t in trades if t["entry"] < split]), "post": rstat([t for t in trades if t["entry"] >= split]),
                   "rvol": by_rvol, "time": by_time, "side": by_side, "year": by_year_r},
             "open": [], "now": now, "nowLabel": f"Stocks in play on {last}", "holding": None,
-            "list": trades[-1500:], "at": iso(now_ny()), "dataFrom": min(cands)}
+            "list": trades[-4000:], "at": iso(now_ny()), "dataFrom": min(cands),
+            "outliers": {"cleaned": False, "glitches": [], "days": [{"date": d, "ret": round(x, 4), "by": sorted([{"sym": t["sym"], "from": t["px"], "to": t["xp"],
+                         "move": round(t["ret"], 4), "contrib": round(t["w"] * t["ret"], 4), "w": t["w"], "entry": d} for t in trades if t["entry"] == d],
+                         key=lambda y: -abs(y["contrib"]))[:5]} for d, x in sorted(rs, key=lambda x: -abs(x[1]))[:6]],
+                         "trades": sorted(trades, key=lambda t: -abs(t["ret"]))[:15]}}

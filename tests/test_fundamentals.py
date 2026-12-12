@@ -1943,6 +1943,13 @@ def test_papers():
             raise AssertionError("accepted " + json.dumps(bad)[:80])
         except papers.BadRequest:
             pass
+    # bad data: a one-day spike is set back to the prior close; an unadjusted 1:10 reverse split scales the earlier bars
+    cs_ = [10.0] * 30 + [100.0] + [10.0] * 30 + [100.0] * 30
+    g = papers.Ser("G", [[(_d(2020, 1, 1) + _td(days=i)).isoformat(), x, x, x, x, 1] for i, x in enumerate(cs_)])
+    gl = papers.scan(g)
+    assert [x["kind"] for x in gl] == ["spike", "split"] and gl[1]["ratio"] == 10, gl
+    papers.repair(g, gl)
+    assert g.c[29:32] == [100.0] * 3 and g.c[0] == 100.0 and g.c[61] == 100.0 and g.b[0][4] == 100.0, (g.c[29:32], g.c[0])
     # links: arXiv abs -> pdf, SSRN abstract -> its delivery links first
     assert papers.candidates("https://arxiv.org/abs/2401.01234")[0] == "https://arxiv.org/pdf/2401.01234"
     cs = papers.candidates("https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2993026")
@@ -1968,6 +1975,8 @@ def test_papers():
     assert len(res["regimes"]) == 5 and len(res["weekday"]) == 5 and res["years"] and res["curve"], res["regimes"]
     assert res["variants"] and res["variants"][0]["name"] == "Momentum rotation" and "port" in res["variants"][0], res["variants"]
     assert d["paper"]["verdict"]["lesson"]
+    o = res["outliers"]
+    assert o["cleaned"] and len(o["days"]) == 6 and o["days"][0]["by"] and o["trades"], o["days"][:1]
     # edit the spec and run again; a bad one is refused
     sp = dict(d["paper"]["spec"], side="short")
     st_, d2 = call("POST", f"/papers/{pid}/rerun", {"spec": sp})

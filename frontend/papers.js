@@ -142,6 +142,28 @@ function ppCurve(c) {
     <div class="dim" style="font-size:12px"><span style="color:#4da3ff">━</span> strategy ×${c.at(-1)[1]} &nbsp; <span>━</span> benchmark ×${c.at(-1)[2]} (log scale)</div>`;
 }
 
+function ppOutliers(r) {
+  const O = r.outliers || {}, list = r.list || [], P = S.pp;
+  const big = O.trades || list.slice().sort((a, b) => Math.abs(b.ret) - Math.abs(a.ret)).slice(0, 15);
+  const wild = (r.years || []).filter(y => Math.abs(y.ret) > 2), gl = O.glitches || [];
+  const trow = t => `<tr><td><b>${esc(t.sym)}</b></td><td>${esc(t.side || '')}</td><td>${esc(t.entry)}${t.in ? ' ' + esc(t.in) : ''}</td><td>${esc(t.exit)}${t.out ? ' ' + esc(t.out) : ''}</td><td class="r">${t.px}</td><td class="r">${t.xp}</td><td class="r ${cls(t.ret)}"><b>${ppPc(t.ret)}</b></td><td class="dim">${esc(t.why || '')}</td></tr>`;
+  const th = '<thead><tr><th>Symbol</th><th>Side</th><th>In</th><th>Out</th><th class="r">Price in</th><th class="r">Price out</th><th class="r">Return</th><th></th></tr></thead>';
+  let h = `<div class="bd" id="pp-out"><h3 style="margin:0 0 6px">Outliers${wild.length ? ` <span class="loss" style="font-size:13px">— suspicious: ${wild.map(y => `${y.year} ${ppPc(y.ret)}`).join(', ')}</span>` : ''}</h3>`;
+  if (!r.outliers) h += `<div class="note warnT">This result predates the data scan: press <b>Run this spec</b> to scan the prices for bad prints and unadjusted splits (repaired automatically) and to see the biggest days.</div>`;
+  if (gl.length) h += `<div style="overflow:auto;margin-bottom:10px"><b>Price data problems</b> <span class="dim">(${O.cleaned ? 'spikes and unadjusted splits repaired before the test; "jump" = flagged only' : 'not repaired: "clean_data": false'})</span>
+    <table class="tbl"><thead><tr><th>Symbol</th><th>Date</th><th class="r">Prev close</th><th class="r">Close</th><th class="r">Next close</th><th class="r">Move</th><th>Kind</th><th></th></tr></thead><tbody>
+    ${gl.slice(0, 40).map(g => `<tr><td><b>${esc(g.sym)}</b></td><td>${esc(g.date)}</td><td class="r">${g.prev}</td><td class="r">${g.close}</td><td class="r">${g.next ?? '—'}</td><td class="r ${cls(g.move)}">${ppPc(g.move)}</td><td>${esc(g.kind)}${g.ratio ? ` 1:${g.ratio}` : ''}</td><td class="${g.fixed ? 'gain' : 'dim'}">${g.fixed ? 'repaired' : 'kept'}</td></tr>`).join('')}</tbody></table></div>`;
+  else if (r.outliers) h += `<div class="dim" style="margin-bottom:8px">No bad prints or unadjusted splits found in the universe's prices.</div>`;
+  if ((O.days || []).length) h += `<div style="overflow:auto;margin-bottom:10px"><b>Biggest days</b><table class="tbl"><thead><tr><th>Date</th><th class="r">Portfolio</th><th>Made by</th></tr></thead><tbody>
+    ${O.days.map(x => `<tr><td>${esc(x.date)}</td><td class="r ${cls(x.ret)}"><b>${ppPc(x.ret)}</b></td><td>${x.by.map(y => `<b>${esc(y.sym)}</b> ${y.from} → ${y.to} (<span class="${cls(y.move)}">${ppPc(y.move)}</span>, weight ${ppPc(y.w)})`).join(' · ')}</td></tr>`).join('')}</tbody></table></div>`;
+  h += `<div style="overflow:auto"><b>Biggest trades</b><table class="tbl">${th}<tbody>${big.map(trow).join('')}</tbody></table></div>`;
+  if (P.year) {
+    const ys = list.filter(t => (t.exit || '').startsWith(P.year)).sort((a, b) => Math.abs(b.ret) - Math.abs(a.ret)).slice(0, 15);
+    h += `<div style="overflow:auto;margin-top:10px"><b>${esc(P.year)}: biggest trades</b> <a href="#" data-ppb="yearclose">close</a><table class="tbl">${th}<tbody>${ys.map(trow).join('') || '<tr><td colspan="8" class="dim">No closed trades listed that year.</td></tr>'}</tbody></table></div>`;
+  }
+  return h + '</div>';
+}
+
 function ppDetail(d) {
   const it = d.item || {}, p = d.paper, r = d.res, P = S.pp;
   let h = `<section class="panel" id="pp-detail"><div class="hd"><h2>${esc((it.title || '').slice(0, 120))}</h2><div class="grow"></div>
@@ -175,7 +197,7 @@ function ppDetail(d) {
       <tr class="dim"><td>The paper says</td><td class="r">${ppPc(ps.cagr)}</td><td class="r">${ppN(ps.sharpe)}</td><td></td><td class="r">${ppPc(ps.mdd)}</td><td colspan="3">${ps.win != null ? `win ${ppPc(ps.win)}` : ''}${ps.avg_trade != null ? ` · avg trade ${ppPc(ps.avg_trade)}` : ''}</td></tr>
       ${row('Strategy, all', Po.all)}${row(`Strategy, before ${sy}`, Po.pre)}${row(`<b>Strategy, after ${sy}</b>`, Po.post)}
       ${row(`<span class="dim">${esc(B.sym)}, all</span>`, B.all)}${row(`<span class="dim">${esc(B.sym)}, after ${sy}</span>`, B.post)}</tbody></table>
-      ${ppCurve(r.curve)}</div>`;
+      ${ppCurve(r.curve)}</div>${ppOutliers(r)}`;
     const ts = r.trades || {}, trow = (lab, x) => !x || !x.n ? `<tr><td>${lab}</td><td class="r">0</td><td colspan="6"></td></tr>` : `<tr><td>${lab}</td><td class="r">${x.n}</td><td class="r">${ppPc(x.win)}</td><td class="r ${cls(x.avg)}">${ppPc(x.avg)}</td><td class="r">${x.pf ?? '—'}</td><td class="r">${x.days}</td><td class="r">${x.t ?? '—'}</td><td class="r loss">${ppPc(x.worst)}</td></tr>`;
     h += `<div class="bd" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px">
       <div style="overflow:auto"><h3 style="margin:0 0 6px">Trades (every signal, after costs)</h3><table class="tbl"><thead><tr><th></th><th class="r">N</th><th class="r">Win</th><th class="r">Avg</th><th class="r">PF</th><th class="r">Days</th><th class="r">t</th><th class="r">Worst</th></tr></thead><tbody>
@@ -187,7 +209,7 @@ function ppDetail(d) {
       ${xs.map(x => `<tr><td>${x.key}</td><td class="r">${x.n || 0}</td><td class="r">${x.n ? ppPc(x.win) : ''}</td><td class="r ${cls(x.avg)}">${x.n ? ppPc(x.avg) : ''}</td></tr>`).join('')}</tbody></table></div>`;
     h += `<div class="bd" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px">
       <div style="overflow:auto"><h3 style="margin:0 0 6px">By year</h3><table class="tbl"><thead><tr><th>Year</th><th class="r">Strategy</th><th class="r">${esc(B.sym)}</th><th class="r">Trades</th></tr></thead><tbody>
-        ${(r.years || []).map(x => `<tr><td>${x.year}</td><td class="r ${cls(x.ret)}">${ppPc(x.ret)}</td><td class="r dim">${ppPc(x.bench)}</td><td class="r">${x.n}</td></tr>`).join('')}</tbody></table></div>
+        ${(r.years || []).map(x => `<tr data-ppy="${x.year}" style="cursor:pointer${Math.abs(x.ret) > 2 ? ';background:rgba(220,80,60,.15)' : ''}" title="Click: this year's biggest trades"><td>${x.year}</td><td class="r ${cls(x.ret)}">${ppPc(x.ret)}</td><td class="r dim">${ppPc(x.bench)}</td><td class="r">${x.n}</td></tr>`).join('')}</tbody></table></div>
       ${mini('Entry weekday', r.weekday || [])}${mini('Entry month', r.month || [])}</div>`;
     if (r.R) {
       const RR = r.R, rr = (lab, x) => !x || !x.n ? `<tr><td>${esc(lab)}</td><td class="r">0</td><td colspan="4"></td></tr>` : `<tr><td>${esc(lab)}</td><td class="r">${x.n}</td><td class="r ${cls(x.avgR)}"><b>${ppN(x.avgR, 3)}</b></td><td class="r">${ppPc(x.win)}</td><td class="r">${ppPc(x.stop)}</td><td class="r ${cls(x.sumR)}">${x.sumR}</td></tr>`;
@@ -258,10 +280,12 @@ document.addEventListener('drop', async e => {
 document.addEventListener('click', async e => {
   const P = S.pp, o = e.target.closest && e.target.closest('[data-ppo]');
   if (o && $('#sw-body') && S.sw.kind === 'papers') {
-    e.preventDefault(); P.open = o.dataset.ppo; P.spec = null;
+    e.preventDefault(); P.open = o.dataset.ppo; P.spec = null; P.year = null;
     try { P.d = await api('/papers/' + P.open); } catch (err) { return toast(err.message); }
     ppRender(); const dd = $('#pp-detail'); if (dd) dd.scrollIntoView({ behavior: 'smooth' }); return;
   }
+  const yb = e.target.closest && e.target.closest('[data-ppy]');
+  if (yb) { P.year = yb.dataset.ppy; ppRender(); const o2 = $('#pp-out'); if (o2) o2.scrollIntoView({ behavior: 'smooth' }); return; }
   const vb = e.target.closest && e.target.closest('[data-ppv]');
   if (vb && P.d && P.d.res) { P.spec = JSON.stringify(P.d.res.variants[+vb.dataset.ppv].spec, null, 1); ppRender(); return; }
   const b = e.target.closest && e.target.closest('[data-ppb]'); if (!b) return;
@@ -270,6 +294,7 @@ document.addEventListener('click', async e => {
     if (a === 'url') { if (!P.url.trim()) return toast('Paste a link.'); await api('/papers', { method: 'POST', body: { url: P.url.trim(), model: P.model } }); P.url = ''; return ppLoad(); }
     if (a === 'text') { await api('/papers', { method: 'POST', body: { text: P.text, name: P.name, model: P.model } }); P.text = ''; P.name = ''; return ppLoad(); }
     if (a === 'synth') { await api('/papers/synth', { method: 'POST' }); return ppLoad(); }
+    if (a === 'yearclose') { e.preventDefault(); P.year = null; return ppRender(); }
     if (a === 'lessons') { P.allLessons = !P.allLessons; return ppRender(); }
     if (a === 'process') { await api('/papers/process', { method: 'POST' }); return ppLoad(); }
     if (a === 'close') { P.open = null; P.d = null; P.spec = null; return ppRender(); }
