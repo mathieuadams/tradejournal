@@ -53,14 +53,61 @@ def ask(key, model, content, system=None, max_tokens=8000):
     return "".join(b.get("text", "") for b in r.get("content") or [] if b.get("type") == "text")
 
 
+def _close(raw):
+    """A cut-off JSON object made whole: cut back to the last complete value, then close what is open."""
+    stack, ins, esc, cuts = [], False, False, []
+    for i, ch in enumerate(raw):
+        if ins:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                ins = False
+                cuts.append((i + 1, list(stack)))
+            continue
+        if ch == '"':
+            ins = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            cuts.append((i + 1, list(stack)))
+        elif ch == ",":
+            cuts.append((i, list(stack)))
+        elif ch.isdigit() or ch in "el":                    # the end of a number / true / false / null
+            cuts.append((i + 1, list(stack)))
+    if ins:                                                 # cut inside a string: close it where it stopped
+        try:
+            return json.loads(raw + '"' + "".join(reversed(stack)))
+        except ValueError:
+            pass
+    for end, st in reversed(cuts[-400:]):
+        head = raw[:end].rstrip().rstrip(",")
+        if head.endswith(":"):
+            continue
+        try:
+            return json.loads(head + "".join(reversed(st)))
+        except ValueError:
+            continue
+    return None
+
+
 def as_json(text):
-    """The JSON object in an answer (fenced or bare)."""
+    """The JSON object in an answer (fenced or bare); an answer cut off at the token limit is closed at its last complete value."""
     m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
     raw = m.group(1) if m else text[text.find("{"): text.rfind("}") + 1]
     try:
         return json.loads(raw)
     except ValueError:
-        raise BadRequest("Claude's answer wasn't valid JSON: " + text[:200])
+        pass
+    start = text.find("{")
+    fixed = _close(text[start:].rstrip("`").rstrip()) if start >= 0 else None
+    if isinstance(fixed, dict):
+        fixed["_truncated"] = True
+        return fixed
+    raise BadRequest("Claude's answer wasn't valid JSON: " + text[:200])
 
 
 # ---------------------------------------------------------------- key storage

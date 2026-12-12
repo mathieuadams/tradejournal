@@ -325,7 +325,7 @@ def read(sub, it):
     import claudeapi
     k = claudeapi.key(sub)
     content = _source(sub, it) + [{"type": "text", "text": READ_PROMPT}]
-    p = claudeapi.as_json(claudeapi.ask(k, it.get("model"), content, system=READ_SYS, max_tokens=12000))
+    p = claudeapi.as_json(claudeapi.ask(k, it.get("model"), content, system=READ_SYS, max_tokens=16000))
     p["kind"] = p.get("kind") if p.get("kind") in KINDS else "other"
     p["timeframe"] = p.get("timeframe") if p.get("timeframe") in TIMEFRAMES else "multi"
     p["style"] = p.get("style") if p.get("style") in STYLES else "other"
@@ -371,7 +371,7 @@ def verdict(sub, it, p, res):
     else:
         r = {"untested": (res or {}).get("error") or p.get("untestable_reason") or "no spec"}
     v = claudeapi.as_json(claudeapi.ask(k, it.get("model"), VERDICT_PROMPT % (json.dumps(slim)[:20000], json.dumps(r, default=str)[:30000], list(VERDICTS)),
-                                        system=READ_SYS, max_tokens=3000))
+                                        system=READ_SYS, max_tokens=6000))
     v["verdict"] = v.get("verdict") if v.get("verdict") in VERDICTS else "untested"
     try:
         v["score"] = max(0, min(100, int(v.get("score") or 0)))
@@ -413,7 +413,7 @@ def synth(sub, model=None):
         v = p.get("verdict") or {}
         r["works_when"], r["fails_when"] = (v.get("works_when") or "")[:300], (v.get("fails_when") or "")[:300]
     out = claudeapi.as_json(claudeapi.ask(claudeapi.key(sub), model or "claude-sonnet-5-5", SYNTH_PROMPT % json.dumps(rows, default=str)[:150000],
-                                          system=READ_SYS, max_tokens=6000))
+                                          system=READ_SYS, max_tokens=20000))
     out.update(at=iso(now_ny()), n=len(done), ids=[x["id"] for x in done])
     store.put_json(_k(sub, "synth"), out)
     return out
@@ -1249,6 +1249,10 @@ def run_job(sub, prog, deadline):
                 prog("Claude is updating the playbook (lessons across all papers)…")
                 try:
                     synth(sub)
+                except Exception as e:
+                    cur = store.get_json(_k(sub, "synth")) or {}
+                    store.put_json(_k(sub, "synth"), dict(cur, error=str(e)[:300], errorAt=iso(now_ny()), ids=cur.get("ids") or [x["id"] for x in ix if x.get("status") == "done"],
+                                                          at=cur.get("at") or iso(now_ny())))
                 finally:
                     store.delete(_k(sub, "synthreq"))
             return True

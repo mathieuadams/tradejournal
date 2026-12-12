@@ -62,7 +62,9 @@ function ppLessons(v, items) {
   const stale = !sy || sy.n !== done.length;
   let h = `<section class="panel"><div class="hd"><h2>Lessons learned</h2><span class="dim" style="font-size:13px">${done.length} paper${done.length === 1 ? '' : 's'}${sy ? ` · playbook from ${sy.n} on ${esc((sy.at || '').slice(0, 10))}` : ''}${stale && sy ? ' · out of date' : ''}</span><div class="grow"></div>
     <button class="btn" data-ppb="lessons">${P.allLessons ? 'Playbook' : 'Every lesson'}</button><button class="btn primary" data-ppb="synth" style="margin-left:6px" ${run ? 'disabled' : ''}>${sy ? 'Rebuild playbook' : 'Build playbook'}</button></div>`;
-  if (P.allLessons || !sy) {
+  if (sy && sy.error && (sy.errorAt || '') >= (sy.at || '')) h += `<div class="bd loss">Last rebuild failed: ${esc(sy.error)}</div>`;
+  if (sy && sy._truncated) h += `<div class="bd note">Claude's answer was cut off at its length limit; the sections below are what came through.</div>`;
+  if (P.allLessons || !sy || !sy.headline) {
     const by = {};
     for (const x of done) (by[x.style || 'other'] = by[x.style || 'other'] || []).push(x);
     h += `<div class="bd" style="overflow:auto"><table class="tbl"><thead><tr><th>Paper</th><th>Verdict</th><th>Lesson</th><th>Use it</th><th>Works when</th><th>Fails when</th></tr></thead><tbody>
