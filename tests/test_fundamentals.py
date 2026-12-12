@@ -1900,6 +1900,87 @@ def SW_clean_default():
     return swing.clean("qulla", {})
 
 
+
+def test_papers():
+    import papers, base64
+    from datetime import date as _d, timedelta as _td
+    # the rule language on made-up bars: a rise then three falls
+    c = [100 + i * 0.5 for i in range(250)] + [224, 220, 215, 230, 240, 245, 250]
+    b = [[(_d(2015, 1, 1) + _td(days=i)).isoformat(), x, x + 1, x - 1, x, 1e6] for i, x in enumerate(c)]
+    s = papers.Ser("X", b)
+    data = {"X": s}
+    assert papers.ev({"f": "sma", "n": 3}, s, data)[2] == sum(c[:3]) / 3
+    assert papers.ev({"f": "highest", "n": 5}, s, data)[10] == c[10] + 1 and papers.ev({"f": "lowest", "n": 5}, s, data)[10] == c[6] - 1
+    sd = papers.ev({"f": "stdev", "n": 20}, s, data)[100]
+    import statistics
+    assert abs(sd - statistics.stdev(c[81:101])) < 1e-9
+    assert papers.ev({"f": "down_streak"}, s, data)[252] == 3.0
+    assert papers.ev({"f": "close", "shift": 1}, s, data) if False else papers.ev({"f": "sma", "n": 1, "shift": 1}, s, data)[5] == c[4]
+    assert papers.ev({"op": "/", "a": "close", "b": 2}, s, data)[0] == c[0] / 2
+    x = papers.cond({"a": {"f": "down_streak"}, "cmp": ">=", "b": 3}, s, data)
+    assert x[252] and not x[251]
+    spec = {"mode": "signal", "universe": {"type": "list", "symbols": ["X"]}, "side": "long", "from": "2015-01-01", "cost_bps": 0,
+            "entry": {"a": {"f": "down_streak"}, "cmp": ">=", "b": 3}, "exit": {"a": {"f": "up_streak"}, "cmp": ">=", "b": 2}, "fill": "close"}
+    papers.check_spec(spec)
+    ts = papers.sig_trades(s, spec, data, lambda d: True)
+    assert len(ts) == 1 and ts[0]["px"] == 215 and ts[0]["xp"] == 240 and ts[0]["why"] == "exit" and ts[0]["days"] == 2, ts
+    tn = papers.sig_trades(s, {**spec, "fill": "next_open"}, data, lambda d: True)
+    assert tn[0]["px"] == 230 and tn[0]["xp"] == 245, tn                       # in at the next open, out at the open after the exit signal
+    ts2 = papers.sig_trades(s, {**spec, "exit": None, "stop_pct": 1, "target_pct": 5}, data, lambda d: True)
+    assert ts2[0]["why"] == "target" and abs(ts2[0]["xp"] - 230) < 1e-9, ts2  # 215 * 1.05 = 225.75 -> opens above (230)
+    # the daily portfolio compounds to the trade's return
+    cal = s.d
+    rs, inm, taken = papers.daily(ts, cal, "2015-01-01", 1, 0.0)
+    eq = 1.0
+    for _, r in rs:
+        eq *= 1 + r
+    assert abs(eq - 240 / 215) < 1e-9 and len(inm) == 2
+    # bad specs are refused
+    for bad in ({**spec, "mode": "x"}, {**spec, "entry": {"a": {"f": "nope"}, "cmp": "<", "b": 1}}, {**spec, "exit": None},
+                {**spec, "universe": {"type": "list", "symbols": []}}):
+        try:
+            papers.check_spec(bad)
+            raise AssertionError("accepted " + json.dumps(bad)[:80])
+        except papers.BadRequest:
+            pass
+    # links: arXiv abs -> pdf, SSRN abstract -> its delivery links first
+    assert papers.candidates("https://arxiv.org/abs/2401.01234")[0] == "https://arxiv.org/pdf/2401.01234"
+    cs = papers.candidates("https://papers.ssrn.com/sol3/papers.cfm?abstract_id=2993026")
+    assert "abstractid=2993026" in cs[0] and cs[-1].endswith("2993026")
+    # the whole flow through the API: key, upload in 2 parts, read (fake Claude), backtest (fake FMP), verdict
+    call("PUT", "/fmp", {"key": "k" * 32})
+    st_, r = call("PUT", "/anthropic", {"key": "sk-ant-" + "x" * 40})
+    assert st_ == 200 and r["connected"], r
+    pdf = b"%PDF-1.4 fake paper " + b"x" * 1000
+    pid = "abcdef0123"
+    for i, part in enumerate((pdf[:500], pdf[500:])):
+        st_, r = call("POST", "/papers/upload", {"id": pid, "i": i, "data": base64.b64encode(part).decode()})
+        assert st_ == 200, r
+    st_, v = call("POST", "/papers", {"id": pid, "parts": 2, "name": "rsi2.pdf"})
+    assert st_ == 200, v
+    st_, v = call("GET", "/papers")
+    assert v["job"]["status"] == "done", v["job"]
+    it = v["items"][0]
+    assert it["status"] == "done" and it["kind"] == "strategy" and it["verdict"] == "weak" and it["t"]["n"] is not None, it
+    st_, d = call("GET", "/papers/" + pid)
+    res = d["res"]
+    assert res["split"] == "2016-01-01" and res["port"]["all"]["days"] > 100 and res["bench"]["sym"] == "SPY", res.get("port")
+    assert len(res["regimes"]) == 5 and len(res["weekday"]) == 5 and res["years"] and res["curve"], res["regimes"]
+    assert res["variants"] and res["variants"][0]["name"] == "Momentum rotation" and "port" in res["variants"][0], res["variants"]
+    assert d["paper"]["verdict"]["lesson"]
+    # edit the spec and run again; a bad one is refused
+    sp = dict(d["paper"]["spec"], side="short")
+    st_, d2 = call("POST", f"/papers/{pid}/rerun", {"spec": sp})
+    assert st_ == 200 and d2["res"]["spec"]["side"] == "short", d2.get("res", {}).get("spec")
+    st_, e = call("POST", f"/papers/{pid}/rerun", {"spec": {"mode": "signal"}})
+    assert st_ == 400, e
+    # pasted text; then delete
+    st_, v = call("POST", "/papers", {"text": "An abstract about momentum. " * 20, "name": "Pasted"})
+    assert v["items"][0]["status"] == "done" and len(v["items"]) == 2
+    st_, v = call("DELETE", "/papers/" + pid)
+    assert len(v["items"]) == 1
+    print("papers ok", it["t"], res["trades"]["all"].get("n"), "trades")
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

@@ -1317,6 +1317,14 @@ async function vData() {
             <p class="note">API access is usually a separate plan from the website membership.</p>`}
           </div></section>
 
+        <section class="panel"><div class="hd"><h2>Anthropic (Claude)</h2><span class="dim" style="font-size:13px">Reads research papers for Swing → Research papers</span><div class="grow"></div>${d.anthropic && d.anthropic.connected ? '<span class="pill ok">Connected</span>' : '<span class="pill warn">Not connected</span>'}</div>
+          <div class="bd">${d.anthropic && d.anthropic.connected ? `
+            <div class="kv" style="margin-bottom:14px"><div><div class="k">Key</div><div class="v">••••${esc(d.anthropic.last4)}</div></div><div><div class="k">Checked</div><div class="v">${esc((d.anthropic.testedAt || '').replace('T', ' ').slice(0, 16))}</div></div><div></div><div></div></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn danger" data-act="ant-del">Disconnect</button></div>` : `
+            <p class="muted" style="margin-top:0">Paste an Anthropic API key (console.anthropic.com → API keys). It is checked, then stored encrypted (AWS KMS). Usage is billed to your Anthropic account (a paper costs roughly $0.10–0.50 with Sonnet).</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input type="password" id="ant-key" placeholder="sk-ant-…" autocomplete="off" style="flex:1 1 300px;max-width:420px"><button class="btn primary" data-act="ant-connect">Connect</button></div>`}
+          </div></section>
+
         <section class="panel"><div class="hd"><h2>Alpaca</h2><span class="dim" style="font-size:13px">Stock / ETF bars (QQQ) for the Fractal page</span><div class="grow"></div>${d.alpaca && d.alpaca.connected ? '<span class="pill ok">Connected</span>' : '<span class="pill warn">Not connected</span>'}</div>
           <div class="bd">${d.alpaca && d.alpaca.connected ? `
             <div class="kv" style="margin-bottom:14px"><div><div class="k">Key ID</div><div class="v">••••${esc(d.alpaca.last4)}</div></div><div><div class="k">Feed</div><div class="v">${esc(d.alpaca.feed.toUpperCase())}</div></div><div><div class="k">Checked</div><div class="v">${esc((d.alpaca.testedAt || '').replace('T', ' ').slice(0, 16))}</div></div><div></div></div>
@@ -1977,6 +1985,8 @@ document.addEventListener('click', async e => {
       case 'fx-load': S.fx = { ...S.fx, sym: ($('#fx-sym').value || 'QQQ').trim().toUpperCase(), wave: +$('#fx-wave').value || 10, days: +$('#fx-days').value || 10, stats: +$('#fx-stats').value || 10, agg: +$('#fx-agg').value || 15, rth: $('#fx-rth').checked, cold: $('#fx-cold').checked, close16: $('#fx-c16').checked, macro: $('#fx-macro').value }; $('#fx-out').innerHTML = '<div class="panel"><div class="empty muted">Calculating…</div></div>'; await fxLoad(); break;
       case 'uw-connect': { const t = $('#uw-token').value.trim(); if (!t) return toast('Paste the API token.'); el.disabled = true; el.textContent = 'Checking…'; await api('/uw', { method: 'PUT', body: { token: t } }); toast('Unusual Whales connected.'); vData(); break; }
       case 'uw-test': el.disabled = true; await api('/uw/test', { method: 'POST' }); toast('Unusual Whales answered.'); vData(); break;
+      case 'ant-connect': { const t = $('#ant-key').value.trim(); if (!t) return toast('Paste the API key.'); el.disabled = true; el.textContent = 'Checking…'; await api('/anthropic', { method: 'PUT', body: { key: t } }); toast('Anthropic connected.'); vData(); break; }
+      case 'ant-del': if (!confirm('Disconnect Anthropic?')) return; await api('/anthropic', { method: 'DELETE' }); vData(); break;
       case 'uw-del': if (!confirm('Disconnect Unusual Whales?')) return; await api('/uw', { method: 'DELETE' }); vData(); break;
       case 'mm-load': await mmLoad(); break;
       case 'mm-backfill': { const n = +($('#mm-days').value || 3); el.disabled = true;

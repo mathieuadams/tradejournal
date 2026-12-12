@@ -821,6 +821,36 @@ def fake_fmp_get(key, path, params, timeout=40):
     return out[::-1]
 
 
+FAKE_PAPER = {"title": "Short-term mean reversion in index ETFs", "authors": "A. Author", "year": 2016, "venue": "SSRN", "kind": "strategy",
+              "summary": "Buying SPY after a 2-day RSI below 10 in an uptrend earns most of the index's return with a fraction of the time in the market.",
+              "timeframe": "daily", "holding": "2-5 days", "markets": ["etf"], "style": "mean_reversion",
+              "edge": {"claim": "Short-term oversold pullbacks in an uptrend revert.", "mechanism": "Liquidity provision", "persistence": "Behavioural",
+                       "conditions": "Strongest in high volatility", "evidence": "Sharpe 1.1", "sample": "SPY 1993-2015"},
+              "rules": ["Buy at the close when RSI(2) < 10 and the close > SMA(200)", "Sell when the close > SMA(5)"],
+              "paper_stats": {"cagr": 0.08, "sharpe": 1.1, "win": 0.75, "avg_trade": 0.007, "mdd": -0.2, "alpha": None},
+              "caveats": ["Costs"], "testable": True, "untestable_reason": None, "approx": None,
+              "spec": {"mode": "signal", "universe": {"type": "list", "symbols": ["SPY", "QQQ"]}, "side": "long", "from": "2008-01-01", "cost_bps": 2,
+                       "entry": {"all": [{"a": {"f": "rsi", "n": 2}, "cmp": "<", "b": 10}, {"a": "close", "cmp": ">", "b": {"f": "sma", "n": 200}}]},
+                       "exit": {"a": "close", "cmp": ">", "b": {"f": "sma", "n": 5}}, "fill": "close", "max_hold": 10, "max_positions": 2},
+              "variants": [{"name": "Momentum rotation", "spec": {"mode": "rotation", "universe": {"type": "list", "symbols": ["SPY", "QQQ", "AAPL"]}, "side": "long",
+                                                                  "rotation": {"score": {"f": "roc", "n": 126}, "n": 1, "rebalance": "month",
+                                                                               "filter": {"a": {"f": "close", "sym": "SPY"}, "cmp": ">", "b": {"f": "sma", "n": 200, "sym": "SPY"}}}}}]}
+
+
+def fake_claude(key, body):
+    """Canned Claude: a reading for a paper, a verdict for the comparison, OK for the key check."""
+    msg = body["messages"][0]["content"]
+    text = msg if isinstance(msg, str) else " ".join(b.get("text", "") for b in msg if b.get("type") == "text")
+    if "OUR BACKTEST" in text:
+        out = {"verdict": "weak", "score": 40, "edge_found": "Small positive edge.", "works_when": "Uptrends", "fails_when": "Bear markets",
+               "vs_paper": "Weaker", "lesson": "Buy dips only in uptrends.", "use_it": "As a filter", "next_tests": ["Add a stop"]}
+    elif "Read this research paper" in text:
+        out = FAKE_PAPER
+    else:
+        return {"content": [{"type": "text", "text": "OK"}]}
+    return {"content": [{"type": "text", "text": "```json\n" + json.dumps(out) + "\n```"}]}
+
+
 def install(fake_databento=False, data_dir=None, persist=True):
     global PERSIST
     PERSIST = persist
@@ -839,7 +869,10 @@ def install(fake_databento=False, data_dir=None, persist=True):
     fmp._kms = lambda: FakeKMS()
     import schwab
     schwab._kms = lambda: FakeKMS()
+    import claudeapi
+    claudeapi._kms = lambda: FakeKMS()
     if fake_databento:
+        claudeapi.CALL = fake_claude
         databento._open = fake_open
         alpaca._get = fake_alpaca_get
         uwhales._get = fake_uw_get

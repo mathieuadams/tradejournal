@@ -51,18 +51,21 @@ def _k(sub, what):
 
 # ---------------------------------------------------------------- the universe, point in time
 
-def members(sub):
-    """{sym: [[start, end], ...]} Nasdaq-100 membership ("" = open-ended) from FMP's current list and its history of
-    changes. Cached a week."""
-    key = "trsi/ndx"
+IDX = {"ndx": ("nasdaq-constituent", "historical-nasdaq-constituent"), "spx": ("sp500-constituent", "historical-sp500-constituent")}
+
+
+def members(sub, which="ndx"):
+    """{sym: [[start, end], ...]} index membership ("" = open-ended) from FMP's current list and its history of
+    changes (Nasdaq-100 "ndx" or S&P 500 "spx"). Cached a week."""
+    key = "trsi/ndx" if which == "ndx" else "trsi/" + which
     hit = store.get_json(key) or {}
     if hit.get("m") and hit.get("at", "") >= iso(now_ny() - timedelta(days=7)):
         return hit["m"]
     import fmp
     k = fmp._key(sub)
-    cur = [str(r.get("symbol") or "").upper().replace(".", "-") for r in (fmp._get(k, "nasdaq-constituent", {}) or []) if r.get("symbol")]
+    cur = [str(r.get("symbol") or "").upper().replace(".", "-") for r in (fmp._get(k, IDX[which][0], {}) or []) if r.get("symbol")]
     try:
-        hist = fmp._get(k, "historical-nasdaq-constituent", {}) or []
+        hist = fmp._get(k, IDX[which][1], {}) or []
     except Exception:
         hist = []
     ev = []                                                 # (date, sym, +1 added / -1 removed)

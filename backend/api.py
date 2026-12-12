@@ -402,7 +402,7 @@ def _estimate(sub, kind, syms, d0, d1, window="rth"):
 
 @route("GET", "/data")
 def data_view(sub, claims, body, q):
-    return {"coverage": futdata.coverage(), "job": jobs.status(sub, "data"), "databento": databento.status(sub), "alpaca": alpaca.status(sub), "schwab": __import__("schwab").status(sub), "uw": uwhales.status(sub), "fmp": __import__("fmp").status(sub), "refresh": jobs.status(sub, "refresh")}
+    return {"coverage": futdata.coverage(), "job": jobs.status(sub, "data"), "databento": databento.status(sub), "alpaca": alpaca.status(sub), "schwab": __import__("schwab").status(sub), "uw": uwhales.status(sub), "anthropic": __import__("claudeapi").status(sub), "fmp": __import__("fmp").status(sub), "refresh": jobs.status(sub, "refresh")}
 
 
 @route("POST", "/data/estimate")
@@ -820,6 +820,77 @@ def ivstudy_view(sub, claims, body, q):
 def ivstudy_run(sub, claims, body, q):
     import ivstudy
     return ivstudy.run_start(sub, (body or {}).get("cfg") or {})
+
+
+@route("GET", "/anthropic")
+def anthropic_get(sub, claims, body, q):
+    import claudeapi
+    return claudeapi.status(sub)
+
+
+@route("PUT", "/anthropic")
+def anthropic_put(sub, claims, body, q):
+    import claudeapi
+    return claudeapi.save_key(sub, (body or {}).get("key"))
+
+
+@route("DELETE", "/anthropic")
+def anthropic_del(sub, claims, body, q):
+    import claudeapi
+    return claudeapi.delete_key(sub)
+
+
+@route("GET", "/papers")
+def papers_view(sub, claims, body, q):
+    import papers
+    return papers.view(sub)
+
+
+@route("POST", "/papers")
+def papers_add(sub, claims, body, q):
+    import papers
+    papers.add(sub, body or {})
+    return papers.view(sub)
+
+
+@route("POST", "/papers/upload")
+def papers_upload(sub, claims, body, q):
+    import papers
+    return papers.upload(sub, body or {})
+
+
+@route("POST", "/papers/process")
+def papers_process(sub, claims, body, q):
+    import papers
+    papers.start(sub)
+    return papers.view(sub)
+
+
+@route("GET", "/papers/(?P<pid>[a-f0-9]{10})")
+def papers_get(sub, claims, body, q, pid):
+    import papers
+    return papers.detail(sub, pid)
+
+
+@route("DELETE", "/papers/(?P<pid>[a-f0-9]{10})")
+def papers_del(sub, claims, body, q, pid):
+    import papers
+    return papers.delete(sub, pid)
+
+
+@route("POST", "/papers/(?P<pid>[a-f0-9]{10})/(?P<act>rerun|reread|verdict|note)")
+def papers_act(sub, claims, body, q, pid, act):
+    import papers
+    b = body or {}
+    if act == "rerun":
+        papers.rerun(sub, pid, b.get("spec"))
+    elif act == "verdict":
+        papers.rerun(sub, pid, None, verdict_only=True)
+    elif act == "reread":
+        papers.reread(sub, pid)
+    else:
+        papers.note(sub, pid, b.get("note"))
+    return papers.detail(sub, pid)
 
 
 @route("GET", "/trsi")

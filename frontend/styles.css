@@ -178,3 +178,4 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbadge.new { color: var(--buyT); border-color: var(--buy); }
 .tbadge.ok { color: var(--buyT); background: var(--selB); border-color: var(--buy); }
 .tbl tr.sel td { background: rgba(56,139,253,.15); }
+.warnT { color: var(--sellT); }

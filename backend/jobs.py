@@ -203,6 +203,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="IVR vs price: done.")
+        elif job == "papersrun":                        # Papers: read, backtest, verdict — every waiting paper
+            import papers
+            if not papers.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Papers: done.")
         elif job == "trsirun":                          # Triple RSI on the Nasdaq-100 / QQQ
             import trsi
             if not trsi.run_job(sub, prog, dl):
