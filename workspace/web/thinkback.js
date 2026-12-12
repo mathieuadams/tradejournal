@@ -87,13 +87,22 @@ async function loadMoment() {
   const seq = T.seq = (T.seq || 0) + 1;                        // only the latest load counts
   T.busy = true; T.err = ''; render();
   try {
+    if (T.time < '09:35') T.time = '09:35';                         // inside the session (a midnight / pre-market time: the open)
+    if (T.time > '16:00') T.time = '16:00';
     const t = nyEpoch(T.date, T.time);
-    const [intra, daily, ivs] = await Promise.all([bars(sym, '5m', t + 300, 200), bars(sym, '1D', nyEpoch(T.date, '23:59') + 400 * 86400, 900), ivSeries(sym)]);
-    const b = intra.filter(x => x.t <= t).at(-1);
+    const [intra, daily, ivs] = await Promise.all([bars(sym, '5m', t + 300, 200).catch(() => []), bars(sym, '1D', nyEpoch(T.date, '23:59') + 400 * 86400, 900), ivSeries(sym)]);
     if (seq !== T.seq) return;
-    if (!b || dstr(b.t) !== T.date) throw new Error(`No ${sym} price on ${T.date} at ${T.time} (market closed, or before the data starts).`);
+    let b = intra.filter(x => x.t <= t).at(-1), px = 'intraday';
+    if (!b || dstr(b.t) !== T.date) {                                // no 5-minute bars that far back: the day's bar (open / close)
+      const d = daily.find(x => dstr(x.t) === T.date);
+      if (!d) {
+        const dow = new Date(T.date + 'T12:00:00Z').getUTCDay();
+        throw new Error(dow === 0 || dow === 6 ? `${T.date} is a weekend.` : !daily.length ? `No ${sym} prices.` : dstr(daily[0].t) > T.date ? `${sym}'s data starts ${dstr(daily[0].t)}.` : `No ${sym} trading on ${T.date} (holiday?).`);
+      }
+      b = { t, c: T.time <= '12:00' ? d.o : d.c }; px = T.time <= '12:00' ? 'day open' : 'day close';
+    }
     const iv = stockIv(T.date, ivs, daily);
-    T.m = { sym, t, date: T.date, S: b.c, daily, ivs, iv: iv.iv, ivSrc: iv.src };
+    T.m = { sym, t, date: T.date, S: b.c, px, daily, ivs, iv: iv.iv, ivSrc: iv.src };
     const exps = expirations(T.date);
     if (!T.exp || !exps.includes(T.exp)) T.exp = exps.find(e => (Date.parse(e) - Date.parse(T.date)) / 864e5 >= 25) || exps[0];
   } catch (e) { if (seq !== T.seq) return; T.err = e.message; T.m = null; }
@@ -242,7 +251,7 @@ function render() {
       const L = { type, k, exp: T.exp, occ: occ(m.sym, T.exp, type === 'C', k) }, p = entryPx(L, m), d = bs(m.S, k, Ty, m.iv, type === 'C').d;
       return [`<td class="r dim">${d.toFixed(2)}</td>`, `<td class="r"><button class="lnk" data-a="add" data-t="${type}" data-k="${k}" data-q="sell" title="Sell at the bid">${f2(p.bid)}</button></td>`, `<td class="r"><button class="lnk" data-a="add" data-t="${type}" data-k="${k}" data-q="buy" title="Buy at the ask">${f2(p.ask)}</button></td>`];
     };
-    html += `<div style="display:flex;gap:16px;align-items:end;margin:4px 0 8px"><div><div class="dim" style="font-size:11px">${esc(m.sym)} · ${esc(m.date)} ${esc(T.time)}</div><b style="font-size:20px">${m.S.toFixed(2)}</b></div>
+    html += `<div style="display:flex;gap:16px;align-items:end;margin:4px 0 8px"><div><div class="dim" style="font-size:11px">${esc(m.sym)} · ${esc(m.date)} ${esc(T.time)}${m.px !== 'intraday' ? ` (${esc(m.px)}: no intraday bars that far back)` : ''}</div><b style="font-size:20px">${m.S.toFixed(2)}</b></div>
         <div><div class="dim" style="font-size:11px">IV (${esc(m.ivSrc)})</div><b>${(m.iv * 100).toFixed(1)}%</b></div><span class="grow"></span>
         <label class="dim" style="font-size:11px">Strikes ±<br><input id="tbN" type="number" min="3" max="30" value="${T.n}" style="width:50px"></label>
         <button class="btn" data-a="stock" data-q="buy">+100 sh</button><button class="btn" data-a="stock" data-q="sell">−100 sh</button></div>
