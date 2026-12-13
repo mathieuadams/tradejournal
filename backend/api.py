@@ -941,8 +941,8 @@ def duomo_levels(sub, claims, body, q):
     q = q or {}
     pair = str(q.get("pair") or "EURUSD").upper()
     tf = str(q.get("tf") or "H1").upper()
-    if tf not in ("H1", "H4", "D1"):
-        raise BadRequest("Timeframe: H1, H4 or D1.")
+    if tf not in ("M15", "H1", "H4", "D1", "W1"):
+        raise BadRequest("Timeframe: M15, H1, H4, D1 or W1.")
     day = str(q.get("date") or "")[:10]
     if len(day) != 10:
         raise BadRequest("Pick a date.")
@@ -953,7 +953,8 @@ def duomo_levels(sub, claims, body, q):
 def duomo_inspect(sub, claims, body, q):
     import duomo
     q = q or {}
-    return duomo.inspect(sub, str(q.get("pair") or ""), str(q.get("from") or ""), str(q.get("to") or ""), str(q.get("mode") or "context"))
+    return duomo.inspect(sub, str(q.get("pair") or ""), str(q.get("from") or ""), str(q.get("to") or ""), str(q.get("mode") or "context"),
+                         q.get("tfs") or None, q.get("work") or None)
 
 
 @route("GET", "/duomo/check")

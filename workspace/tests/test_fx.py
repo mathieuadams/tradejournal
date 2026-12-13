@@ -17,6 +17,8 @@ t = int(datetime(2025, 1, 14, 21, tzinfo=timezone.utc).timestamp())
 assert market.fx_bucket(t, 4, "h") == int(datetime(2025, 1, 14, 18, tzinfo=timezone.utc).timestamp())
 assert market.fx_bucket(t + 3600, 4, "h") == t + 3600
 assert market.fx_bucket(t + 3600, 1, "D") == t + 3600 and market.fx_bucket(t, 1, "D") == t + 3600 - 86400
+# weeks open Sunday 17:00 New York: Wed 15 Jan 2025 -> Sun 12 Jan 22:00 UTC
+assert market.fx_bucket(int(datetime(2025, 1, 15, 12, tzinfo=timezone.utc).timestamp()), 1, "W") == int(datetime(2025, 1, 12, 22, tzinfo=timezone.utc).timestamp())
 
 # a month of 48 hourly candles from a fake Dukascopy
 rows = b"".join(struct.pack(">iiiiif", h * 3600, 110000 + h, 110000 + h + 5, 109990 + h, 110010 + h, 10.0) for h in range(48))
@@ -33,10 +35,17 @@ try:
     fx.mem.clear()
     assert fx._get("EURUSD", "2025-01") == got and len(calls) == 1          # past months come from the disk the second time
     try:
-        fx.bars("EURUSD", "5m")
-        raise AssertionError("5m should be refused")
+        fx.bars("EURUSD", "7m")
+        raise AssertionError("7m should be refused")
     except ValueError as e:
-        assert "hourly" in str(e)
+        assert "1m, 5m, 15m" in str(e)
+    # minutes: a day file of 1-minute candles -> 15m candles
+    mins = b"".join(struct.pack(">iiiiif", m * 60, 110000 + m, 110000 + m + 2, 110000 + m - 2, 110000 + m + 1, 1.0) for m in range(120))
+    rows, R.read = rows, (lambda self: lzma.compress(mins, format=lzma.FORMAT_ALONE))
+    from datetime import date as _date
+    d15, _ = fx.bars("EURUSD", "15m", 8, before=int(datetime(2025, 1, 15, tzinfo=timezone.utc).timestamp()))
+    assert len(d15) == 8 and d15[0][0] == int(datetime(2025, 1, 14, tzinfo=timezone.utc).timestamp()) and d15[0][2] == (110000 + 14 + 1) / 1e5 and d15[0][4] == (110000 + 14 + 2) / 1e5, d15[:2]
+    R.read = lambda self: lzma.compress(rows, format=lzma.FORMAT_ALONE)
     fx._get = lambda p, ym: got if ym == "2025-01" else []
     b4, _ = fx.bars("EURUSD", "4h", 100, before=int(datetime(2025, 2, 1, tzinfo=timezone.utc).timestamp()))
     assert b4[0][0] == int(datetime(2024, 12, 31, 22, tzinfo=timezone.utc).timestamp()) and b4[0][2] == max(r[2] for r in got[:2]), b4[:2]

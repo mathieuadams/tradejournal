@@ -876,6 +876,24 @@ def fake_duomo(pair, y, m):
     return out
 
 
+def fake_duomo_m1(pair, day):
+    """Made-up 1-minute candles that add up to fake_duomo's hours (each hour: open -> high -> low -> close)."""
+    from datetime import datetime as _dt, timezone as _tz
+    t0 = int(_dt(day.year, day.month, day.day, tzinfo=_tz.utc).timestamp())
+    out = []
+    for r in fake_duomo(pair, day.year, day.month):
+        if not (t0 <= r[0] < t0 + 86400):
+            continue
+        t, o, h, l, c = r[0], r[1], r[2], r[3], r[4]
+        path = [o, h, l, c] if c >= o else [o, l, h, c]
+        for m in range(60):
+            seg, f = divmod(m, 20)
+            a, b = path[min(seg, 3)], path[min(seg + 1, 3)]
+            p0, p1 = a + (b - a) * f / 20, a + (b - a) * (f + 1) / 20
+            out.append([t + m * 60, round(p0, 5), round(max(p0, p1), 5), round(min(p0, p1), 5), round(p1, 5), 1.0])
+    return out
+
+
 def install(fake_databento=False, data_dir=None, persist=True):
     global PERSIST
     PERSIST = persist
@@ -900,6 +918,7 @@ def install(fake_databento=False, data_dir=None, persist=True):
         claudeapi.CALL = fake_claude
         import duomo
         duomo.FETCH = fake_duomo
+        duomo.FETCH1 = fake_duomo_m1
         databento._open = fake_open
         alpaca._get = fake_alpaca_get
         uwhales._get = fake_uw_get

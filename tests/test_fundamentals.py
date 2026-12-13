@@ -2185,6 +2185,14 @@ def test_duomo():
             out.append([t, round(o, 5), round(max(o, c) + abs(rr.gauss(0, 0.0007)), 5), round(min(o, c) - abs(rr.gauss(0, 0.0007)), 5), round(c, 5), 50.0])
             px = c
         return out
+    def fake_m1(pair, d_):
+        t0_ = int(_dt(d_.year, d_.month, d_.day, tzinfo=_tz.utc).timestamp())
+        out_ = []
+        for r_ in fake(pair, d_.year, d_.month):
+            if t0_ <= r_[0] < t0_ + 86400:
+                for m_ in range(0, 60, 15):
+                    out_.append([r_[0] + m_ * 60, r_[1], r_[2], r_[3], r_[4], 1.0])
+        return out_
     D.FETCH, old_from = fake, D.FROM
     D.FROM = "2025-01"
     try:
@@ -2198,7 +2206,8 @@ def test_duomo():
             assert s["all"]["n"] > 20 and s["train"]["n"] + s["test"]["n"] == s["all"]["n"], s["all"]
             assert {x["key"] for x in s["pair"]} == {"EURUSD", "GBPUSD"}
             t = res["modes"][mode]["list"][0]
-            assert t["R"] > -3 and ("+" in t["types"]) and len(t["levels"]) == 2, t          # doubles only by default
+            assert t["R"] > -3 and ("+" in t["types"]) and len(t["levels"]) == 2 and t["work"] == "H1", t          # doubles only by default
+            assert {x["key"] for x in s["legs"]} <= {"H1+H1", "H1+H4", "H1+D1", "H1+W1"}, s["legs"]
         assert {x["key"] for x in res["modes"]["fixed"]["sum"]["why"]} <= {"stop", "target", "time", "open"}
         st_, x = call("GET", "/duomo/levels", q={"pair": "EURUSD", "tf": "H4", "date": "2025-06-30"})
         assert st_ == 200 and x["levels"] and x["candles"], x
@@ -2206,7 +2215,16 @@ def test_duomo():
         st_, x = call("GET", "/duomo/levels", q={"pair": "EURUSD", "tf": "M5", "date": "2025-06-30"})
         assert st_ == 400
         st_, x = call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-06-02", "to": "2025-06-20"})
-        assert st_ == 200 and x["levels"] and x["pivots"] and x["struct"] and x["events"] and x["ema"]["H1"], {k: len(v) for k, v in x.items() if isinstance(v, list)}
+        assert st_ == 200 and set(x["tfs"]) == {"W1", "D1", "H4", "H1"} and x["work"] == "H1", x.get("error")
+        for k_, v_ in x["tfs"].items():
+            assert v_["struct"] and v_["ema"], k_
+        assert x["tfs"]["H1"]["levels"] and x["tfs"]["H4"]["levels"] and x["tfs"]["D1"]["pivots"]
+        assert {e["tf"] for e in x["events"]} >= {"H1", "H4", "D1"}
+        # the hierarchy: no setup taken while a higher timeframe's opposite confirmation is pending
+        for e in x["events"]:
+            for d_ in e["dec"]:
+                if d_.get("why") == "TAKEN":
+                    assert not any(p_["side"] != d_["side"] for p_ in e["pend"]), e
         taken = [d for e in x["events"] for d in e["dec"] if d.get("why") == "TAKEN"]
         assert taken and all(len(d["setup"]) == 2 and d["setup"][0]["t"] for d in taken)
         for e in x["events"]:                              # one candle never confirms the same level both ways
@@ -2214,10 +2232,17 @@ def test_duomo():
                 assert not any(c2["name"] == c["name"] and c2["side"] != c["side"] for c2 in e["conf"]), e["conf"]
         assert all(t["tx"] >= t["te"] for t in x["trades"])
         assert call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-01-01", "to": "2025-06-20"})[0] == 400
+        # 15-minute working timeframe, from the minute files
+        D.FETCH1 = fake_m1
+        st_, x = call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-06-09", "to": "2025-06-13", "work": "M15", "tfs": "D1,H4,H1,M15"})
+        assert st_ == 200 and x["work"] == "M15" and x["higher"] == ["D1", "H4", "H1"], x.get("error")
+        assert any(e["tf"] == "M15" and e["dec"] for e in x["events"]) and x["tfs"]["M15"]["levels"]
+        t15 = [e["t"] for e in x["events"] if e["tf"] == "M15"]
+        assert t15 and all(t_ % 900 == 0 for t_ in t15)
         st_, x = call("GET", "/duomo/check")
         assert st_ == 200 and len(x["cases"]) == len(D.TESTS)
         st_, r = call("POST", "/duomo", {"cfg": {"pairs": "EUR"}})
         assert st_ == 400
     finally:
-        D.FETCH, D.FROM = dev_fetch, old_from
+        D.FETCH, D.FROM, D.FETCH1 = dev_fetch, old_from, None
     print("duomo ok", res["modes"]["fixed"]["sum"]["all"], res["modes"]["context"]["sum"]["all"])

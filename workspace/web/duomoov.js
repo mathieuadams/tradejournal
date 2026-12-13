@@ -1,40 +1,63 @@
-// Duomo Method overlay: the journal's engine (Swing → Duomo) run over the chart's visible dates, drawn candle by candle —
-// levels, 13 EMA, pivots, H4 structure, Type 1 / 2 / 3 closes, setups taken or skipped (and why), trades. Forex pairs only.
+// Duomo Method overlay: the journal's engine (Swing → Duomo) run over the chart's dates, drawn candle by candle for the
+// chart's own timeframe — levels, 13 EMA, pivots, structure, Type 1 / 2 / 3 closes, setups taken or skipped (and why),
+// trades. Forex majors only. The multi-timeframe view (mtf.js) uses the same engine answer for its four charts.
 import { W } from './ctx.js';
 import { h, esc, toast, journalApi, popover } from './util.js';
 
-const FX = ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD'];
-const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a']];
+export const FX = ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD'];
+export const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a']];
+const ENG = { '15m': 'M15', '1h': 'H1', '4h': 'H4', '1D': 'D1', '1W': 'W1' };
+export const engTf = tf => ENG[tf] || null;
+const ORDER = ['W1', 'D1', 'H4', 'H1', 'M15'];
 let cur = null, busy = false, lastErr = '';
 
-const O = () => {
-  const o = (W.state.duomo ||= { on: false, h1: true, h4: true, conf: false, skipped: false, pivots: true, struct: true, trades: true, labels: false, mode: 'context', fam: {} });
+export const O = () => {
+  const o = (W.state.duomo ||= { on: false });
+  const def = { conf: false, skipped: false, pivots: true, struct: true, trades: true, labels: false, higher: false, mode: 'context', tfs: 'W1,D1,H4,H1', work: 'H1', fam: {} };
+  for (const [k, x] of Object.entries(def)) o[k] ??= x;
   for (const [k] of FAMS) o.fam[k] ??= true;
   return o;
 };
 const day = t => new Date(t * 1000).toISOString().slice(0, 10);
 
-function range() {
-  const c = W.chart, B = c.bars; if (!B.length) return null;
-  const a = Math.max(0, Math.floor(c.view.a)), b = Math.min(B.length - 1, Math.ceil(c.view.b));
+// One timeframe's slice of the engine's answer, for Chart.setDuomo.
+export function viewFor(d, tf) {
+  const x = d.tfs[tf]; if (!x) return null;
+  const hi = ORDER.slice(0, ORDER.indexOf(tf));
+  const gap = ORDER.indexOf(d.work) - ORDER.indexOf(tf);                 // trades on the entry chart and the one above only
+  return { tf, work: d.work, levels: x.levels, pivots: x.pivots, struct: x.struct, ema: x.ema, events: d.events.filter(e => e.tf === tf), trades: gap <= 1 ? d.trades : [],
+    extra: hi.flatMap(k => (d.tfs[k] || {}).levels || []) };
+}
+
+// The engine over [from, to] (dates), for the ladder `tfs` with entries on `work`.
+export async function inspect(sym, from, to, tfs, work, mode) {
+  return journalApi(`/duomo/inspect?pair=${sym}&from=${from}&to=${to}&mode=${mode}&tfs=${encodeURIComponent(tfs)}&work=${work}`);
+}
+
+export function rangeOf(chart, maxDays) {
+  const B = chart.bars; if (!B.length) return null;
+  const a = Math.max(0, Math.floor(chart.view.a)), b = Math.min(B.length - 1, Math.ceil(chart.view.b));
   let t0 = B[a].t, t1 = B[b].t;
-  if (t1 - t0 > 62 * 86400) t0 = t1 - 62 * 86400;                  // the engine answers 2 months at most: the right end
+  if (t1 - t0 > maxDays * 86400) t0 = t1 - maxDays * 86400;
+  if (t1 - t0 < 7 * 86400) t0 = t1 - 7 * 86400;                         // at least a week           // the engine answers a limited window: the right end
   return [day(t0), day(t1)];
 }
 
-function push() { const o = O(); W.chart.setDuomo(o.on && cur ? { d: cur, o } : null); }
+function push() { const o = O(), tf = engTf(W.tab().tf); W.chart.setDuomo(o.on && cur && tf ? { v: viewFor(cur, tf), o } : null); }
 
 export async function load() {
-  const o = O(), sym = W.tab().symbol;
+  const o = O(), sym = W.tab().symbol, tf = engTf(W.tab().tf);
   if (!o.on) { cur = null; push(); sync(); return; }
   if (!FX.includes(sym)) { cur = null; push(); lastErr = `Duomo runs on the forex majors: ${FX.join(', ')}.`; sync(); return; }
-  const r = range(); if (!r || busy) return;
+  if (!tf) { cur = null; push(); lastErr = 'Use 15m, 1h, 4h, 1D or 1W.'; sync(); return; }
+  if (ORDER.indexOf(tf) > ORDER.indexOf(o.work)) { cur = null; push(); lastErr = `Entries are on ${o.work}: use ${o.work} or higher (or change the working timeframe).`; sync(); return; }
+  const tfs = [...new Set([...o.tfs.split(','), tf, o.work])].join(',');
+  const r = rangeOf(W.chart, o.work === 'M15' ? 21 : 62); if (!r || busy) return;
   busy = true; lastErr = ''; sync('Running the engine…');
   try {
-    cur = await journalApi(`/duomo/inspect?pair=${sym}&from=${r[0]}&to=${r[1]}&mode=${o.mode}`);
-    cur.sym = sym;
+    cur = await inspect(sym, r[0], r[1], tfs, o.work, o.mode);
     const tk = cur.trades.filter(t => t.te >= Date.parse(r[0]) / 1000);
-    o.summary = `${sym} ${r[0]} → ${r[1]} · ${cur.events.length} candles with closes · ${tk.length} trades (${tk.reduce((s, t) => s + t.R, 0).toFixed(1)} R) · ${o.mode} exits`;
+    o.summary = `${sym} ${r[0]} → ${r[1]} · ladder ${cur.higher.join(' › ')} › ${cur.work} · ${tk.length} trades (${tk.reduce((s, t) => s + t.R, 0).toFixed(1)} R) · ${o.mode} exits`;
   } catch (e) { cur = null; lastErr = e.message; toast('Duomo: ' + e.message, 'err'); }
   finally { busy = false; push(); sync(); }
 }
@@ -44,40 +67,50 @@ function sync(msg) {
   const el = document.getElementById('duomoSum'); if (el) el.textContent = msg || lastErr || O().summary || '';
 }
 
-function menu(anchor) {
-  const o = O();
+// the toggles, shared with the multi-timeframe view (onChange redraws, onRun reruns the engine)
+export function optionsHtml(o, withOn = true) {
   const cb = (k, lab, path = '') => `<label class="fl-row"><input type="checkbox" data-k="${path}${k}" ${(path ? o.fam[k] : o[k]) ? 'checked' : ''}> ${lab}</label>`;
-  const m = h(`<div class="menu" style="width:330px;padding:8px 10px">
-    <div class="pop-sec">Duomo Method · journal engine</div>
-    ${cb('on', '<b>Show on the chart</b>')}
-    <div style="display:flex;gap:12px">${cb('h1', 'H1 levels')}${cb('h4', 'H4 levels')}</div>
+  const sel = (id, lab, opts, v) => `<label class="fl-row">${lab} <select id="${id}" style="margin-left:auto">${opts.map(([a, b]) => `<option value="${a}" ${v === a ? 'selected' : ''}>${b}</option>`).join('')}</select></label>`;
+  return `${withOn ? cb('on', '<b>Show on the chart</b>') : ''}
+    ${sel('dmWork', 'Entries on', [['M15', '15m'], ['H1', '1h'], ['H4', '4h']], o.work)}
+    ${sel('dmTfs', 'Higher timeframes', [['W1,D1,H4,H1', 'W · D · 4h · 1h'], ['W1,D1,H1', 'W · D · 1h'], ['D1,H4,H1', 'D · 4h · 1h'], ['D1,H1', 'D · 1h'], ['H4,H1', '4h · 1h']], o.tfs)}
+    ${sel('dmMode', 'Exits', [['context', 'Context'], ['fixed', 'Fixed (stop / target)']], o.mode)}
     <div class="pop-sec" style="margin-top:6px">Levels</div>
     ${FAMS.map(([k, lab, c]) => cb(k, `<span style="color:${c}">■</span> ${lab}`, 'fam.')).join('')}
-    ${cb('labels', 'Level names')}
+    ${cb('labels', 'Level names')}${cb('higher', 'Higher-timeframe levels too (faint, reference only)')}
     <div class="pop-sec" style="margin-top:6px">Signals</div>
     ${cb('conf', 'Every Type 1 / 2 / 3 close (off: only the closes that made a setup)')}
     ${cb('skipped', 'Skipped setups (grey ×, reason on hover)')}
     ${cb('pivots', 'Zig zag pivots (only once confirmed in replay)')}
-    ${cb('struct', 'H4 structure strip (green bull, red bear)')}
-    ${cb('trades', 'Trades: entry, stop, target, exit')}
-    <label class="fl-row">Exits <select id="dmMode"><option value="context" ${o.mode === 'context' ? 'selected' : ''}>Context</option><option value="fixed" ${o.mode === 'fixed' ? 'selected' : ''}>Fixed (stop / target)</option></select>
-      <button class="btn" id="dmLoad" style="margin-left:auto">Run on this view</button></label>
-    <div class="dim" id="duomoSum" style="font-size:11.5px;line-height:1.4;margin-top:6px">${esc(lastErr || o.summary || '')}</div>
-    <div class="dim" style="font-size:11px;line-height:1.4;margin-top:4px">Uses the settings saved in the journal (Swing → Duomo). Up to 2 months at a time; levels are built from 9 months before, as in the backtest. Hover a candle for its closes and setups. Use 1h or 4h; replay hides everything after the replay candle.</div>
-  </div>`);
-  m.onchange = e => {
+    ${cb('struct', 'Structure strip (green bull, red bear)')}
+    ${cb('trades', 'Trades: entry, stop, target, exit')}`;
+}
+export function bindOptions(m, o, onChange, onRun) {
+  m.addEventListener('change', e => {
     const k = e.target.dataset.k;
-    if (k) {
-      if (k.startsWith('fam.')) o.fam[k.slice(4)] = e.target.checked; else o[k] = e.target.checked;
-      W.save(); if (k === 'on') load(); else push(); sync(); return;
-    }
-    if (e.target.id === 'dmMode') { o.mode = e.target.value; W.save(); load(); }
-  };
+    if (k) { if (k.startsWith('fam.')) o.fam[k.slice(4)] = e.target.checked; else o[k] = e.target.checked; W.save(); onChange(k); return; }
+    const map = { dmWork: 'work', dmTfs: 'tfs', dmMode: 'mode' };
+    if (map[e.target.id]) { o[map[e.target.id]] = e.target.value; W.save(); onRun(); }
+  });
+}
+
+function menu(anchor) {
+  const o = O();
+  const m = h(`<div class="menu" style="width:340px;padding:8px 10px">
+    <div class="pop-sec">Duomo Method · journal engine</div>
+    ${optionsHtml(o)}
+    <label class="fl-row"><button class="btn" id="dmMtf">Multi-timeframe view</button><button class="btn" id="dmLoad" style="margin-left:auto">Run on this view</button></label>
+    <div class="dim" id="duomoSum" style="font-size:11.5px;line-height:1.4;margin-top:6px">${esc(lastErr || o.summary || '')}</div>
+    <div class="dim" style="font-size:11px;line-height:1.4;margin-top:4px">Each timeframe is analysed on its own candles; this chart shows its own timeframe's levels and closes. Up to 2 months (3 weeks on 15m entries). Hover a candle for its closes and setups; replay hides everything after the replay candle.</div>
+  </div>`);
+  bindOptions(m, o, k => { if (k === 'on') load(); else push(); sync(); }, () => load());
   m.querySelector('#dmLoad').onclick = () => { o.on = true; W.save(); load(); };
+  m.querySelector('#dmMtf').onclick = () => import('./mtf.js').then(x => x.openMtf());
   popover(anchor, m);
 }
 
 export function mountDuomo() {
+  const mb = document.getElementById('mtfBtn'); if (mb) mb.onclick = () => import('./mtf.js').then(x => x.openMtf());
   const btn = document.getElementById('duomoBtn'); if (!btn) return;
   btn.onclick = e => menu(e.currentTarget);
   W.on('tab', () => { if (O().on) setTimeout(load, 800); });

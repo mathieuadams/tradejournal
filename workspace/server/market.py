@@ -725,6 +725,11 @@ def fx_bucket(t, n, unit):
             return s0
         sec = n * 3600
         return s0 + (t - s0) // sec * sec
+    if unit == "W":                                       # the forex week opens Sunday 17:00 New York
+        s0 = fx_bucket(t, 1, "D")
+        d0 = datetime.fromtimestamp(s0, NY)
+        back = (d0.weekday() - 6) % 7
+        return int((d0 - timedelta(days=back)).timestamp()) if back else s0
     return bucket_start(t, n, unit)
 
 
@@ -785,10 +790,81 @@ class FxData:
                 self.mem.pop(min(self.mem, key=lambda k: self.mem[k][0]))
         return rows
 
+    def _day(self, pair, day):
+        """One day of 1-minute candles (Dukascopy day file, 00:00 UTC), cached on disk once the day is over."""
+        import lzma
+        import os
+        import struct
+        today = datetime.now(timezone.utc).date()
+        path = os.path.join(self.dir, f"{pair}_{day.isoformat()}_m1.json")
+        with self.lock:
+            hit = self.mem.get((pair, day))
+            if hit and (day < today or time.time() - hit[0] < 120):
+                return hit[1]
+        if day < today and os.path.isfile(path):
+            with open(path) as f:
+                rows = json.load(f)
+        else:
+            url = f"https://datafeed.dukascopy.com/datafeed/{pair}/{day.year}/{day.month - 1:02d}/{day.day:02d}/BID_candles_min_1.bi5"
+            rows = None
+            for k in range(3):
+                try:
+                    raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30).read()
+                    raw = lzma.decompress(raw) if raw else b""
+                    div = 1e3 if pair.endswith("JPY") else 1e5
+                    t0 = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
+                    rows = []
+                    for i in range(0, len(raw) - 23, 24):
+                        t, o, c, lo, hi, v = struct.unpack(">iiiiif", raw[i:i + 24])
+                        if v > 0:
+                            rows.append([t0 + t, o / div, hi / div, lo / div, c / div, round(v, 2)])
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code == 404:
+                        rows = []
+                        break
+                    time.sleep(1 + k)
+                except Exception:
+                    time.sleep(1 + k)
+            if rows is None:
+                raise ValueError(f"Could not download {pair} {day} minutes from Dukascopy. Try again.")
+            if day < today:
+                with open(path, "w") as f:
+                    json.dump(rows, f)
+        with self.lock:
+            self.mem[(pair, day)] = (time.time(), rows)
+            while len(self.mem) > 400:
+                self.mem.pop(min(self.mem, key=lambda k: self.mem[k][0]))
+        return rows
+
+    def _minutes(self, pair, tf, limit, before):
+        n, unit = parse_tf(tf)
+        sec = n * UNIT_SEC[unit]
+        if sec < 60 or sec >= 3600 or 3600 % sec:
+            raise ValueError(f"{pair}: forex intraday timeframes are 1m, 5m, 15m, 30m (and 1h and up).")
+        days = max(2, min(60, int(limit * sec / 86400 * 7 / 5) + 2))
+        if days > 60:
+            raise ValueError("Too much minute data asked: zoom in.")
+        end = datetime.fromtimestamp(before or time.time(), timezone.utc).date()
+        from datetime import date as _date
+        want = [end - timedelta(days=k) for k in range(days)]
+        want = [d for d in want if d.weekday() != 5 and d >= _date(int(FX_FROM[:4]), int(FX_FROM[5:7]), 1)]
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as ex:
+            parts = list(ex.map(lambda d: self._day(pair, d), sorted(want)))
+        rows = [list(r) for p in parts for r in p]
+        if before:
+            rows = [r for r in rows if r[0] < before]
+        if sec > 60:
+            rows = aggregate(rows, n, unit)
+        return rows[-limit:], bool(rows) and min(want) > _date(int(FX_FROM[:4]), int(FX_FROM[5:7]), 1)
+
     def bars(self, pair, tf, limit=1500, before=None):
         n, unit = parse_tf(tf)
-        if unit in ("s", "m"):
-            raise ValueError(f"{pair}: the forex data is hourly — use 1h, 4h, 1D or higher.")
+        if unit == "s":
+            raise ValueError(f"{pair}: no seconds data for forex.")
+        if unit == "m":
+            return self._minutes(pair, tf, min(limit, 3000), before)
         sec = n * UNIT_SEC[unit]
         need = limit * sec // 3600 * 5 // 7 + 48             # hours of H1 to cover `limit` bars (weekends closed)
         end = datetime.fromtimestamp(before or time.time(), timezone.utc)
@@ -819,7 +895,12 @@ class FxData:
         return out[-limit:], more
 
     def latest(self, pair):
-        xs = self._get(pair, datetime.now(timezone.utc).strftime("%Y-%m"))
+        try:
+            xs = self._day(pair, datetime.now(timezone.utc).date())
+        except ValueError:
+            xs = []
+        if not xs:
+            xs = self._get(pair, datetime.now(timezone.utc).strftime("%Y-%m"))
         return xs[-1] if xs else None
 
 

@@ -11,22 +11,23 @@ async function dmLoad() {
   clearTimeout(dmLoad.h); if (v.job && v.job.status === 'running') dmLoad.h = setTimeout(() => dmLoad().catch(() => {}), 4000);
 }
 
-const DM_F = [['pairs', 'Pairs', 'text', 330], ['start', 'From', 'date'], ['split', 'Test period from', 'date'], ['families', 'Level families', 'text', 200],
+const DM_F = [['pairs', 'Pairs', 'text', 330], ['tfs', 'Timeframe ladder', 'text', 140], ['start', 'From', 'date'], ['split', 'Test period from', 'date'], ['families', 'Level families', 'text', 200],
   ['zz', 'Swing size (ATR)', 0.1], ['tol', 'Touch tolerance (ATR)', 0.05], ['buf', 'Stop buffer (ATR)', 0.05], ['minRR', 'Min reward / risk', 0.1],
-  ['herd', 'Herd candle (ATR)', 0.5], ['slip', 'Slippage (pips)', 0.1], ['maxHold', 'Max hold (H1 candles)', 10],
+  ['herd', 'Herd candle (ATR)', 0.5], ['slip', 'Slippage (pips)', 0.1], ['maxHold', 'Max hold (hours)', 10],
   ['sdMove', 'S/D burst (ATR)', 0.1], ['sdMax', 'S/D max height (ATR)', 0.1], ['rzMax', 'Reversal zone max width (ATR)', 0.1], ['rzErr', 'RZ erratic ratio', 0.05]];
 
 function dmHtml() {
   const D = S.dm, c = D.cfg, v = D.v || {}, j = v.job || {}, run = j.status === 'running', r = v.res;
   const f = ([k, lab, st, w]) => `<label class="f">${lab}<input data-dm="${k}" type="${st === 'text' ? 'text' : st === 'date' ? 'date' : 'number'}" ${typeof st === 'number' ? `step="${st}"` : ''} value="${esc(String(c[k] ?? ''))}" style="width:${w || (st === 'text' ? 150 : st === 'date' ? 140 : 90)}px"></label>`;
   const sel = (k, lab, opts) => `<label class="f">${lab}<select data-dm="${k}">${opts.map(([a, b]) => `<option value="${a}"${String(c[k]) === String(a) ? ' selected' : ''}>${b}</option>`).join('')}</select></label>`;
-  let h = `<section class="panel"><div class="hd"><h2>Duomo Method · v1</h2><span class="dim" style="font-size:13px">forex majors · H1 entries, H4 context · double confirmations at significant levels</span><div class="grow"></div>
+  let h = `<section class="panel"><div class="hd"><h2>Duomo Method · v1</h2><span class="dim" style="font-size:13px">forex majors · timeframe ladder (higher timeframes dominant) · double confirmations at significant levels</span><div class="grow"></div>
       <button class="btn" data-dmb="reset">Defaults</button><button class="btn primary" data-dmb="run" style="margin-left:6px" ${run ? 'disabled' : ''}>${run ? 'Running…' : 'Run'}</button></div>
     ${run ? `<div class="bd dim">${esc(j.msg || 'Running…')}</div>` : j.status === 'error' ? `<div class="bd loss">${esc(j.msg || '')}</div>` : ''}
     <div class="bd" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">${DM_F.map(f).join('')}
-      ${sel('macro', 'H4 structure', [['with', 'Trade with it only'], ['any', 'Ignore']])}${sel('single', 'Confirmations', [['false', 'Double only'], ['true', 'Single allowed']])}
+      ${sel('work', 'Working timeframe (entries)', [['H1', 'H1'], ['M15', 'M15 (downloads minute data)'], ['H4', 'H4']])}${sel('structTf', 'Structure from', [['H4', 'H4'], ['D1', 'D1'], ['H1', 'H1'], ['W1', 'W1']])}
+      ${sel('macro', 'Structure filter', [['with', 'Trade with it only'], ['any', 'Ignore']])}${sel('veto', 'Higher timeframe the other way', [['true', 'Veto (dominant)'], ['false', 'Ignore']])}${sel('tgtHigher', 'Targets', [['true', 'Own + higher timeframe levels'], ['false', 'Own levels only']])}${sel('single', 'Confirmations', [['false', 'Double only'], ['true', 'Single allowed']])}
       ${sel('noRzSwing', 'RZ + swing', [['true', 'Not independent'], ['false', 'Independent']])}</div>
-    <div class="bd note">Levels: swings (zig zag at the swing size × ATR, body edge or wick), Darvas boxes (bodies), supply / demand zones, reversal zones, the 13 EMA. A setup = two Type 1 / 2 / 3 closes the same way at independent levels (this candle, the previous one, or an H4 close in the last 4 hours). Entry next open · stop past the setup wick · target the next level on the clear side. Two exits compared: <b>fixed</b> (stop / target) and <b>context</b> (break → next level, rejection → out, lower low / higher high → out, weakness → half out, opposite confirmation → out). Costs: typical spread + slippage. Data: Dukascopy H1 bid from 2016 (the first run downloads it). Not yet in: Fibonacci, trend lines, ABCD.</div></section>`;
+    <div class="bd note">Levels: swings (zig zag at the swing size × ATR, body edge or wick), Darvas boxes (bodies), supply / demand zones, reversal zones, the 13 EMA. Each timeframe of the ladder gets its own levels from its own candles, and its closes are judged on its own closes. A setup is two Type 1 / 2 / 3 closes the same way at independent levels: one on the working timeframe, the other on the working or a higher timeframe whose close is still pending (not broken, not completed, until its next candle ends). A pending higher-timeframe close the other way vetoes the trade. Entry next open · stop past the setup wick · target the next level on the clear side. Two exits compared: <b>fixed</b> (stop / target) and <b>context</b> (break → next level, rejection → out, lower low / higher high → out, weakness → half out, opposite confirmation → out). Costs: typical spread + slippage. Data: Dukascopy bid, hourly from 2016 (and minute files for M15). See every timeframe on the chart with Workspace → Duomo → Multi-timeframe. Not yet in: Fibonacci, trend lines, ABCD.</div></section>`;
   h += dmLevelsPanel();
   if (!r) return h + `<div class="panel"><div class="empty">Press Run.</div></div>`;
   const M = r.modes[D.mode] || {}, s = M.sum || {};
@@ -39,11 +40,11 @@ function dmHtml() {
     ${Object.keys(r.errors || {}).length ? `<div class="note loss">No data: ${esc(Object.keys(r.errors).join(', '))}</div>` : ''}
     <table class="tbl">${th('')}<tbody>${row('All', s.all || {})}${row('Train (before ' + r.P.split + ')', s.train || {})}${row('Test (from ' + r.P.split + ')', s.test || {})}</tbody></table>
     <div style="margin-top:10px">${dmCurve(M.list || [])}</div>
-    <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:12px">${tbl('Pair', s.pair)}${tbl('Year', s.year)}${tbl('Level families', s.fams)}${tbl('Close types', s.types)}${tbl('Side', s.side)}${tbl('Exit', s.why)}${tbl('Higher timeframe', s.h4)}${tbl('Zone touch', s.edge)}</div></div></section>`;
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:12px">${tbl('Pair', s.pair)}${tbl('Year', s.year)}${tbl('Level families', s.fams)}${tbl('Close types', s.types)}${tbl('Side', s.side)}${tbl('Exit', s.why)}${tbl('Setup legs (timeframes)', s.legs)}${tbl('Harmonisation', s.harm)}${tbl('Target level', s.tgtTf)}${tbl('Zone touch', s.edge)}</div></div></section>`;
   const L = (M.list || []).slice(-200).reverse();
   h += `<section class="panel"><div class="hd"><h2>Trades</h2><span class="dim" style="font-size:13px">last ${L.length} of ${(M.list || []).length} · UTC</span><div class="grow"></div><button class="btn" data-dmb="csv">CSV</button></div><div class="bd" style="overflow:auto;max-height:520px">
     <table class="tbl"><thead><tr><th>Entry</th><th>Pair</th><th>Side</th><th class="r">Price</th><th class="r">Stop</th><th class="r">Target</th><th>Levels</th><th>Types</th><th>Exit</th><th class="r">R</th></tr></thead><tbody>
-    ${L.map(t => `<tr><td>${esc(t.entry)}</td><td>${t.pair}</td><td>${t.side}</td><td class="r">${t.px}</td><td class="r">${t.stop}</td><td class="r">${t.tgt}</td><td class="dim" style="font-size:12px">${esc(t.levels.join(' · '))}${t.h4 ? ' · H4' : ''}</td><td>${esc(t.types)}</td><td>${esc(t.why)} <span class="dim">${esc(t.exit)}</span></td><td class="r ${cls(t.R)}">${R(t.R)}</td></tr>`).join('')}</tbody></table></div></section>`;
+    ${L.map(t => `<tr><td>${esc(t.entry)}</td><td>${t.pair}</td><td>${t.side}</td><td class="r">${t.px}</td><td class="r">${t.stop}</td><td class="r">${t.tgt}</td><td class="dim" style="font-size:12px">${esc(t.levels.join(' · '))}</td><td>${esc(t.types)}</td><td>${esc(t.why)} <span class="dim">${esc(t.exit)}</span></td><td class="r ${cls(t.R)}">${R(t.R)}</td></tr>`).join('')}</tbody></table></div></section>`;
   return h;
 }
 
@@ -61,7 +62,7 @@ function dmLevelsPanel() {
   let h = `<section class="panel"><div class="hd"><h2>Levels at a date</h2><span class="dim" style="font-size:13px">what the engine maps, to compare with the course charts</span><div class="grow"></div><button class="btn" data-dmb="check">Check the spec's test cases</button></div>
     <div class="bd" style="display:flex;gap:10px;flex-wrap:wrap;align-items:end">
       <label class="f">Pair<input data-dmlv="pair" value="${esc(q.pair)}" style="width:90px"></label>
-      <label class="f">Timeframe<select data-dmlv="tf">${['H1', 'H4', 'D1'].map(t => `<option${q.tf === t ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="f">Timeframe<select data-dmlv="tf">${['W1', 'D1', 'H4', 'H1', 'M15'].map(t => `<option${q.tf === t ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="f">End of day (UTC)<input type="date" data-dmlv="date" value="${esc(q.date)}"></label>
       <button class="btn primary" data-dmb="levels">Show</button></div>`;
   if (x && x.error) h += `<div class="bd loss">${esc(x.error)}</div>`;
@@ -120,7 +121,7 @@ document.addEventListener('click', async ev => {
     }
     if (a === 'check') { el.disabled = true; D.check = (await api('/duomo/check')).cases; $('#sw-body').innerHTML = dmHtml(); return; }
     if (a === 'csv') {
-      const L = (D.v.res.modes[D.mode] || {}).list || [], k = ['entry', 'exit', 'pair', 'side', 'px', 'xp', 'stop', 'tgt', 'R', 'why', 'bars', 'fams', 'types', 'h4', 'edge', 'st4'];
+      const L = (D.v.res.modes[D.mode] || {}).list || [], k = ['entry', 'exit', 'pair', 'side', 'px', 'xp', 'stop', 'tgt', 'R', 'why', 'bars', 'fams', 'types', 'legs', 'harm', 'harmTfs', 'tgtTf', 'edge', 'st', 'work'];
       const csv = [k.join(',') + ',levels', ...L.map(t => k.map(x => t[x]).join(',') + ',"' + t.levels.join(' | ') + '"')].join('\n');
       const b = document.createElement('a'); b.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); b.download = `duomo_${D.mode}_trades.csv`; b.click(); URL.revokeObjectURL(b.href);
     }

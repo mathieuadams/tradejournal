@@ -48,7 +48,8 @@ FETCH = None                                   # tests: function(pair, y, m) -> 
 DEFAULT = {"pairs": ",".join(PAIRS), "start": "2016-01-01", "split": "2022-01-01", "zz": 2.0, "tol": 0.1, "single": False,
            "macro": "with", "herd": 3.0, "buf": 0.1, "minRR": 1.0, "slip": 0.3, "swingKeep": 8, "majorLife": 1500,
            "sdMove": 2.5, "sdMax": 1.2, "sdLife": 600, "rzMax": 0.6, "rzErr": 1.1, "rzLife": 800, "noRzSwing": True,
-           "maxHold": 240, "families": "swing,darvas,sd,rz,ema"}
+           "maxHold": 240, "families": "swing,darvas,sd,rz,ema", "tfs": "W1,D1,H4,H1", "work": "H1", "structTf": "H4",
+           "veto": True, "tgtHigher": True}
 
 
 def pip(pair):
@@ -146,6 +147,85 @@ def bars(pair, start="2016-01-01"):
     return out
 
 
+FETCH1 = None                                  # tests: function(pair, day) -> [[t, o, h, l, c, v]] 1-minute rows
+
+
+def _fetch_m1(pair, day):
+    """One day of Dukascopy 1-minute BID candles (the day file starts 00:00 UTC). [] for none, None on failure."""
+    if FETCH1:
+        return FETCH1(pair, day)
+    u = f"https://datafeed.dukascopy.com/datafeed/{pair}/{day.year}/{day.month - 1:02d}/{day.day:02d}/BID_candles_min_1.bi5"
+    for k in range(4):
+        try:
+            b = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=40).read()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return []
+            time.sleep(1 + 2 * k)
+        except Exception:
+            time.sleep(1 + 2 * k)
+    else:
+        return None
+    if not b:
+        return []
+    raw = lzma.decompress(b)
+    div = 1e3 if pair.endswith("JPY") else 1e5
+    t0 = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
+    out = []
+    for i in range(0, len(raw) - 23, 24):
+        t, o, c, lo, hi, v = struct.unpack(">iiiiif", raw[i:i + 24])
+        if v > 0:
+            out.append([t0 + t, o / div, hi / div, lo / div, c / div, round(v, 2)])
+    return out
+
+
+def _m15_of(rows):
+    out = []
+    for r in rows:
+        k = r[0] - r[0] % 900
+        if out and out[-1][0] == k:
+            o = out[-1]
+            o[2] = max(o[2], r[2]); o[3] = min(o[3], r[3]); o[4] = r[4]; o[5] = round(o[5] + r[5], 2)
+        else:
+            out.append([k, r[1], r[2], r[3], r[4], r[5]])
+    return out
+
+
+def update15(pair, months, prog, deadline):
+    """15-minute candles for the months asked (built from the minute files, one month a stored file). True when done."""
+    have = set(store.get_json(f"duomo/m15/{pair}/_have") or [])
+    today = now_ny().date()
+    cur = f"{today.year:04d}-{today.month:02d}"
+    todo = [m for m in months if m not in have and m <= cur]
+    for ym in todo:
+        if time.time() > deadline:
+            return False
+        y, m = int(ym[:4]), int(ym[5:7])
+        d, days = date(y, m, 1), []
+        while d.month == m and d <= today:
+            if d.weekday() != 5:                           # no Saturday session
+                days.append(d)
+            d += timedelta(days=1)
+        with ThreadPoolExecutor(12) as ex:
+            got = list(ex.map(lambda x: _fetch_m1(pair, x), days))
+        if any(g is None for g in got):
+            continue                                       # try again next run
+        rows = _m15_of([r for g in got for r in g])
+        store.put_json(f"duomo/m15/{pair}/{ym}", rows)
+        if ym != cur:
+            have.add(ym)
+            store.put_json(f"duomo/m15/{pair}/_have", sorted(have))
+        prog(f"{pair}: 15-minute candles {ym}…")
+    return True
+
+
+def bars15(pair, months):
+    with ThreadPoolExecutor(8) as ex:
+        parts = list(ex.map(lambda k: store.get_json(f"duomo/m15/{pair}/{k}") or [], months))
+    return sorted((r for p_ in parts for r in p_ if r[1] > 0), key=lambda r: r[0])
+
+
 def _ny_hour(t):
     """Hours since the forex day began (17:00 New York) — DST approximated by the US rule."""
     d = datetime.fromtimestamp(t, timezone.utc)
@@ -154,22 +234,6 @@ def _ny_hour(t):
     dst1 = datetime(y, 11, 1 + (6 - datetime(y, 11, 1).weekday()) % 7, 6, tzinfo=timezone.utc)
     off = 4 if dst0 <= d < dst1 else 5
     return (d.hour - off - 17) % 24
-
-
-def h4(b):
-    """H4 candles from H1 (blocks of 4 hours from 17:00 New York); each carries the index of its last H1 candle."""
-    out, cur = [], None
-    for i, r in enumerate(b):
-        blk = (r[0] - _ny_hour(r[0]) % 4 * 3600) // 3600
-        if cur and cur[0] == blk and r[0] - cur[7] <= 3 * 3600:
-            cur[2], cur[3], cur[4], cur[5], cur[6], cur[7], cur[8] = max(cur[2], r[2]), min(cur[3], r[3]), r[4], cur[5] + r[5], cur[6], r[0], i
-        else:
-            if cur:
-                out.append(cur)
-            cur = [blk, r[1], r[2], r[3], r[4], r[5], r[0], r[0], i]       # blk, o, h, l, c, v, t0, tlast, last H1 index
-    if cur:
-        out.append(cur)
-    return [[c[6], c[1], c[2], c[3], c[4], c[5], c[8]] for c in out]   # t, o, h, l, c, v, last H1 index
 
 
 # ---------------------------------------------------------------- indicators
@@ -433,6 +497,7 @@ class Levels:
             out.append({"fam": "ema", "kind": "line", "lo": e, "hi": e, "src": frozenset([("e", 0)]), "strength": 1.0, "name": f"ema13 {e:.5g}"})
         for L in out:
             L["src"] = frozenset((self.tag,) + x for x in L["src"])
+            L["tf"] = self.tag
         return out
 
 
@@ -476,70 +541,179 @@ def _independent(a, b_, P):
     return True
 
 
-# ---------------------------------------------------------------- one pair
+# ---------------------------------------------------------------- timeframes (spec 0.8)
 
-def run_pair(pair, b, P, prog=lambda m: None):
+TF_SEC = {"M15": 900, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800}
+TF_ORDER = ["W1", "D1", "H4", "H1", "M15"]                 # high -> low
+
+
+def fx_bucket(t, tf):
+    """Start of the forex candle holding t: days start 17:00 New York, H4 = 17-21-01-05-09-13, weeks Sunday 17:00."""
+    if tf in ("M15", "H1"):
+        return t - t % TF_SEC[tf]
+    nh = _ny_hour(t)
+    day0 = t - t % 3600 - nh * 3600
+    if tf == "H4":
+        return day0 + nh // 4 * 4 * 3600
+    if tf == "D1":
+        return day0
+    wd = datetime.fromtimestamp(day0, timezone.utc).weekday()   # 21-22 UTC: same date as 17:00 New York
+    return day0 - ((wd - 6) % 7) * 86400
+
+
+def agg(rows, tf, base_sec):
+    """Candles of `tf` from finer rows: [t, o, h, l, c, v]; ends[k] = the end of its last constituent (when it closes)."""
+    out, ends = [], []
+    for r in rows:
+        k = fx_bucket(r[0], tf)
+        if out and out[-1][0] == k:
+            o = out[-1]
+            o[2] = max(o[2], r[2]); o[3] = min(o[3], r[3]); o[4] = r[4]; o[5] += r[5]
+            ends[-1] = r[0] + base_sec
+        else:
+            out.append([k, r[1], r[2], r[3], r[4], r[5]])
+            ends.append(r[0] + base_sec)
+    return out, ends
+
+
+class TF:
+    """One timeframe of the ladder: its candles, ATR, levels (built on its own data, spec 5.x), structure, EMA."""
+
+    def __init__(self, name, rows, ends, P, fam):
+        self.name, self.b, self.end, self.sec = name, rows, ends, TF_SEC[name]
+        self.A = atr(rows)
+        self.L = Levels(rows, self.A, P, fam, name)
+        self.st = structure_series(self.L.piv, len(rows))
+        self.nxt = 0                                       # the next candle to close, during the run
+
+
+def ladder(P):
+    tfs = [x.strip().upper() for x in str(P["tfs"]).split(",") if x.strip()]
+    work = str(P["work"]).upper()
+    if work not in TF_SEC or any(x not in TF_SEC for x in tfs):
+        raise BadRequest("Timeframes: W1, D1, H4, H1, M15.")
+    if work not in tfs:
+        tfs.append(work)
+    tfs = sorted(set(tfs), key=TF_ORDER.index)
+    higher = [x for x in tfs if TF_ORDER.index(x) < TF_ORDER.index(work)]
+    return tfs, work, higher
+
+
+def build(P, h1, m15=None):
+    """The ladder's TF objects. Hourly and up from H1 rows (long history), M15 from its own rows."""
+    tfs, work, higher = ladder(P)
     fam = set(x.strip() for x in str(P["families"]).split(",") if x.strip())
-    A = atr(b)
-    L1 = Levels(b, A, P, fam)
-    b4 = h4(b)
-    A4 = atr(b4)
-    L4 = Levels(b4, A4, P, fam, "h4")
-    h4_at = {r[6]: k for k, r in enumerate(b4)}             # H1 index -> the H4 candle closing with it
-    h4_last = [r[6] for r in b4]
-    st4s = structure_series(L4.piv, len(b4))
+    out = {}
+    for name in higher + [work]:
+        if name == "M15":
+            rows = m15 or []
+            ends = [r[0] + 900 for r in rows]
+        elif name == "H1":
+            rows, ends = [list(r) for r in h1], [r[0] + 3600 for r in h1]
+        else:
+            rows, ends = agg(h1, name, 3600)
+        out[name] = TF(name, rows, ends, P, fam)
+    return out, work, higher
+
+
+def _conf_item(d, t, L, e, tfo, k):
+    """A confirmation waiting for its partner: pending until broken (a close past its setup candle's wick), completed
+    (price ran 1 ATR of its timeframe its way) or past the end of its timeframe's next candle (spec 1.9-1.10)."""
+    r = tfo.b[k]
+    return {"d": d, "type": t, "L": L, "edge": e, "tf": tfo.name, "k": k, "hi": r[2], "lo": r[3], "close": r[4],
+            "atr": tfo.A[k] or 1e-9, "t": r[0], "exp": tfo.end[k] + tfo.sec, "state": "pending"}
+
+
+def _update_pending(items, c, h, l, e_end):
+    for x in items:
+        if x["state"] != "pending":
+            continue
+        if (x["d"] > 0 and c < x["lo"]) or (x["d"] < 0 and c > x["hi"]):
+            x["state"] = "broken"
+        elif (x["d"] > 0 and h >= x["close"] + x["atr"]) or (x["d"] < 0 and l <= x["close"] - x["atr"]):
+            x["state"] = "completed"
+        elif e_end > x["exp"]:
+            x["state"] = "expired"
+    return [x for x in items if x["state"] == "pending"]
+
+
+def run_pair(pair, h1, P, m15=None, prog=lambda m: None):
+    """The Duomo engine on one pair through the timeframe ladder. Entries on the working timeframe's closes; higher
+    timeframes close in their own time and dominate: a pending higher confirmation the other way vetoes (0.8), a pending
+    one the same way can be a setup's second leg (1.9) and counts toward harmonisation."""
+    T_, work, higher = build(P, h1, m15)
+    W_ = T_[work]
+    b, A, L1 = W_.b, W_.A, W_.L
     pp = pip(pair)
     cost_px = (SPREAD.get(pair, 1.5) + P["slip"]) * pp
-    trades, pending, h4pend = [], [], []
-    pos = None
-    start_i = next((i for i, r in enumerate(b) if datetime.fromtimestamp(r[0], timezone.utc).strftime("%Y-%m-%d") >= P["start"]), 0)
-    T = P.get("_trace")                                   # inspector: {"i0", "i1", "ev": {i: {...}}}
+    struct_tf = P.get("structTf") or (higher[-1] if higher else work)
+    if struct_tf not in T_:
+        struct_tf = higher[-1] if higher else work
+    max_hold = max(1, int(P["maxHold"] * 3600 / W_.sec))
+    trades, pend, pos = [], [], None
+    T = P.get("_trace")
+    st_s = P["start"]
+    start_i = next((i for i, r in enumerate(b) if datetime.fromtimestamp(r[0], timezone.utc).strftime("%Y-%m-%d") >= st_s), len(b))
+    for name in higher:                                    # skip the higher candles that closed before the start
+        H = T_[name]
+        e0 = W_.end[max(0, start_i - 1)] if b else 0
+        while H.nxt < len(H.b) and H.end[H.nxt] <= e0:
+            H.nxt += 1
     for i in range(max(30, start_i), len(b)):
         a = A[i] or 1e-9
         tol = P["tol"] * a
+        e_i = W_.end[i]
+        o_, h_, l_, c_ = b[i][1], b[i][2], b[i][3], b[i][4]
         lv = L1.at(i)
         conf = confirmations(b, i, lv, tol)
-        tr = None
-        if T and T["i0"] <= i <= T["i1"]:
-            tr = T["ev"].setdefault(i, {"conf": [_cj(x) for x in conf], "dec": [], "h4": [], "atr": a})
-            T["lv"][i] = [(L["fam"], L["lo"], L["hi"], L["name"]) for L in lv]
-        # count retests of S/D zones
-        for L in lv:
-            if L["fam"] == "sd" and b[i][3] <= L["hi"] and b[i][2] >= L["lo"]:
+        for L in lv:                                       # retests of the working S/D zones
+            if L["fam"] == "sd" and l_ <= L["hi"] and h_ >= L["lo"]:
                 L1.sd_touch[L["sd"]] = L1.sd_touch.get(L["sd"], 0) + (0 if L1.sd_touch.get(("last", L["sd"])) == i - 1 else 1)
                 L1.sd_touch[("last", L["sd"])] = i
-        # H4 confirmations at H4 closes
-        k4 = h4_at.get(i)
-        if k4 is not None and k4 > 2:
-            lv4 = L4.at(k4)
-            for L in lv4:                                 # retests of the H4 supply / demand zones
-                if L["fam"] == "sd" and b4[k4][3] <= L["hi"] and b4[k4][2] >= L["lo"]:
-                    L4.sd_touch[L["sd"]] = L4.sd_touch.get(L["sd"], 0) + (0 if L4.sd_touch.get(("last", L["sd"])) == k4 - 1 else 1)
-                    L4.sd_touch[("last", L["sd"])] = k4
-            if T is not None:
-                T.setdefault("lv4", {})[k4] = [(L["fam"], L["lo"], L["hi"], L["name"]) for L in lv4]
-            c4 = confirmations(b4, k4, lv4, P["tol"] * (A4[k4] or 1e-9))
-            h4pend = [(d, t, L, e, i, b4[k4][2], b4[k4][3]) for (d, t, L, e) in c4] + [x for x in h4pend if i - x[4] < 4]
-            if tr is not None:
-                tr["h4"] = [_cj(x) for x in c4]
-        h4pend = [x for x in h4pend if i - x[4] < 4 and not _broken(x, b[i][4])]
+        pend = _update_pending(pend, c_, h_, l_, e_i)
+        tr = None
+        if T and T["i0"] <= i <= T["i1"]:
+            tr = T["ev"].setdefault(i, {"conf": [_cj(x) for x in conf], "dec": [], "atr": a, "tf": work})
+            T["lv"].setdefault(work, {})[i] = [(L["fam"], L["lo"], L["hi"], L["name"]) for L in lv]
+        # the higher timeframes that close with this candle (several can close together: the larger one first)
+        htf_lv = {}
+        for name in higher:
+            H = T_[name]
+            while H.nxt < len(H.b) and H.end[H.nxt] <= e_i:
+                k = H.nxt
+                H.nxt += 1
+                if k < 3:
+                    continue
+                lvk = H.L.at(k)
+                for L in lvk:
+                    if L["fam"] == "sd" and H.b[k][3] <= L["hi"] and H.b[k][2] >= L["lo"]:
+                        H.L.sd_touch[L["sd"]] = H.L.sd_touch.get(L["sd"], 0) + (0 if H.L.sd_touch.get(("last", L["sd"])) == k - 1 else 1)
+                        H.L.sd_touch[("last", L["sd"])] = k
+                ck = confirmations(H.b, k, lvk, P["tol"] * (H.A[k] or 1e-9))
+                pend += [_conf_item(d, t, L, e, H, k) for (d, t, L, e) in ck]
+                if T and T.get("tw0", 0) <= H.b[k][0] < T.get("tw1", 0):
+                    T["hev"].append({"t": H.b[k][0], "tf": name, "atr": H.A[k], "conf": [_cj(x) for x in ck]})
+                    T["lv"].setdefault(name, {})[k] = [(L["fam"], L["lo"], L["hi"], L["name"]) for L in lvk]
+            kc = H.nxt                                     # levels of the candle now forming (built on the closed ones)
+            htf_lv[name] = H.L.at(min(kc, len(H.b) - 1)) if H.b else []
         # manage the open position first
         if pos:
-            done = _manage(pos, b, i, lv, conf, L1, tol, P)
+            done = _manage(pos, b, i, lv, conf, L1, tol, P, max_hold)
             if done:
                 trades.append(done)
                 pos = None
+        mine_now = [_conf_item(d, t, L, e, W_, i) for (d, t, L, e) in conf]
         if pos or i + 1 >= len(b):
             if tr is not None and conf:
                 tr["dec"].append({"why": "already in a trade" if pos else "last candle"})
-            pending = [(d, t, L, e, i, b[i][2], b[i][3]) for (d, t, L, e) in conf]
+            pend += mine_now
             continue
-        # setups: doubles from this candle, the previous one, and H4
-        cand = [(d, t, L, e, i, b[i][2], b[i][3]) for (d, t, L, e) in conf]
-        pool = cand + [x for x in pending if not _broken(x, b[i][4])] + [x + ("h4",) for x in h4pend]
+        live_h = [x for x in pend if x["tf"] != work]
+        if tr is not None:
+            tr["pend"] = [{"tf": x["tf"], "side": "long" if x["d"] > 0 else "short", "type": x["type"], "name": x["L"]["name"], "t": x["t"]} for x in live_h]
         best = None
         for d in (1, -1):
-            mine = [x for x in cand if x[0] == d]
+            mine = [x for x in mine_now if x["d"] == d]
             if not mine:
                 continue
             side = "long" if d > 0 else "short"
@@ -547,13 +721,14 @@ def run_pair(pair, b, P, prog=lambda m: None):
             def no(why, **kw):
                 if tr is not None:
                     tr["dec"].append({"side": side, "why": why, **kw})
-            others = [x for x in pool if x[0] == d]
+            pool = [x for x in mine_now + pend if x["d"] == d]
             pair_ = None
             for x in mine:
-                for y in others:
+                # prefer a higher-timeframe partner (the stronger double), then the working timeframe
+                for y in sorted(pool, key=lambda y: TF_ORDER.index(y["tf"])):
                     if y is x:
                         continue
-                    if _independent(x[2], y[2], P):
+                    if _independent(x["L"], y["L"], P):
                         pair_ = (x, y)
                         break
                 if pair_:
@@ -562,47 +737,58 @@ def run_pair(pair, b, P, prog=lambda m: None):
                 no("single confirmation only (no independent second level)")
                 continue
             setup = pair_ or (mine[0],)
-            sj = [_sj(x, b) for x in setup]
-            if any(x[0] == -d for x in h4pend):
-                no("H4 confirmation the other way", setup=sj)
-                continue                                  # the higher timeframe points the other way
-            k4n = bisect.bisect_right(h4_last, i) - 1         # the last H4 candle closed by now
-            st4 = st4s[k4n] if k4n >= 0 else "mixed"
-            if P["macro"] == "with" and st4 != ("bull" if d > 0 else "bear"):
-                no(f"H4 structure is {st4}", setup=sj)
+            sj = [_sj(x) for x in setup]
+            against = [x for x in live_h if x["d"] == -d]
+            if against and P["veto"]:
+                top = min(against, key=lambda x: TF_ORDER.index(x["tf"]))
+                no(f"{top['tf']} confirmation the other way is still pending (higher timeframe dominant)", setup=sj)
+                continue
+            S = T_[struct_tf]
+            ks = (S.nxt - 1) if struct_tf != work else i
+            st = S.st[ks] if 0 <= ks < len(S.st) else "mixed"
+            if P["macro"] == "with" and st != ("bull" if d > 0 else "bear"):
+                no(f"{struct_tf} structure is {st}", setup=sj)
                 continue
             if max(b[j][2] - b[j][3] for j in range(i - 2, i + 1)) > P["herd"] * a:
                 no("herd candle in the last 3", setup=sj)
-                continue                                  # herd candle in the last 3
-            lows = [x[6] for x in setup if len(x) < 8] + [b[i][3]]
-            highs = [x[5] for x in setup if len(x) < 8] + [b[i][2]]
+                continue
+            lows = [x["lo"] for x in setup if x["tf"] == work] + [l_]
+            highs = [x["hi"] for x in setup if x["tf"] == work] + [h_]
             stop = (min(lows) - P["buf"] * a) if d > 0 else (max(highs) + P["buf"] * a)
             entry = b[i + 1][1]
             risk = (entry - stop) * d
             if risk <= 0.2 * a:
                 no("stop too close (< 0.2 ATR)", setup=sj, stop=stop, entry=entry)
                 continue
-            tgt = _next_level(lv, entry, d, 0.5 * a)
+            tl = list(lv)
+            if P["tgtHigher"]:
+                for name in higher:
+                    tl += htf_lv.get(name, [])
+            tgt, tgt_tf = _next_level2(tl, entry, d, 0.5 * a)
             if tgt is None or (tgt - entry) * d < P["minRR"] * risk:
                 no("no target" if tgt is None else f"reward {((tgt - entry) * d / risk):.2f} R < {P['minRR']}", setup=sj, stop=stop, entry=entry, tgt=tgt)
                 continue
-            best = {"d": d, "setup": setup, "stop": stop, "entry": entry, "risk": risk, "tgt": tgt, "st4": st4}
+            harm = sorted({x["tf"] for x in live_h if x["d"] == d}, key=TF_ORDER.index)
+            best = {"d": d, "setup": setup, "stop": stop, "entry": entry, "risk": risk, "tgt": tgt, "st": st, "harm": harm, "tgt_tf": tgt_tf}
             if tr is not None:
-                tr["dec"].append({"side": side, "why": "TAKEN", "setup": sj, "stop": stop, "entry": entry, "tgt": tgt, "st4": st4})
+                tr["dec"].append({"side": side, "why": "TAKEN", "setup": sj, "stop": stop, "entry": entry, "tgt": tgt, "st": f"{struct_tf} {st}",
+                                  "harm": harm, "tgtTf": tgt_tf})
             break
-        pending = [(d, t, L, e, i, b[i][2], b[i][3]) for (d, t, L, e) in conf]
+        pend += mine_now
         if best:
             d = best["d"]
-            fams = sorted({x[2]["fam"] for x in best["setup"]})
-            types = "+".join(str(x[1]) for x in best["setup"])
+            setup = best["setup"]
+            pend = [x for x in pend if x not in setup]     # a confirmation is used once
             pos = {"pair": pair, "d": d, "i": i + 1, "entry": best["entry"], "stop": best["stop"], "stop0": best["stop"], "risk": best["risk"],
-                   "tgt": best["tgt"], "tgt0": best["tgt"], "cost": cost_px / best["risk"], "fams": "+".join(fams), "types": types,
-                   "h4": any(len(x) == 8 for x in best["setup"]), "edge": all(x[3] for x in best["setup"]), "st4": best["st4"],
-                   "levels": [x[2]["name"] for x in best["setup"]], "mode": P.get("_mode", "fixed"), "scaled": 0.0}
+                   "tgt": best["tgt"], "tgt0": best["tgt"], "cost": cost_px / best["risk"], "fams": "+".join(sorted({x["L"]["fam"] for x in setup})),
+                   "types": "+".join(str(x["type"]) for x in setup), "legs": "+".join(x["tf"] for x in setup),
+                   "harm": len(best["harm"]), "harmTfs": ",".join(best["harm"]), "tgtTf": best["tgt_tf"],
+                   "edge": all(x["edge"] for x in setup), "st": best["st"], "levels": [f"{x['tf']} {x['L']['name']}" for x in setup],
+                   "mode": P.get("_mode", "fixed"), "scaled": 0.0, "work": work}
     if pos:
         r = (b[-1][4] - pos["entry"]) * pos["d"] / pos["risk"]
         trades.append(_close(pos, b, len(b) - 1, b[-1][4], "open", r))
-    return trades, L1, L4, b4
+    return trades, T_, work, higher
 
 
 def _cj(x):
@@ -610,27 +796,23 @@ def _cj(x):
     return {"side": "long" if d > 0 else "short", "type": t, "fam": L["fam"], "lo": L["lo"], "hi": L["hi"], "name": L["name"], "edge": bool(e)}
 
 
-def _sj(x, b):
-    """A setup leg for the inspector: which confirmation, on which candle (H1 index, or the H4 candle)."""
-    return {"side": "long" if x[0] > 0 else "short", "type": x[1], "fam": x[2]["fam"], "name": x[2]["name"], "lo": x[2]["lo"], "hi": x[2]["hi"],
-            "i": x[4], "tf": "H4" if len(x) == 8 else "H1", "wickHi": x[5], "wickLo": x[6]}
-
-
-def _broken(x, close):
-    """A pending confirmation is broken when a candle closes through its setup candle's wick."""
-    d, hi, lo = x[0], x[5], x[6]
-    return (d > 0 and close < lo) or (d < 0 and close > hi)
+def _sj(x):
+    """A setup leg for the inspector: which confirmation, on which timeframe's candle."""
+    return {"side": "long" if x["d"] > 0 else "short", "type": x["type"], "fam": x["L"]["fam"], "name": x["L"]["name"], "lo": x["L"]["lo"],
+            "hi": x["L"]["hi"], "t": x["t"], "tf": x["tf"], "wickHi": x["hi"], "wickLo": x["lo"]}
 
 
 def _next_level(lv, px, d, gap):
-    cands = []
+    return _next_level2(lv, px, d, gap)[0]
+
+
+def _next_level2(lv, px, d, gap):
+    best, tf = None, None
     for L in lv:
         edge = L["lo"] if d > 0 else L["hi"]
-        if (edge - px) * d >= gap:
-            cands.append(edge)
-    if not cands:
-        return None
-    return min(cands) if d > 0 else max(cands)
+        if (edge - px) * d >= gap and (best is None or (edge - best) * d < 0):
+            best, tf = edge, L.get("tf") or next((s[0] for s in L["src"] if isinstance(s, tuple)), None)
+    return best, tf
 
 
 def _close(pos, b, i, px, why, r=None):
@@ -642,25 +824,24 @@ def _close(pos, b, i, px, why, r=None):
     return {"pair": pos["pair"], "side": "long" if d > 0 else "short", "entry": t0.strftime("%Y-%m-%d %H:%M"),
             "exit": datetime.fromtimestamp(b[i][0], timezone.utc).strftime("%Y-%m-%d %H:%M"), "px": round(pos["entry"], 5), "xp": round(px, 5),
             "stop": round(pos["stop0"], 5), "tgt": round(pos["tgt0"], 5), "R": round(r_total, 3), "why": why, "bars": i - pos["i"],
-            "fams": pos["fams"], "types": pos["types"], "h4": pos["h4"], "edge": pos["edge"], "st4": pos["st4"], "levels": pos["levels"]}
+            "fams": pos["fams"], "types": pos["types"], "legs": pos["legs"], "harm": pos["harm"], "harmTfs": pos["harmTfs"], "tgtTf": pos["tgtTf"],
+            "edge": pos["edge"], "st": pos["st"], "levels": pos["levels"], "work": pos["work"]}
 
 
-def _manage(pos, b, i, lv, conf, L1, tol, P):
+def _manage(pos, b, i, lv, conf, L1, tol, P, max_hold):
     """One candle of the open trade (from its entry candle on). Returns the closed trade or None."""
     if i < pos["i"]:
         return None
     d, o, h, l, c = pos["d"], b[i][1], b[i][2], b[i][3], b[i][4]
-    # stop first (conservative)
-    if (d > 0 and l <= pos["stop"]) or (d < 0 and h >= pos["stop"]):
+    if (d > 0 and l <= pos["stop"]) or (d < 0 and h >= pos["stop"]):          # stop first (conservative)
         px = min(o, pos["stop"]) if d > 0 else max(o, pos["stop"])
         return _close(pos, b, i, px, "stop")
     if pos["mode"] == "fixed":
         if (d > 0 and h >= pos["tgt"]) or (d < 0 and l <= pos["tgt"]):
             return _close(pos, b, i, pos["tgt"], "target")
     else:
-        # context: at the target, a close beyond it -> stop to it, next level; a close back -> exit
         reached = (d > 0 and h >= pos["tgt"]) or (d < 0 and l <= pos["tgt"])
-        if reached:
+        if reached:                                        # a close beyond it -> stop to it, next level; a close back -> exit
             if (c - pos["tgt"]) * d > tol:
                 nxt = _next_level(lv, c, d, 0.5 * (L1.A[i] or 1e-9))
                 pos["stop"] = pos["tgt"] - d * P["buf"] * (L1.A[i] or 1e-9)
@@ -671,8 +852,7 @@ def _manage(pos, b, i, lv, conf, L1, tol, P):
                 return _close(pos, b, i, c, "reversed at level")
         if any(x[0] == -d for x in conf):
             return _close(pos, b, i, c, "opposite confirmation")
-        # structure change on H1: a new pivot against the trade
-        for p in L1.by_c.get(i, []):
+        for p in L1.by_c.get(i, []):                       # structure change on the working timeframe
             prev = p.get("prev")
             if prev is None or i - pos["i"] < 2:
                 continue
@@ -682,7 +862,7 @@ def _manage(pos, b, i, lv, conf, L1, tol, P):
                 return _close(pos, b, i, c, "higher high")
             if not pos["scaled"] and ((d > 0 and p["t"] == "H" and p["px"] < prev) or (d < 0 and p["t"] == "L" and p["px"] > prev)):
                 pos["scaled"], pos["scaled_r"] = 0.5, (c - pos["entry"]) * d / pos["risk"]     # weakness: scale out half
-    if i - pos["i"] >= P["maxHold"]:
+    if i - pos["i"] >= max_hold:
         return _close(pos, b, i, c, "time")
     return None
 
@@ -717,7 +897,9 @@ def summarize(ts, split):
     return {"all": stats(closed), "train": stats([t for t in closed if t["entry"] < split]), "test": stats([t for t in closed if t["entry"] >= split]),
             "pair": group(closed, lambda t: t["pair"]), "year": group(closed, lambda t: t["entry"][:4]), "fams": group(closed, lambda t: t["fams"]),
             "types": group(closed, lambda t: t["types"]), "side": group(closed, lambda t: t["side"]), "why": group(closed, lambda t: t["why"]),
-            "h4": group(closed, lambda t: "with an H4 confirmation" if t["h4"] else "H1 only"),
+            "legs": group(closed, lambda t: t.get("legs", "")),
+            "harm": group(closed, lambda t: f"{t.get('harm', 0)} higher timeframe(s) the same way" + (f" ({t['harmTfs']})" if t.get("harmTfs") else "")),
+            "tgtTf": group(closed, lambda t: f"target on {t.get('tgtTf') or '?'}"),
             "edge": group(closed, lambda t: "at the edge" if t["edge"] else "inside a zone")}
 
 
@@ -743,6 +925,10 @@ def clean(cfg):
     P["pairs"] = ",".join(pairs)
     if P["macro"] not in ("with", "any"):
         P["macro"] = "with"
+    tfs, work, higher = ladder(P)
+    P["tfs"], P["work"] = ",".join(tfs), work
+    if P["structTf"] not in higher + [work]:
+        P["structTf"] = higher[-1] if higher else work
     return P
 
 
@@ -771,14 +957,21 @@ def run_job(sub, prog, deadline):
         if time.time() > deadline - 100:
             store.put_json(_k(sub, "partial"), {"P": P, "done": done})
             return False
+        m15 = None
+        if P["work"] == "M15":
+            ms = _mlist((date.fromisoformat(P["start"]) - timedelta(days=45)).isoformat(), now_ny().date().isoformat())
+            if not update15(p, ms, prog, deadline - 150):
+                store.put_json(_k(sub, "partial"), {"P": P, "done": done})
+                return False
+            m15 = bars15(p, ms)
         prog(f"Backtesting {p}…")
         b = bars(p, "2015-10-01")
-        if len(b) < 500:
+        if len(b) < 500 or (m15 is not None and len(m15) < 2000):
             done[p] = {"fixed": [], "context": [], "error": "no data"}
             continue
         out = {}
         for mode in ("fixed", "context"):
-            ts, _, _, _ = run_pair(p, b, dict(P, _mode=mode))
+            ts, _, _, _ = run_pair(p, b, dict(P, _mode=mode), m15)
             out[mode] = ts
         done[p] = out
         store.put_json(_k(sub, "partial"), {"P": P, "done": done})
@@ -810,43 +1003,31 @@ TESTS = [
 ]
 
 
-def _daily(b):
-    """D1 candles (forex day from 17:00 New York) from H1."""
-    out, cur = [], None
-    for i, r in enumerate(b):
-        day = (r[0] - _ny_hour(r[0]) * 3600) // 86400
-        if cur and cur[0] == day:
-            cur[2], cur[3], cur[4], cur[5], cur[7] = max(cur[2], r[2]), min(cur[3], r[3]), r[4], cur[5] + r[5], i
-        else:
-            if cur:
-                out.append(cur)
-            cur = [day, r[1], r[2], r[3], r[4], r[5], r[0], i]
-    if cur:
-        out.append(cur)
-    return [[c[6], c[1], c[2], c[3], c[4], c[5], c[7]] for c in out]
-
-
 def levels_at(sub, pair, tf, day):
     """The levels the engine has for a pair / timeframe at the end of a day — to compare with the course's charts."""
-    P = store.get_json(_k(sub, "cfg")) or DEFAULT
-    P = clean(P)
+    P = clean(store.get_json(_k(sub, "cfg")) or {})
+    tf = {"H1": "H1", "H4": "H4", "D1": "D1", "W1": "W1", "M15": "M15"}.get(tf, tf)
+    d = date.fromisoformat(day)
     b = bars(pair, "2015-10-01")
     if not b:
         raise BadRequest(f"No {pair} candles yet: run the backtest once (it downloads them).")
-    bb = b if tf == "H1" else h4(b) if tf == "H4" else _daily(b)
-    A = atr(bb)
-    fam = set(P["families"].split(","))
-    L = Levels(bb, A, P, fam)
-    t_end = int(datetime.fromisoformat(day + "T23:59:00+00:00").timestamp())
-    i = bisect.bisect_right([r[0] for r in bb], t_end) - 1
+    m15 = None
+    if tf == "M15":
+        ms = _mlist((d - timedelta(days=40)).isoformat(), day)
+        update15(pair, ms, lambda m: None, time.time() + 20)
+        m15 = bars15(pair, ms)
+    T_, _, _ = build(dict(P, tfs=tf, work=tf), b, m15)
+    X = T_[tf]
+    t_end = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()) + 86400
+    i = bisect.bisect_right(X.end, t_end) - 1
     if i < 50:
         raise BadRequest(f"No {pair} {tf} candles before {day} yet.")
-    lv = L.at(i)
-    px = bb[i][4]
+    lv = X.L.at(i + 1)
+    px = X.b[i][4]
     out = sorted(({"fam": x["fam"], "lo": round(x["lo"], 5), "hi": round(x["hi"], 5), "name": x["name"], "strength": round(x["strength"], 2),
                    "dist": round((x["lo"] - px) / pip(pair), 1)} for x in lv), key=lambda x: -x["lo"])
-    return {"pair": pair, "tf": tf, "date": day, "close": px, "atr": round(A[i] / pip(pair), 1), "levels": out,
-            "candles": [[r[0], r[1], r[2], r[3], r[4]] for r in bb[max(0, i - 150):i + 1]]}
+    return {"pair": pair, "tf": tf, "date": day, "close": px, "atr": round(X.A[i] / pip(pair), 1), "levels": out,
+            "candles": [r[:5] for r in X.b[max(0, i - 150):i + 1]]}
 
 
 def check(sub):
@@ -902,9 +1083,11 @@ def _mlist(a, b):
     return out
 
 
-def inspect(sub, pair, start, end, mode="context"):
-    """Everything the engine saw between two dates, candle by candle: the levels (H1 and H4), the zig zag pivots, the H4
-    structure, every Type 1 / 2 / 3 close, every setup with why it was taken or skipped, and the trades."""
+def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
+    """Everything the engine saw between two dates, candle by candle, on every timeframe of the ladder: the levels each
+    timeframe had (built on its own candles), its zig zag pivots, its structure, its EMA, every Type 1 / 2 / 3 close at
+    its own closes, every working-timeframe setup with why it was taken or skipped (and which higher-timeframe closes
+    were still pending), and the trades."""
     pair = pair.upper()
     if len(pair) != 6 or not pair.isalpha():
         raise BadRequest("Pair: e.g. EURUSD.")
@@ -912,87 +1095,82 @@ def inspect(sub, pair, start, end, mode="context"):
         d0, d1 = date.fromisoformat(start), date.fromisoformat(end)
     except ValueError:
         raise BadRequest("Dates: YYYY-MM-DD.")
-    if d1 < d0 or (d1 - d0).days > 62:
-        raise BadRequest("Pick at most 2 months.")
-    P = clean(store.get_json(_k(sub, "cfg")) or {})
-    warm = d0 - timedelta(days=270)                       # 9 months to build the levels the same way as the backtest
-    tail = d1 + timedelta(days=15)                        # room for the window's last trades to finish
-    months = _mlist(warm.isoformat(), tail.isoformat())
-    _ensure(pair, months)
+    cfg = dict(store.get_json(_k(sub, "cfg")) or {})
+    if tfs:
+        cfg["tfs"] = tfs
+    if work:
+        cfg["work"] = work
+    P = clean(cfg)
+    span_max = 21 if P["work"] == "M15" else 62
+    if d1 < d0 or (d1 - d0).days > span_max:
+        raise BadRequest(f"Pick at most {span_max} days on {P['work']}.")
+    big = "W1" in P["tfs"] or "D1" in P["tfs"]
+    warm_h = d0 - timedelta(days=1100 if "W1" in P["tfs"] else 450 if big else 270)
+    warm_w = d0 - timedelta(days=40 if P["work"] == "M15" else 270)
+    tail = d1 + timedelta(days=10)
+    hm = _mlist(warm_h.isoformat(), tail.isoformat())
+    _ensure(pair, hm)
     with ThreadPoolExecutor(8) as ex:
-        parts = list(ex.map(lambda k: store.get_json(f"duomo/h1/{pair}/{k}") or [], months))
-    b = sorted((r for p_ in parts for r in p_ if r[1] > 0), key=lambda r: r[0])
+        parts = list(ex.map(lambda k: store.get_json(f"duomo/h1/{pair}/{k}") or [], hm))
+    t_tail = int(datetime(tail.year, tail.month, tail.day, tzinfo=timezone.utc).timestamp())
+    h1 = sorted((r for p_ in parts for r in p_ if r[1] > 0 and r[0] < t_tail), key=lambda r: r[0])
+    m15 = None
+    if P["work"] == "M15":
+        ms = _mlist(warm_w.isoformat(), tail.isoformat())
+        update15(pair, ms, lambda m: None, time.time() + 22)
+        m15 = [r for r in bars15(pair, ms) if r[0] < t_tail]
     t0 = int(datetime(d0.year, d0.month, d0.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(d1.year, d1.month, d1.day, tzinfo=timezone.utc).timestamp()) + 86400
-    t_tail = int(datetime(tail.year, tail.month, tail.day, tzinfo=timezone.utc).timestamp())
-    b = [r for r in b if r[0] < t_tail]
-    ts = [r[0] for r in b]
+    wb = m15 if P["work"] == "M15" else (h1 if P["work"] == "H1" else agg(h1, P["work"], 3600)[0])
+    ts = [r[0] for r in wb]
     i0, i1 = bisect.bisect_left(ts, t0), bisect.bisect_left(ts, t1) - 1
-    if i1 < i0 or i0 < 300:
+    if i1 < i0 or i0 < 100:
         raise BadRequest(f"Not enough {pair} candles around {start} (data starts {FROM}).")
-    T = {"i0": i0, "i1": i1, "ev": {}, "lv": {}}
-    trades, L1, L4, b4 = run_pair(pair, b, dict(P, _mode=mode if mode in ("fixed", "context") else "context", _trace=T, start=warm.isoformat()))
-    # level spans: one per level, from the first to the last candle it was in use
-    spans = {}
-    for i in range(i0, i1 + 1):
-        for fam, lo, hi, name in T["lv"].get(i, []):
-            if fam == "ema":
+    T = {"i0": i0, "i1": i1, "ev": {}, "lv": {}, "hev": [], "tw0": 0, "tw1": t1}       # every higher close since the warm-up start
+    trades, T_, wk, higher = run_pair(pair, h1, dict(P, _mode=mode if mode in ("fixed", "context") else "context", _trace=T, start=warm_w.isoformat()), m15)
+    out_tf = {}
+    show0 = {name: (t0 if name == wk else t0 - max(8 * 86400, 30 * X.sec)) for name, X in T_.items()}   # higher charts: some context before
+    for name, X in T_.items():
+        k0 = bisect.bisect_left([r[0] for r in X.b], show0[name])
+        k1 = bisect.bisect_left([r[0] for r in X.b], t1) - 1
+        spans = {}
+        for k in sorted(T["lv"].get(name, {})):
+            if not (k0 - 2 <= k <= k1 + 1):
                 continue
-            key = ("H1", fam, round(lo, 6), round(hi, 6))
-            sp = spans.get(key)
-            if sp and sp["i1"] >= i - 1:
-                sp["i1"] = i
-            else:
-                spans[key] = sp = {"tf": "H1", "fam": fam, "lo": lo, "hi": hi, "name": name, "i0": i, "i1": i, "seg": spans.get(key, {}).get("seg", [])}
-                sp["seg"].append([i, i])
-            sp["seg"][-1][1] = i
-    k0 = bisect.bisect_left([r[0] for r in b4], t0)
-    k1 = bisect.bisect_left([r[0] for r in b4], t1) - 1
-    h4end = lambda k: b4[k][0] + 4 * 3600
-    for k in range(k0, k1 + 1):
-        for fam_, lo_, hi_, nm_ in T.get("lv4", {}).get(k, []):
-            L = {"fam": fam_, "lo": lo_, "hi": hi_, "name": nm_}
-            if L["fam"] == "ema":
-                continue
-            key = ("H4", L["fam"], round(L["lo"], 6), round(L["hi"], 6))
-            sp = spans.get(key)
-            if sp and sp["i1"] >= k - 1:
-                sp["i1"] = k
-                sp["seg"][-1][1] = k
-            elif sp:
-                sp["i1"] = k
-                sp["seg"].append([k, k])
-            else:
-                spans[key] = {"tf": "H4", "fam": L["fam"], "lo": L["lo"], "hi": L["hi"], "name": L["name"], "i0": k, "i1": k, "seg": [[k, k]]}
-    lv = []
-    for sp in spans.values():
-        for a_, z_ in sp["seg"]:
-            if sp["tf"] == "H1":
-                ta, tz = b[a_][0], b[z_][0] + 3600
-            else:
-                ta, tz = b4[a_][0], h4end(z_)
-            lv.append({"tf": sp["tf"], "fam": sp["fam"], "lo": round(sp["lo"], 6), "hi": round(sp["hi"], 6), "name": sp["name"], "t0": ta, "t1": tz})
-    piv = [{"tf": "H1", "t": b[p_["i"]][0], "tc": b[p_["c"]][0], "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
-           for p_ in L1.piv if i0 - 200 <= p_["i"] <= i1]
-    piv += [{"tf": "H4", "t": b4[p_["i"]][0], "tc": h4end(p_["c"]) - 3600, "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
-            for p_ in L4.piv if k0 - 60 <= p_["i"] <= k1]
-    st4 = structure_series(L4.piv, len(b4))
-    struct = [[b4[k][0], st4[k]] for k in range(max(0, k0), min(len(b4), k1 + 1))]
+            for fam, lo, hi, nm in T["lv"][name][k]:
+                if fam == "ema":
+                    continue
+                key = (fam, round(lo, 6), round(hi, 6))
+                sp = spans.get(key)
+                if sp and sp["k1"] >= k - 1:
+                    sp["k1"] = k
+                    sp["seg"][-1][1] = k
+                elif sp:
+                    sp["k1"] = k
+                    sp["seg"].append([k, k])
+                else:
+                    spans[key] = {"fam": fam, "lo": lo, "hi": hi, "name": nm, "k1": k, "seg": [[k, k]]}
+        lv = [{"tf": name, "fam": sp["fam"], "lo": round(sp["lo"], 6), "hi": round(sp["hi"], 6), "name": sp["name"], "t0": X.b[a_][0], "t1": X.end[z_]}
+              for sp in spans.values() for a_, z_ in sp["seg"]]
+        piv = [{"tf": name, "t": X.b[p_["i"]][0], "tc": X.end[p_["c"]], "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
+               for p_ in X.L.piv if X.b[p_["i"]][0] >= t0 - 40 * X.sec and X.b[p_["i"]][0] < t1]
+        struct_ = [[X.b[k][0], X.st[k]] for k in range(max(0, k0 - 2), min(len(X.b), k1 + 1))]
+        ema_ = [[X.b[k][0], round(X.L.ema[k - 1], 6)] for k in range(max(1, k0 - 2), min(len(X.b), k1 + 1))] if X.L.ema else []
+        out_tf[name] = {"levels": lv, "pivots": piv, "struct": struct_, "ema": ema_, "sec": X.sec}
     ev = []
     for i in range(i0, i1 + 1):
         e = T["ev"].get(i)
-        if e and (e["conf"] or e["h4"] or e["dec"]):
-            for x in e["dec"]:
-                for leg in x.get("setup", []):
-                    leg["t"] = b[leg.pop("i")][0]
-            ev.append({"t": b[i][0], "atr": round(e["atr"], 6), "conf": e["conf"], "h4": e["h4"], "dec": e["dec"]})
+        if e and (e["conf"] or e["dec"]):
+            ev.append({"t": wb[i][0], "tf": wk, "atr": round(e["atr"], 6), "conf": e["conf"], "dec": e["dec"], "pend": e.get("pend", [])})
+    for e in T["hev"]:
+        if e["conf"] and e["t"] >= show0.get(e["tf"], t0):
+            ev.append({"t": e["t"], "tf": e["tf"], "atr": round(e["atr"], 6), "conf": e["conf"], "dec": [], "pend": []})
+    ev.sort(key=lambda e: (e["t"], TF_ORDER.index(e["tf"])))
     tr = []
     for t in trades:
         te = int(datetime.strptime(t["entry"], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
         tx = int(datetime.strptime(t["exit"], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
         if tx >= t0 and te < t1:
             tr.append({**t, "te": te, "tx": tx})
-    ema1 = [[b[i][0], round(L1.ema[i - 1], 6)] for i in range(max(1, i0), i1 + 1)] if L1.ema else []
-    ema4 = [[b4[k][0], round(L4.ema[k - 1], 6)] for k in range(max(1, k0), k1 + 1)] if L4.ema else []
-    return {"pair": pair, "from": start, "to": end, "mode": mode, "P": P, "levels": lv, "ema": {"H1": ema1, "H4": ema4}, "pivots": piv, "struct": struct, "events": ev, "trades": tr,
-            "notes": [f"Levels built from {warm.isoformat()} (9 months before the window), as in the backtest."]}
+    return {"pair": pair, "from": start, "to": end, "mode": mode, "P": P, "work": wk, "higher": higher, "tfs": out_tf, "events": ev, "trades": tr,
+            "notes": [f"{wk} levels from {warm_w.isoformat()}, higher timeframes from {warm_h.isoformat()}; each timeframe on its own candles."]}

@@ -69,7 +69,8 @@ export class Chart {
   setDrawings(list) { this.drawings = list; if (this.sel && !list.includes(this.sel)) this.sel = null; this.req(); }
   setOrderLines(list) { this.orderLines = list; this.req(); }
   setFlow(f) { this.flow = f; this.req(); }
-  setDuomo(d) { this.duomo = d; this.req(); }   // {d: the journal's /duomo/inspect answer, o: toggles} — Duomo Method overlay   // {walls: [{t0, t1, call, put, flip}], bubbles: [{t, call, prem}], big} — options flow overlay
+  setDuomo(d) { this.duomo = d; this.req(); }   // {v: one timeframe's view of the journal's /duomo/inspect answer, o: toggles}
+  setSync(t) { if (this.syncT !== t) { this.syncT = t; this.req(); } }   // {walls: [{t0, t1, call, put, flip}], bubbles: [{t, call, prem}], big} — options flow overlay
   setTool(t) { this.tool = t; this.pending = null; this.cv.style.cursor = t === 'cursor' ? 'default' : 'crosshair'; this.req(); }
   setType(t) { this.chartType = t; this._ha = null; this.req(); }
   setReplay(i) { this.replay = i; this.req(); }
@@ -159,6 +160,7 @@ export class Chart {
         this.drawSeries(g, pane);
         if (this.flow) this.drawFlow(g, pane);
         if (this.duomo) this.drawDuomo(g, pane);
+        if (this.syncT != null && !this.hover) this.drawSync(g, pane);
         for (const d of this.ind) if (d.visible !== false && d.out && this.isOverlay(d)) this.drawIndicator(g, pane, d, 'over');
         this.drawUserDrawings(g, pane);
         this.drawOrderLines(g, pane);
@@ -463,123 +465,107 @@ export class Chart {
       if (x.prem >= (F.big || 1e5)) { g.lineWidth = 1.2; g.strokeStyle = x.call ? '#0b6b5a' : '#9e1c27'; g.stroke(); }
     }
   }
-  // Duomo: what the journal's engine saw — levels (lines / zones) over the candles they were in use, the 13 EMA, zig zag
-  // pivots, the H4 structure strip, every Type 1 / 2 / 3 close (green under = long, red over = short), each setup taken
-  // (arrow) or skipped (grey ×, reason on hover), the trades (entry, stop, target, exit + R). In replay nothing after the
-  // replay candle is drawn, and a pivot only shows once it was confirmed.
+  // Duomo: what the journal's engine saw on THIS chart's timeframe (each timeframe analysed on its own candles) — its
+  // levels (lines / zones over the candles they were in use), its 13 EMA, its zig zag pivots, its structure strip, its
+  // Type 1 / 2 / 3 closes, the working timeframe's setups taken (arrow) or skipped (grey ×, reason on hover) and the trades.
+  // In replay nothing after the replay candle is drawn, and a pivot only shows once it was confirmed.
+  // this.duomo = {v: {tf, work, levels, pivots, struct, ema, events, trades, extra}, o: toggles}
   drawDuomo(g, pane) {
-    const { d, o } = this.duomo; if (!d) return;
+    const { v, o } = this.duomo; if (!v) return;
     const W = this.L.plotW, n = this.count(), bw = this.barW(), D = this.data();
     const cut = this.replay != null && D[this.replay] ? D[this.replay].t + this.tfSec : Infinity;
-    const big = this.tfSec >= 4 * 3600 - 1, bar = t => Math.floor(this.tToIdx(t) + 1e-6), X = t => this.idxToX(this.tToIdx(t) - 0.5);
+    const bar = t => Math.floor(this.tToIdx(t) + 1e-6), X = t => this.idxToX(this.tToIdx(t) - 0.5);
     const col = { swing: '#2962ff', darvas: '#9c27b0', sd: '#ff9800', rz: '#f23645', ema: '#26a69a' };
-    const P = v => this.pY(pane, v), dig = this.prec;
+    const P = val => this.pY(pane, val), dig = this.prec;
     g.save(); g.font = '600 10px Inter, sans-serif'; g.textBaseline = 'middle';
-    // H4 structure strip at the bottom of the pane
-    if (o.struct) for (let k = 0; k < d.struct.length; k++) {
-      const [t, st] = d.struct[k]; if (t >= cut) break;
-      const x0 = X(t), x1 = X(Math.min(cut, k + 1 < d.struct.length ? d.struct[k + 1][0] : t + 4 * 3600)); if (x1 < 0 || x0 > W) continue;
+    if (o.struct) for (let k = 0; k < v.struct.length; k++) {                       // structure strip
+      const [t, st] = v.struct[k]; if (t >= cut) break;
+      const x0 = X(t), x1 = X(Math.min(cut, k + 1 < v.struct.length ? v.struct[k + 1][0] : t + this.tfSec)); if (x1 < 0 || x0 > W) continue;
       g.fillStyle = st === 'bull' ? 'rgba(8,153,129,0.55)' : st === 'bear' ? 'rgba(242,54,69,0.55)' : 'rgba(128,128,128,0.35)';
       g.fillRect(x0, pane.y + pane.h - 5, Math.max(1, x1 - x0), 5);
     }
-    // levels
-    for (const L of d.levels) {
-      if (!o.fam[L.fam] || !(L.tf === 'H1' ? o.h1 : o.h4) || L.t0 >= cut) continue;
-      const x0 = X(L.t0), x1 = X(Math.min(L.t1, cut)); if (x1 < 0 || x0 > W) continue;
+    const levels = (L, thin) => {
+      if (!o.fam[L.fam] || L.t0 >= cut) return;
+      const x0 = X(L.t0), x1 = X(Math.min(L.t1, cut)); if (x1 < 0 || x0 > W) return;
       const c = col[L.fam] || '#888';
-      if (L.hi > L.lo) { g.fillStyle = c + (L.tf === 'H4' ? '18' : '10'); g.fillRect(x0, P(L.hi), x1 - x0, Math.max(1, P(L.lo) - P(L.hi))); g.strokeStyle = c + (L.tf === 'H4' ? 'bb' : '77'); g.lineWidth = 1; g.strokeRect(x0 + 0.5, P(L.hi) + 0.5, x1 - x0, Math.max(1, P(L.lo) - P(L.hi))); }
-      else { g.strokeStyle = c; g.lineWidth = L.tf === 'H4' ? 2 : 1; g.setLineDash(L.tf === 'H4' ? [] : [4, 3]); g.beginPath(); g.moveTo(x0, Math.round(P(L.lo)) + 0.5); g.lineTo(x1, Math.round(P(L.lo)) + 0.5); g.stroke(); g.setLineDash([]); }
+      if (L.hi > L.lo) { g.fillStyle = c + (thin ? '0c' : '16'); g.fillRect(x0, P(L.hi), x1 - x0, Math.max(1, P(L.lo) - P(L.hi))); g.strokeStyle = c + (thin ? '55' : 'aa'); g.lineWidth = 1; g.strokeRect(x0 + 0.5, P(L.hi) + 0.5, x1 - x0, Math.max(1, P(L.lo) - P(L.hi))); }
+      else { g.strokeStyle = c + (thin ? '88' : ''); g.lineWidth = thin ? 1 : 1.5; g.setLineDash(thin ? [2, 3] : []); g.beginPath(); g.moveTo(x0, Math.round(P(L.lo)) + 0.5); g.lineTo(x1, Math.round(P(L.lo)) + 0.5); g.stroke(); g.setLineDash([]); }
       if (o.labels && x1 - x0 > 40) { g.fillStyle = c; g.textAlign = 'right'; g.fillText(`${L.tf} ${L.name}`, Math.min(x1, W) - 3, P(L.hi) - 6); }
+    };
+    if (o.higher) for (const L of v.extra || []) levels(L, true);                    // higher-timeframe levels, faint (reference only)
+    for (const L of v.levels) levels(L, false);
+    if (o.fam.ema && v.ema && v.ema.length) {
+      g.strokeStyle = col.ema; g.lineWidth = 1.2; g.beginPath(); let on = false;
+      for (const [t, val] of v.ema) { if (t >= cut) break; const x = this.idxToX(this.tToIdx(t)); if (x < -20 || x > W + 20) { on = false; continue; } if (on) g.lineTo(x, P(val)); else { g.moveTo(x, P(val)); on = true; } }
+      g.stroke();
     }
-    // 13 EMA
-    if (o.fam.ema) for (const tf of ['H1', 'H4']) {
-      if (!(tf === 'H1' ? o.h1 : o.h4)) continue;
-      const pts = (d.ema || {})[tf] || []; g.strokeStyle = col.ema; g.lineWidth = tf === 'H4' ? 2 : 1.2; g.setLineDash(tf === 'H4' ? [6, 3] : []); g.beginPath(); let on = false;
-      for (const [t, v] of pts) { if (t >= cut) break; const x = this.idxToX(this.tToIdx(t + (tf === 'H4' ? 2 * 3600 : 0))); if (x < -20 || x > W + 20) { on = false; continue; } if (on) g.lineTo(x, P(v)); else { g.moveTo(x, P(v)); on = true; } }
-      g.stroke(); g.setLineDash([]);
-    }
-    // pivots
-    if (o.pivots) for (const p of d.pivots) {
-      if (!(p.tf === 'H1' ? o.h1 : o.h4) || (this.replay != null ? p.tc >= cut - this.tfSec : false)) continue;
+    if (o.pivots) for (const p of v.pivots) {
+      if (this.replay != null && p.tc > cut) continue;
       const x = this.idxToX(this.tToIdx(p.t)); if (x < -10 || x > W + 10) continue;
-      const y = P(p.px) + (p.type === 'H' ? -7 : 7), r = p.tf === 'H4' ? 5 : 3.5;
+      const y = P(p.px) + (p.type === 'H' ? -7 : 7), r = 4;
       g.beginPath(); if (p.type === 'H') { g.moveTo(x - r, y - r); g.lineTo(x + r, y - r); g.lineTo(x, y + r * 0.6); } else { g.moveTo(x - r, y + r); g.lineTo(x + r, y + r); g.lineTo(x, y - r * 0.6); }
-      g.closePath(); g.fillStyle = p.tf === 'H4' ? '#f5a623' : 'rgba(245,166,35,0.55)'; g.fill();
+      g.closePath(); g.fillStyle = '#f5a623'; g.fill();
     }
-    // trades
-    if (o.trades) for (const t of d.trades) {
+    if (o.trades) for (const t of v.trades || []) {
       if (t.te >= cut) continue;
-      const x0 = X(t.te), x1 = X(Math.min(cut, t.tx + 3600)); if (x1 < 0 || x0 > W) continue;
-      const seg = (v, c, dash) => { g.strokeStyle = c; g.lineWidth = 1.5; g.setLineDash(dash); g.beginPath(); g.moveTo(x0, P(v)); g.lineTo(Math.max(x1, x0 + 6), P(v)); g.stroke(); g.setLineDash([]); };
+      const x0 = X(t.te), x1 = X(Math.min(cut, t.tx + this.tfSec)); if (x1 < 0 || x0 > W) continue;
+      const seg = (val, c, dash) => { g.strokeStyle = c; g.lineWidth = 1.5; g.setLineDash(dash); g.beginPath(); g.moveTo(x0, P(val)); g.lineTo(Math.max(x1, x0 + 6), P(val)); g.stroke(); g.setLineDash([]); };
       g.fillStyle = t.R > 0 ? 'rgba(8,153,129,0.10)' : 'rgba(242,54,69,0.10)'; g.fillRect(x0, Math.min(P(t.stop), P(t.tgt)), Math.max(x1, x0 + 6) - x0, Math.abs(P(t.stop) - P(t.tgt)));
       seg(t.px, '#2962ff', []); seg(t.stop, '#f23645', [4, 3]); seg(t.tgt, '#089981', [4, 3]);
-      if (t.tx < cut) { const xe = X(t.tx) + bw / 2; g.fillStyle = t.R > 0 ? '#089981' : '#f23645'; g.beginPath(); g.arc(xe, P(t.xp), 4, 0, 7); g.fill(); g.textAlign = 'left'; g.fillText(`${t.R > 0 ? '+' : ''}${t.R.toFixed(2)}R ${t.why}`, xe + 6, P(t.xp)); }
+      if (t.tx < cut) { const xe = this.idxToX(this.tToIdx(t.tx)); g.fillStyle = t.R > 0 ? '#089981' : '#f23645'; g.beginPath(); g.arc(xe, P(t.xp), 4, 0, 7); g.fill(); g.textAlign = 'left'; g.fillText(`${t.R > 0 ? '+' : ''}${t.R.toFixed(2)}R ${t.why}`, xe + 6, P(t.xp)); }
     }
-    // confirmations + setups, stacked per bar
     const stack = new Map(), at = new Map();
-    for (const e of d.events) {
+    const put = (i, side, txt, fill, stroke) => {
+      const b = D[i]; if (!b) return; const x = this.idxToX(i);
+      const k = i + side, off = stack.get(k) || 0; stack.set(k, off + 14);
+      const y = side === 'long' ? P(b.l) + 10 + off : P(b.h) - 10 - off;
+      g.font = '700 10px Inter, sans-serif'; const w = Math.max(12, g.measureText(txt).width + 6);
+      g.fillStyle = fill; roundRect(g, x - w / 2, y - 6, w, 12, 3); g.fill(); if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.2; g.stroke(); }
+      g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(txt, x, y + 0.5);
+    };
+    for (const e of v.events) {
       if (e.t >= cut) break;
       const i = bar(e.t); if (i < Math.floor(this.view.a) - 1 || i > Math.ceil(this.view.b) + 1 || i < 0 || i >= n) continue;
       (at.get(i) || at.set(i, []).get(i)).push(e);
-      const b = D[i], x = this.idxToX(i);
-      const put = (side, txt, fill, stroke) => {
-        const k = i + side, off = stack.get(k) || 0; stack.set(k, off + 14);
-        const y = side === 'long' ? P(b.l) + 10 + off : P(b.h) - 10 - off;
-        g.font = '700 10px Inter, sans-serif'; const w = Math.max(12, g.measureText(txt).width + 6);
-        g.fillStyle = fill; roundRect(g, x - w / 2, y - 6, w, 12, 3); g.fill(); if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.2; g.stroke(); }
-        g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(txt, x, y + 0.5);
-      };
-      if (o.conf) {                                       // every close the engine saw
-        const seen = new Set();
-        for (const c of (big ? [] : e.conf)) { const k = c.side + c.type + c.fam; if (seen.has(k)) continue; seen.add(k); if (!o.fam[c.fam]) continue; put(c.side, String(c.type), c.side === 'long' ? 'rgba(8,153,129,0.85)' : 'rgba(242,54,69,0.85)'); }
-        for (const c of e.h4) { if (!o.fam[c.fam] || !o.h4) continue; put(c.side, '4h' + c.type, c.side === 'long' ? '#0b6b5a' : '#9e1c27', '#f5a623'); }
+      const shown = new Set();
+      if (o.conf || e.tf !== v.work) for (const c of e.conf) {                      // a higher chart: its own closes (few)
+        const k = c.side + c.type; if (shown.has(k) || !o.fam[c.fam]) continue; shown.add(k);
+        put(i, c.side, String(c.type), c.side === 'long' ? 'rgba(8,153,129,0.85)' : 'rgba(242,54,69,0.85)');
       }
       for (const x_ of e.dec) {
         if (!x_.side || !x_.setup) continue;
-        const taken = x_.why === 'TAKEN';
-        if (!taken && !o.skipped) continue;
-        if (!o.conf) for (const l of x_.setup) {           // the setup's two closes, on the candle each happened
-          const j = bar(l.t), bb = D[j]; if (!bb) continue;
-          const txt = (l.tf === 'H4' ? '4h' : '') + l.type, k = j + l.side + txt + '#';
-          if (stack.get(k)) continue; stack.set(k, 1);
-          const kk = j + l.side, o2 = stack.get(kk) || 0; stack.set(kk, o2 + 14);
-          const xx = this.idxToX(j), yy = l.side === 'long' ? P(bb.l) + 10 + o2 : P(bb.h) - 10 - o2;
-          g.font = '700 10px Inter, sans-serif'; const w = Math.max(12, g.measureText(txt).width + 6);
-          g.fillStyle = taken ? (l.side === 'long' ? '#089981' : '#f23645') : 'rgba(128,128,128,0.75)'; roundRect(g, xx - w / 2, yy - 6, w, 12, 3); g.fill();
-          if (l.tf === 'H4') { g.strokeStyle = '#f5a623'; g.lineWidth = 1.2; g.stroke(); }
-          g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText(txt, xx, yy + 0.5);
-        }
-        if (taken) put(x_.side, x_.side === 'long' ? '▲ BUY' : '▼ SELL', '#2962ff');
-        else put(x_.side, '×', 'rgba(128,128,128,0.8)');
+        const taken = x_.why === 'TAKEN'; if (!taken && !o.skipped) continue;
+        if (!o.conf) for (const l of x_.setup) if (l.tf === v.work) { const j = bar(l.t), k = j + l.side + l.type + '#'; if (stack.get(k)) continue; stack.set(k, 1); put(j, l.side, String(l.type), taken ? (l.side === 'long' ? '#089981' : '#f23645') : 'rgba(128,128,128,0.75)'); }
+        put(i, x_.side, taken ? (x_.side === 'long' ? '▲ BUY' : '▼ SELL') : '×', taken ? '#2962ff' : 'rgba(128,128,128,0.8)');
       }
     }
-    // hover: what happened on this candle
-    const h = this.hover;
+    const h = this.hover;                                                           // hover: what happened on this candle
     if (h && h.x < W && h.y < this.L.total) {
-      const i = Math.round(this.xToIdx(h.x)), es = at.get(i) || [];
-      const lines = [];
+      const i = Math.round(this.xToIdx(h.x)), es = at.get(i) || [], lines = [];
       for (const e of es) {
-        const tt = new Date(e.t * 1000).toISOString().slice(0, 16).replace('T', ' ');
-        lines.push([`${tt} UTC · ATR ${fmtPrice(e.atr, dig)}`, C.axis]);
+        lines.push([`${e.tf} ${new Date(e.t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC · ATR ${fmtPrice(e.atr, dig)}`, C.axis]);
         for (const c of e.conf) lines.push([`  Type ${c.type} ${c.side} · ${c.name}${c.edge ? '' : ' (inside zone)'}`, c.side === 'long' ? '#089981' : '#f23645']);
-        for (const c of e.h4) lines.push([`  H4 Type ${c.type} ${c.side} · ${c.name}`, '#f5a623']);
+        if (e.dec.some(x => x.side) && e.pend && e.pend.length) lines.push([`  pending higher closes: ${e.pend.map(p => `${p.tf} T${p.type} ${p.side}`).join(', ')}`, '#f5a623']);
         for (const x_ of e.dec) {
           if (!x_.side) { lines.push([`  · ${x_.why}`, C.axis]); continue; }
-          const legs = (x_.setup || []).map(l => `${l.tf} T${l.type} ${l.name}`).join(' + ');
           lines.push([`  ${x_.why === 'TAKEN' ? '✔ TAKEN' : '✘ skipped'} ${x_.side}${x_.why === 'TAKEN' ? '' : ': ' + x_.why}`, x_.why === 'TAKEN' ? '#2962ff' : C.axis]);
-          if (legs) lines.push([`     setup: ${legs}`, C.axis]);
-          if (x_.stop != null) lines.push([`     entry ${fmtPrice(x_.entry, dig)} · stop ${fmtPrice(x_.stop, dig)}${x_.tgt != null ? ' · target ' + fmtPrice(x_.tgt, dig) : ''}${x_.st4 ? ' · H4 ' + x_.st4 : ''}`, C.axis]);
+          const legs = (x_.setup || []).map(l => `${l.tf} T${l.type} ${l.name}`).join(' + '); if (legs) lines.push([`     setup: ${legs}`, C.axis]);
+          if (x_.stop != null) lines.push([`     entry ${fmtPrice(x_.entry, dig)} · stop ${fmtPrice(x_.stop, dig)}${x_.tgt != null ? ' · target ' + fmtPrice(x_.tgt, dig) + (x_.tgtTf ? ' (' + x_.tgtTf + ')' : '') : ''}${x_.st ? ' · ' + x_.st : ''}${x_.harm && x_.harm.length ? ' · same way on ' + x_.harm.join(', ') : ''}`, C.axis]);
         }
       }
       if (lines.length > 18) lines.splice(18, lines.length, ['  … (zoom in for the rest)', C.axis]);
       if (lines.length) {
         g.font = '11px Inter, sans-serif'; const w = Math.min(W - 20, Math.max(...lines.map(l => g.measureText(l[0]).width)) + 16), hh = lines.length * 15 + 10;
-        const bx = h.x + 20 + w > W ? h.x - 20 - w : h.x + 20, by = pane.y + pane.h - hh - 14;
+        const bx = h.x + 20 + w > W ? Math.max(4, h.x - 20 - w) : h.x + 20, by = pane.y + pane.h - hh - 14;
         g.fillStyle = C.bg; g.globalAlpha = 0.94; roundRect(g, bx, by, w, hh, 4); g.fill(); g.globalAlpha = 1; g.strokeStyle = C.sep; g.lineWidth = 1; g.stroke();
         g.textAlign = 'left'; lines.forEach(([t, c], k) => { g.fillStyle = c; g.fillText(t, bx + 8, by + 12 + k * 15); });
       }
     }
     g.restore();
+  }
+  drawSync(g, pane) {                                                               // the time hovered on another chart of the multi view
+    const x = this.idxToX(this.tToIdx(this.syncT)); if (x < 0 || x > this.L.plotW) return;
+    g.strokeStyle = '#f5a623'; g.setLineDash([3, 3]); g.lineWidth = 1; g.beginPath(); g.moveTo(x, pane.y); g.lineTo(x, pane.y + pane.h); g.stroke(); g.setLineDash([]);
   }
   drawOrderLines(g, pane) {
     const W = this.L.plotW;
