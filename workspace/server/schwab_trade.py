@@ -176,8 +176,10 @@ class SchwabTrade:
             raise TradeError((self.sch.err if self.sch else "") or "No Schwab login: log in in the journal (Data -> Charles Schwab).")
         url = TRADER + path + ("?" + urllib.parse.urlencode(params) if params else "")
         for attempt in range(2):
-            req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
-                                         headers={"Authorization": f"Bearer {self.sch._token()}", "Accept": "application/json", "Content-Type": "application/json"})
+            hdr = {"Authorization": f"Bearer {self.sch._token()}", "Accept": "application/json"}
+            if body is not None:
+                hdr["Content-Type"] = "application/json"        # only with a body (Schwab's gateway can fail on GET + Content-Type)
+            req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None, headers=hdr)
             try:
                 with urllib.request.urlopen(req, timeout=25) as r:
                     raw = r.read()
@@ -330,6 +332,16 @@ class SchwabTrade:
                 out.append({"name": name, "ok": False, "ms": int((time.time() - t0) * 1000), "info": str(e)[:400]})
                 return False
         t("login (token)", lambda: "access token ok" if self.sch._token() else "")
+
+        def raw(path, accept="application/json"):
+            req = urllib.request.Request(TRADER + path, headers={"Authorization": f"Bearer {self.sch._token()}", **({"Accept": accept} if accept else {})})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return f"HTTP {r.status}: {r.read().decode(errors='replace')[:160]}"
+            except urllib.error.HTTPError as e:
+                raise TradeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}")
+        t("user preferences (trader API)", lambda: raw("userPreference"))
+        t("account numbers (no Accept header)", lambda: raw("accounts/accountNumbers", None))
         nums = {}
 
         def an():
