@@ -70,6 +70,7 @@ export class Chart {
   setOrderLines(list) { this.orderLines = list; this.req(); }
   setFlow(f) { this.flow = f; this.req(); }
   setDuomo(d) { this.duomo = d; this.req(); }   // {v: one timeframe's view of the journal's /duomo/inspect answer, o: toggles}
+  setLab(x) { this.lab = x; this.req(); }   // {objs, sel, all} — Duomo Lab: one tool's objects and their lives
   setSync(t) { if (this.syncT !== t) { this.syncT = t; this.req(); } }   // {walls: [{t0, t1, call, put, flip}], bubbles: [{t, call, prem}], big} — options flow overlay
   setTool(t) { this.tool = t; this.pending = null; this.cv.style.cursor = t === 'cursor' ? 'default' : 'crosshair'; this.req(); }
   setType(t) { this.chartType = t; this._ha = null; this.req(); }
@@ -161,6 +162,7 @@ export class Chart {
         if (this.flow) this.drawFlow(g, pane);
         if (this.duomo) this.drawDuomo(g, pane);
         if (this.syncT != null && !this.hover) this.drawSync(g, pane);
+        if (this.lab) this.drawLab(g, pane);
         for (const d of this.ind) if (d.visible !== false && d.out && this.isOverlay(d)) this.drawIndicator(g, pane, d, 'over');
         this.drawUserDrawings(g, pane);
         this.drawOrderLines(g, pane);
@@ -560,6 +562,57 @@ export class Chart {
         g.fillStyle = C.bg; g.globalAlpha = 0.94; roundRect(g, bx, by, w, hh, 4); g.fill(); g.globalAlpha = 1; g.strokeStyle = C.sep; g.lineWidth = 1; g.stroke();
         g.textAlign = 'left'; lines.forEach(([t, c], k) => { g.fillStyle = c; g.fillText(t, bx + 8, by + 12 + k * 15); });
       }
+    }
+    g.restore();
+  }
+  // Duomo Lab: each object from birth (solid) to death (×), its formation before birth dotted (the anchors it was built
+  // from), its interactions labelled 1 / 1* / 2 / 3 / B / FB at the level (green = respected, red = not, grey = break).
+  drawLab(g, pane) {
+    const { objs, sel, all } = this.lab, W = this.L.plotW, D = this.data(), n = this.count();
+    const cut = this.replay != null && D[this.replay] ? D[this.replay].t + this.tfSec : Infinity, lastT = D.length ? D[n - 1].t : 0;
+    const col = { swing: '#2962ff', trend: '#e040fb', rz: '#f23645', sd: '#ff9800', darvas: '#9c27b0' };
+    const P = v => this.pY(pane, v), I = t => this.tToIdx(t), XI = i => this.idxToX(i);
+    g.save();
+    const hov = this.hover && this.hover.x < W ? Math.round(this.xToIdx(this.hover.x)) : null, tips = [];
+    for (const o of objs) {
+      if (o.born >= cut) continue;
+      const on = sel == null || o.id === sel, c = col[o.kind] || '#888';
+      g.globalAlpha = on ? 1 : 0.22;
+      const iB = I(o.born), iE = I(Math.min(o.end ?? lastT, cut, lastT)), i1 = I(o.t1);
+      if (iE < this.view.a - 2 || iB > this.view.b + 2) { if (!(o.kind === 'trend' && i1 < this.view.b)) continue; }
+      const y = i => { if (o.kind !== 'trend') return null; const i2 = I(o.t2); return o.p1 + (o.p2 - o.p1) * (i - i1) / ((i2 - i1) || 1); };
+      g.strokeStyle = c; g.lineWidth = o.id === sel ? 2.2 : 1.3;
+      if (o.kind === 'trend') {
+        g.setLineDash([2, 3]); g.beginPath(); g.moveTo(XI(i1), P(y(i1))); g.lineTo(XI(iB), P(y(iB))); g.stroke(); g.setLineDash([]);
+        g.beginPath(); g.moveTo(XI(iB), P(y(iB))); g.lineTo(XI(iE), P(y(iE))); g.stroke();
+        if (o.id === sel) for (const [t, p] of [[o.t1, o.p1], [o.t2, o.p2]]) { g.fillStyle = c; g.beginPath(); g.arc(XI(I(t)), P(p), 4, 0, 7); g.fill(); }
+      } else if (o.hi > o.lo) {
+        g.fillStyle = c + (o.id === sel ? '30' : '18'); g.fillRect(XI(iB), P(o.hi), XI(iE) - XI(iB), Math.max(1, P(o.lo) - P(o.hi)));
+        g.strokeRect(XI(iB) + 0.5, P(o.hi) + 0.5, XI(iE) - XI(iB), Math.max(1, P(o.lo) - P(o.hi)));
+        g.setLineDash([2, 3]); g.beginPath(); g.moveTo(XI(i1), P(o.hi)); g.lineTo(XI(iB), P(o.hi)); g.stroke(); g.setLineDash([]);
+      } else {
+        g.setLineDash([2, 3]); g.beginPath(); g.moveTo(XI(i1), P(o.lo)); g.lineTo(XI(iB), P(o.lo)); g.stroke(); g.setLineDash([]);
+        g.beginPath(); g.moveTo(XI(iB), Math.round(P(o.lo)) + 0.5); g.lineTo(XI(iE), Math.round(P(o.lo)) + 0.5); g.stroke();
+      }
+      if (o.end != null && o.end < cut) { const yy = o.kind === 'trend' ? y(iE) : o.hi; g.fillStyle = c; g.font = '700 12px Inter, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('×', XI(iE), P(yy)); if (hov != null && Math.abs(hov - iE) < 1 && on) tips.push([`✝ ${o.kind} ${o.tag}: ${o.reason}`, c]); }
+      if (on && hov != null && Math.abs(hov - iB) < 1) tips.push([`✚ born ${o.kind} ${o.tag} — ${o.why}`, c]);
+      if (all || o.id === sel) for (const e of o.ev) {
+        if (e.t >= cut) break;
+        const i = Math.floor(I(e.t) + 1e-6), b = D[i]; if (!b || i < this.view.a - 1 || i > this.view.b + 1) continue;
+        const txt = e.type === 'false break' ? 'FB' : e.type.replace('T', ''), x = XI(i);
+        const yv = e.side === 'support' ? P(Math.min(b.l, e.price)) + 11 : P(Math.max(b.h, e.price)) - 11;
+        g.font = '700 10px Inter, sans-serif'; const w = g.measureText(txt).width + 6;
+        g.fillStyle = e.type === 'B' || e.type === 'false break' ? 'rgba(128,128,128,0.85)' : e.ok ? '#089981' : '#f23645';
+        roundRect(g, x - w / 2, yv - 6, w, 12, 3); g.fill(); g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(txt, x, yv + 0.5);
+        if (hov === i && on) tips.push([`${e.type} at ${e.side} ${fmtPrice(e.price, this.prec)}${e.react != null ? ` · moved ${e.react} ATR away → ${e.ok ? 'respected' : 'not respected'}` : ''}${e.thru != null ? ` · ran ${e.thru} ATR through` : ''}`, e.ok ? '#089981' : e.type === 'B' ? C.axis : '#f23645']);
+      }
+    }
+    g.globalAlpha = 1;
+    if (tips.length) {
+      g.font = '11px Inter, sans-serif'; const lines = tips.slice(0, 14), w = Math.min(W - 20, Math.max(...lines.map(l => g.measureText(l[0]).width)) + 16), hh = lines.length * 15 + 10;
+      const bx = this.hover.x + 20 + w > W ? Math.max(4, this.hover.x - 20 - w) : this.hover.x + 20, by = pane.y + pane.h - hh - 14;
+      g.fillStyle = C.bg; g.globalAlpha = 0.95; roundRect(g, bx, by, w, hh, 4); g.fill(); g.globalAlpha = 1; g.strokeStyle = C.sep; g.lineWidth = 1; g.stroke();
+      g.textAlign = 'left'; g.textBaseline = 'middle'; lines.forEach(([t, c], k) => { g.fillStyle = c; g.fillText(t, bx + 8, by + 12 + k * 15); });
     }
     g.restore();
   }

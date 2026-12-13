@@ -465,3 +465,23 @@ button.lnk:hover { text-decoration: underline; }
 .mtf-cell { position: relative; background: var(--bg, #131722); min-width: 0; min-height: 0; }
 .mtf-host { position: absolute; inset: 0; }
 .mtf-lab { position: absolute; left: 8px; bottom: 30px; z-index: 2; font-size: 11px; opacity: .75; pointer-events: none; background: var(--bg, #131722); padding: 1px 5px; border-radius: 3px; }
+
+/* Duomo Lab (lab.js) */
+.lab input[type=date] { background: transparent; color: inherit; border: 1px solid var(--line, #2a2e39); border-radius: 4px; padding: 2px 4px; }
+.lab-body { flex: 1; display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+.lab-chart { position: relative; min-width: 0; }
+.lab-side { border-left: 1px solid var(--line, #2a2e39); overflow: auto; font-size: 12px; display: flex; flex-direction: column; min-height: 0; }
+.lab-card { padding: 8px 10px; border-bottom: 1px solid var(--line, #2a2e39); }
+.lab-sel { background: rgba(41, 98, 255, .07); }
+.lab-h { font-weight: 600; margin-bottom: 4px; }
+.lab-kv { display: grid; grid-template-columns: auto auto auto auto auto auto; gap: 2px 8px; align-items: baseline; margin-bottom: 4px; }
+.lab-kv span { opacity: .7; }
+.lab-t { width: 100%; border-collapse: collapse; margin: 4px 0; }
+.lab-t th, .lab-t td { text-align: left; padding: 2px 4px; border-bottom: 1px solid rgba(128,128,128,.15); }
+.lab-verdict { display: flex; gap: 6px; margin-top: 6px; }
+.lab-list { flex: 1; overflow: auto; min-height: 120px; }
+.lab-row { display: grid; grid-template-columns: 16px 82px 1fr 46px 40px 70px; gap: 4px; padding: 3px 10px; cursor: pointer; border-bottom: 1px solid rgba(128,128,128,.1); }
+.lab-row:hover { background: rgba(128,128,128,.08); }
+.lab-row.on { background: rgba(41, 98, 255, .15); }
+.lab-m { font-weight: 700; }
+.lab .win { color: #089981; } .lab .loss { color: #f23645; }

@@ -14,10 +14,11 @@ export async function authToken() { if (LOCAL || !window.Auth) return null; retu
 export async function authHeaders() { const t = await authToken(); return t ? { Authorization: 'Bearer ' + t } : {}; }
 export function toSignIn() { location.assign('/'); }
 // The journal's own API (same sign-in): Unusual Whales data uses the token saved on the journal's Data page.
-export async function journalApi(path) {
+export async function journalApi(path, body) {
   const C = window.TJ_CONFIG || {};
   if (!C.apiUrl) throw new Error('This comes from the journal: open the workspace from the journal (signed in).');
-  const r = await fetch(C.apiUrl + path, { headers: await authHeaders() });
+  const r = await fetch(C.apiUrl + path, body === undefined ? { headers: await authHeaders() }
+    : { method: 'POST', headers: { ...(await authHeaders()), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   let j = null; try { j = await r.json(); } catch { /* not json */ }
   if (!r.ok) throw new Error((j && (j.error || j.message)) || `HTTP ${r.status}`);
   return j;

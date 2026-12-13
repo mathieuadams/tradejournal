@@ -842,9 +842,7 @@ class FxData:
         sec = n * UNIT_SEC[unit]
         if sec < 60 or sec >= 3600 or 3600 % sec:
             raise ValueError(f"{pair}: forex intraday timeframes are 1m, 5m, 15m, 30m (and 1h and up).")
-        days = max(2, min(60, int(limit * sec / 86400 * 7 / 5) + 2))
-        if days > 60:
-            raise ValueError("Too much minute data asked: zoom in.")
+        days = max(2, min(130, int(limit * sec / 86400 * 7 / 5) + 2))
         end = datetime.fromtimestamp(before or time.time(), timezone.utc).date()
         from datetime import date as _date
         want = [end - timedelta(days=k) for k in range(days)]
@@ -864,7 +862,7 @@ class FxData:
         if unit == "s":
             raise ValueError(f"{pair}: no seconds data for forex.")
         if unit == "m":
-            return self._minutes(pair, tf, min(limit, 3000), before)
+            return self._minutes(pair, tf, min(limit, 12000), before)
         sec = n * UNIT_SEC[unit]
         need = limit * sec // 3600 * 5 // 7 + 48             # hours of H1 to cover `limit` bars (weekends closed)
         end = datetime.fromtimestamp(before or time.time(), timezone.utc)

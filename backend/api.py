@@ -957,6 +957,18 @@ def duomo_inspect(sub, claims, body, q):
                          q.get("tfs") or None, q.get("work") or None)
 
 
+@route("GET", "/duomo/lab")
+def duomo_lab(sub, claims, body, q):
+    import duomo_lab
+    return duomo_lab.lab(sub, q or {})
+
+
+@route("POST", "/duomo/lab/mark")
+def duomo_lab_mark(sub, claims, body, q):
+    import duomo_lab
+    return duomo_lab.mark(sub, body or {})
+
+
 @route("GET", "/duomo/check")
 def duomo_check(sub, claims, body, q):
     import duomo

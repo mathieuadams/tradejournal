@@ -111,6 +111,7 @@ function menu(anchor) {
 
 export function mountDuomo() {
   const mb = document.getElementById('mtfBtn'); if (mb) mb.onclick = () => import('./mtf.js').then(x => x.openMtf());
+  const lb = document.getElementById('labBtn'); if (lb) lb.onclick = () => import('./lab.js').then(x => x.openLab());
   const btn = document.getElementById('duomoBtn'); if (!btn) return;
   btn.onclick = e => menu(e.currentTarget);
   W.on('tab', () => { if (O().on) setTimeout(load, 800); });

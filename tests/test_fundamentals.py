@@ -2246,3 +2246,50 @@ def test_duomo():
     finally:
         D.FETCH, D.FROM, D.FETCH1 = dev_fetch, old_from, None
     print("duomo ok", res["modes"]["fixed"]["sum"]["all"], res["modes"]["context"]["sum"]["all"])
+
+
+def test_duomo_lab():
+    import duomo_lab as LB
+    import duomo as D
+    # a market that keeps bouncing off 1.1000 (bodies stop there) and rallies 3 ATR each time
+    b, px, t = [], 1.1060, 1_700_000_000
+    for k in range(40):
+        for x in list(range(12)) + list(range(12, 0, -1)):          # down to the level, then back up
+            c = 1.1000 + 0.0005 * (12 - x) if x < 12 else 1.1000 + 0.0005 * (12 - x)
+            c = max(1.1000, c)
+            o = c + 0.0002 if x < 12 else c - 0.0002
+            b.append([t, o, max(o, c) + 0.0001, (1.0997 if c == 1.1000 else min(o, c) - 0.0001), c, 1.0])
+            t += 900
+    A = D.atr(b)
+    P = LB.clean({})
+    objs, twins = LB.run(b, A, P, "swing", 100, len(b) - 1)
+    lows = [o for o in objs if o["tag"] == "low" and abs(o["lo"] - 1.0999) < 0.0003]
+    assert lows, [(o["tag"], o["lo"]) for o in objs][:10]
+    S = LB.stats(objs, twins, 100, len(b) - 1)
+    assert S["respect"] is not None and S["respect"] > (S["baseRespect"] or 0), S
+    best = max(lows, key=lambda o: len(o["ev"]))
+    assert best["ev"] and sum(1 for e in best["ev"] if e.get("ok")) >= 3, best["ev"][:5]
+    # a break then straight back = T3 with the break marked false; two failures in a row = exhausted
+    o = {"kind": "swing", "tag": "low", "born": 2, "i1": 1, "p1": 1.0, "lo": 1.0, "hi": 1.0}
+    seq = [1.02, 1.02, 1.02, 0.99, 1.012, 1.05, 1.08, 1.08, 1.02, 1.001, 0.97, 0.96, 1.0, 0.99, 0.95, 0.94, 0.93]
+    bb = [[i, (seq[i - 1] if i else c), max(c, seq[i - 1] if i else c) + 0.002, min(c, seq[i - 1] if i else c) - 0.002, c, 1] for i, c in enumerate(seq)]
+    ev, end, why = LB.life(o, bb, [0.01] * len(bb), dict(P, react=2.0, look=4, maxFails=2), len(bb) - 1)
+    kinds = [e["type"] for e in ev]
+    assert kinds[:2] == ["false break", "T3"] and ev[1]["ok"], ev
+    assert end is not None and why.startswith("exhausted"), (ev, end, why)
+    # trend lines: rising troughs with bodies above the line
+    tb, t = [], 0
+    for k in range(12):
+        base = 1.0 + 0.002 * k
+        for x in [6, 4, 2, 0, 2, 4, 6, 8, 10, 8]:
+            c = base + 0.001 * x
+            tb.append([t, c, c + 0.0003, c - 0.0003, c, 1]); t += 900
+    TA = D.atr(tb)
+    lines = LB.trend_lines(tb, TA, dict(P, zz=1.5, zzMacro=4.0))
+    up = [x for x in lines if x["d"] > 0]
+    assert up and all(x["p2"] > x["p1"] and x["born"] > x["i2"] for x in up), lines[:3]
+    st_, r = call("GET", "/duomo/lab", q={"pair": "EURUSD", "tool": "zz"})
+    assert st_ == 400
+    st_, r = call("POST", "/duomo/lab/mark", {"pair": "EURUSD", "tool": "swing", "id": "swing:low:1:1.1", "v": "wrong", "what": "placement", "note": "x"})
+    assert st_ == 200 and r["marked"]["wrong"] == 1, r
+    print("duomo lab ok", S["respect"], S["baseRespect"])
