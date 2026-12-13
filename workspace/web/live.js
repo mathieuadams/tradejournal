@@ -142,11 +142,13 @@ export async function placeStockLive(req) {
 }
 
 // option ticket in live mode: open or close depending on the position held
-export async function placeOptionLive(occ, side, qty, limit) {
+export async function placeOptionLive(occ, side, qty, limit, { type, stop, duration } = {}) {
   const a = acct(), pos = a && a.positions.find(p => p.symbol === occ);
   const held = pos ? pos.qty : 0;
   const instruction = side === 'buy' ? (held < 0 ? 'BUY_TO_CLOSE' : 'BUY_TO_OPEN') : (held > 0 ? 'SELL_TO_CLOSE' : 'SELL_TO_OPEN');
-  return placeLive({ symbol: occ, asset: 'option', instruction, qty, type: limit ? 'LIMIT' : 'MARKET', price: limit || undefined }, limit ? limit * qty * 100 : null);
+  const t = type || (limit ? 'LIMIT' : 'MARKET');
+  const px = t === 'LIMIT' || t === 'STOP_LIMIT' ? limit : undefined, st = t === 'STOP' || t === 'STOP_LIMIT' ? stop : undefined;
+  return placeLive({ symbol: occ, asset: 'option', instruction, qty, type: t, price: px, stop: st, duration: duration || 'DAY' }, (px || st || pos?.mark || 0) * qty * 100 || null);
 }
 
 // ---------------------------------------------------------------- the chart

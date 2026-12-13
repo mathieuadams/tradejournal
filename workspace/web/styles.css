@@ -510,3 +510,13 @@ button.lnk:hover { text-decoration: underline; }
 .toolbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .toolbar > * { flex: none; }
 @container (max-width: 1250px) { .toolbar .tb > span:not(.tag) { display: none; } }
+/* options panel: positions on top, held contracts marked in the chain */
+.op-tbl td.held { background: rgba(41, 98, 255, .22) !important; box-shadow: inset 0 1px 0 #2962ff, inset 0 -1px 0 #2962ff; }
+.op-exps button.has b { color: #5b8cff; }
+table.op-pos tr[data-pos] { cursor: pointer; }
+table.op-pos tr[data-pos]:hover td { background: rgba(128,128,128,.08); }
+table.op-pos tr.cur td:first-child { box-shadow: inset 2px 0 0 #2962ff55; }
+table.op-pos tr.on td { background: rgba(41, 98, 255, .16); }
+.op-head .btn.sm { margin-right: 8px; }
+.op-otype button, .op-dur button { flex: 1; font-size: 12px; }
+.op-px { cursor: pointer; color: #5b8cff; margin-left: 4px; font-size: 11px; }

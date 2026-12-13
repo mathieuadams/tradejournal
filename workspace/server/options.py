@@ -132,8 +132,9 @@ class Options:
             try:
                 xs = self._cached(("sexp", und), 1800, lambda: sorted({c["exp"] for c in self.sch.chain(und)}))
                 return [e for e in xs if e > today or (e == today and now.hour < 16)]
-            except Exception:
-                pass
+            except Exception as e:
+                if not self.live():                  # never invent expirations when a real broker is connected
+                    raise ValueError(f"Schwab option chain for {und} failed: {str(e)[:160]}")
         xs = fake_expirations(und) if not self.live() else sorted({c["exp"] for c in self.contracts(und)})
         return [e for e in xs if e > today or (e == today and now.hour < 16)]       # today's expire at 16:00
 
@@ -144,8 +145,9 @@ class Options:
         if self.schwab_ok():
             try:
                 return self._cached(("schain", und, exp), 8, lambda: self._schwab_chain(und, exp, spot))
-            except Exception:
-                pass
+            except Exception as e:
+                if not self.live():                  # no simulated prices when Schwab is connected: show the error
+                    raise ValueError(f"Schwab option chain for {und} {exp} failed: {str(e)[:160]}")
         if not self.live():
             return self._fake_chain(und, exp, spot)
         return self._cached(("chain", und, exp), 8, lambda: self._live_chain(und, exp, spot))

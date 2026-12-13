@@ -14,10 +14,13 @@ const f2 = v => v == null ? '—' : (+v).toFixed(2);
 const sgn = v => (v > 0 ? '+' : '') + money(v, 0);
 const qty = v => hidden() ? '••' : String(v);
 
+export function setCampaignUnderlying(u) { if (C.und !== u) { C.und = u; C.und_set = true; C.data = null; } }
+
 export async function renderCampaign(force) {
   const el = document.getElementById('opCamp'); if (!el) return;
   const a = acct(); if (!a) { el.innerHTML = ''; return; }
   const want = C.und || (W.tab().symbol || '').toUpperCase();
+  if (C.data && !C.data.error && C.data.underlying === want) draw(el);   // the last answer right away: the panel keeps its height
   if (force || !C.data || C.data.underlying !== want || Date.now() - C.at > 60000) {
     if (C.busy) return draw(el);
     C.busy = true; C.und = want;
@@ -35,6 +38,12 @@ export async function renderCampaign(force) {
 }
 
 function draw(el) {
+  const keep = [el.closest('.pbody'), el.closest('.pbody')?.parentElement].filter(Boolean).map(x => [x, x.scrollTop]);
+  drawBody(el);
+  for (const [x, t] of keep) if (x.scrollTop !== t) x.scrollTop = t;
+}
+
+function drawBody(el) {
   const d = C.data; if (!d) { el.innerHTML = '<div class="dim">Loading…</div>'; return; }
   if (d.error) { el.innerHTML = `<div class="note warn-box">Campaign: ${esc(d.error)}</div>`; return; }
   const r = d.result, inc = new Set(d.include), groups = d.groups || [];

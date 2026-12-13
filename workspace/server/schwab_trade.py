@@ -382,7 +382,7 @@ class FakeTrade:
         now = datetime.now(timezone.utc)
         ago = lambda d, h=15: (now - timedelta(days=d)).replace(hour=h, minute=0, second=0, microsecond=0).isoformat()
         exp = (now + timedelta(days=40)).strftime("%y%m%d")
-        c350, c380 = f"WDC   {exp}C00350000", f"WDC   {exp}C00380000"
+        c350, c380 = f"WDC   {exp}C00320000", f"WDC   {exp}C00340000"
         self.txs = [
             self._tx(1, ago(20), [("OPTION", c350, 2, 15.00, "OPENING")], 1.30),
             self._tx(2, ago(12), [("OPTION", c380, -2, 2.50, "OPENING")], 1.30),
