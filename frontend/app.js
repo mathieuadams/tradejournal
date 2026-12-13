@@ -246,10 +246,25 @@ function route() {
   if (S.heat) { S.heat.destroy(); S.heat = null; }
   const h = (location.hash || '#running').slice(1), [page, arg] = h.split('/');
   S.page = page;
-  const navKey = page === 'strategy' ? 'research' : page === 'earnings' && arg === 'qqq' ? 'earnings/qqq' : page;
-  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.r === navKey));
-  const v = { running: vRunning, chart: vChart, research: vResearch, strategy: () => vStrategy(arg), data: vData, levels: vLevels, fractal: vFractal, earnings: () => vEarnings(arg === 'qqq' ? 'qqq' : 'spy'), etf: () => vEtf(), swing: () => vSwing() }[page] || vRunning;
+  const group = { strategy: 'research', chart: 'research', fractal: 'swing', earnings: 'swing', etf: 'swing', levels: 'swing' }[page] || page;
+  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.r === group));
+  subnav(group, page === 'earnings' && arg === 'qqq' ? 'earnings/qqq' : page);
+  const v = { running: vRunning, chart: vChart, research: vResearch, strategy: () => vStrategy(arg), data: vData, levels: vLevels, fractal: vFractal, earnings: () => vEarnings(arg === 'qqq' ? 'qqq' : 'spy'), etf: () => vEtf(), swing: () => vSwing(), papers: vPapers }[page] || vRunning;
   v().catch(e => { $('#view').innerHTML = `<div class="panel"><div class="empty loss">${esc(e.message)}</div></div>`; });
+}
+const SUBNAV = {
+  swing: [['swing', 'Strategies'], ['fractal', 'Fractal'], ['earnings', 'Earnings SPY'], ['earnings/qqq', 'Earnings QQQ'], ['etf', 'ETF']],
+  research: [['research', 'Strategies'], ['chart', 'Chart']],
+};
+function subnav(group, key) {
+  const el = $('#subnav'); if (!el) return;
+  const items = SUBNAV[group];
+  el.hidden = !items;
+  el.innerHTML = items ? items.map(([k, l]) => `<a href="#${k}" class="${k === key || (key === 'strategy' && k === 'research') ? 'on' : ''}">${l}</a>`).join('') : '';
+}
+async function vPapers() {
+  view(`${head('Research papers', 'Drop a paper: Claude reads it, the strategy is backtested (daily bars from 2008, 5-minute bars from 2016; out of sample = after publication), and the edge is filed.')}<div id="sw-body"><div class="panel"><div class="empty">Loading…</div></div></div>`);
+  return ppLoad();
 }
 const view = html => { $('#view').innerHTML = html; };
 const head = (title, sub, right = '') => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<div class="dim" style="margin-top:4px">${sub}</div>` : ''}</div><div class="grow"></div>${right}</div>`;
@@ -530,7 +545,9 @@ async function vRunning() {
         <div class="bd note" style="border-top:1px solid var(--line)">${any ? `Candles stored: ${Object.entries(r.coverage).map(([s, c]) => `${s} ${c.from || '—'} → ${(c.to || '').replace('T', ' ')}`).join(' · ')}` : 'No market data yet: <a href="#data">connect Databento and download the candles</a>.'}</div>
       </aside>
     </div>
+    <div id="pf-box">${typeof pfHtml === 'function' ? pfHtml() : ''}</div>
     ${fz ? frozenHtml(fz.L, fz.err) : ''}`);
+  if (typeof pfLoad === 'function' && !S.pf.r && !S.pf.busy) pfLoad();
   S.timers.push(setInterval(() => { if (S.page === 'running' && !document.hidden) vRunning().catch(() => {}); }, 60000));
 }
 function spark(xs) { if (!xs || !xs.length) return ''; const lo = Math.min(...xs), hi = Math.max(...xs); return xs.map((v, i) => `<i style="height:${6 + (v - lo) / (hi - lo || 1) * 38}px;${i === xs.length - 1 ? 'background:#E7EAF0' : ''}"></i>`).join(''); }

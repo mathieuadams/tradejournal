@@ -1901,6 +1901,28 @@ def SW_clean_default():
 
 
 
+def test_propfirm():
+    import propfirm as P
+    R = P.clean({"firm": "topstep50"})
+    cal = P._calendar("2024-01-01", "2024-03-31")
+    x = P.simulate({d: [400.0] for d in cal}, cal, R, 1)
+    assert x["mll"] == 0 and x["days"][0] == 8, x                         # 8 x $400 > $3,000, best day 400 <= 50%
+    x = P.simulate({d: [-700.0] for d in cal}, cal, R, 1)
+    assert x["pass"] == 0 and x["mll"] > 0
+    x = P.simulate({cal[0]: [3500.0], **{d: [10.0] for d in cal[1:]}}, cal, R, 1)
+    assert x["pass"] == 0                                                   # one $3,500 day breaks the 50% consistency target
+    x = P.simulate({cal[0]: [3500.0]}, cal, dict(R, consistency=0, minDays=1), 1)
+    assert x["pass"] == 1
+    x = P.simulate({cal[0]: [1500.0], cal[1]: [-1600.0], cal[2]: [-450.0]}, cal, dict(R, consistency=0), 1)
+    assert x["mll"] == 2, x                                                 # EOD trailing: the floor moved up to -$500
+    x = P.simulate({cal[0]: [1500.0], cal[1]: [-1600.0], cal[2]: [-450.0]}, cal, dict(R, consistency=0, trail="static"), 1)
+    assert x["mll"] == 1, x                                                 # static: only the start at day 2 (-2,050) fails
+    x = P.simulate({cal[0]: [-600.0, -600.0, 900.0]}, cal, dict(R, dll=1000, dllHard=False), 1)
+    assert x["mll"] == 0                                                    # the daily limit stops the day at -$1,000
+    assert abs(P._unit_pnl({"g1": 100.0, "c1": 6.5}, "micro", 2.25) - (10 - (1.24 + 0.2))) < 1e-9
+    print("propfirm ok")
+
+
 def test_papers():
     import papers, base64
     from datetime import date as _d, timedelta as _td

@@ -6,7 +6,8 @@ const SW_UNI_T = [['fut', 'Futures (30 CME markets)'], ...SW_UNI];
 
 async function vSwing() {
   const W = S.sw;
-  const tabs = ['qulla', 'turtle', 'btm', 'hol', 'ivc', 'uoa', 'qqqi', 'diag', 'sdc', 'gotobi', 'trsi', 'ivs', 'papers'].map(k => `<button class="btn${W.kind === k ? ' primary' : ''}" data-sw-kind="${k}">${SW_LABEL[k]}</button>`).join(' ');
+  if (W.kind === 'papers') W.kind = 'qulla';
+  const tabs = ['qulla', 'turtle', 'btm', 'hol', 'ivc', 'uoa', 'qqqi', 'diag', 'sdc', 'gotobi', 'trsi', 'ivs'].map(k => `<button class="btn${W.kind === k ? ' primary' : ''}" data-sw-kind="${k}">${SW_LABEL[k]}</button>`).join(' ');
   view(`${head('Swing', 'Daily breakout strategies: Turtle on 30 CME futures (or stocks / ETFs), Qullamaggie on the whole US market (delisted stocks included), the S&P 500 / Nasdaq-100 or the ETF list. The last 5 years are the test period.')}<div style="margin-bottom:12px">${tabs}</div><div id="sw-body"><div class="panel"><div class="empty">Loading…</div></div></div>`);
   if (W.kind === 'btm') return imLoad();
   if (W.kind === 'hol') return hoLoad();
@@ -18,7 +19,6 @@ async function vSwing() {
   if (W.kind === 'gotobi') return gbLoad();
   if (W.kind === 'trsi') return trLoad();
   if (W.kind === 'ivs') return ivLoad();
-  if (W.kind === 'papers') return ppLoad();
   await swLoad();
 }
 

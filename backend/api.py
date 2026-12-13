@@ -524,6 +524,17 @@ def running(sub, claims, body, q):
     return out
 
 
+@route("GET", "/propfirm")
+def propfirm_run(sub, claims, body, q):
+    import propfirm
+    r = dict(q or {})
+    if r.get("ids"):
+        r["ids"] = [x for x in str(r["ids"]).split(",") if x]
+    if "dllHard" in r:
+        r["dllHard"] = r["dllHard"] in ("1", "true", True)
+    return propfirm.run(sub, r)
+
+
 @route("GET", "/strategies")
 def strategies(sub, claims, body, q):
     return {"strategies": strategy.listing(sub), "setups": strategy.NAMES, "coverage": futdata.coverage()}

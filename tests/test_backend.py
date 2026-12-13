@@ -145,6 +145,11 @@ def test_05_strategy_protocol():
     pt = strategy.trades(SUB, sid, "paper")
     assert pt and all(t["d"] >= s["paper"]["since"] for t in pt) and s["paper"]["n"] == sum(1 for t in pt if t["status"] == "closed")
     st, run = call("GET", "/running")
+    st, pf = call("GET", "/propfirm", q={"firm": "apex50eod", "unit": "micro"})
+    assert st == 200 and pf["rows"] and pf["rules"]["unit"] == "micro" and pf["rules"]["target"] == 3000, pf
+    row = pf["rows"][0]
+    assert row.get("error") or (row["sizes"] and all(0 <= (z["pass"] or 0) <= 1 for z in row["sizes"])), row
+    print("propfirm", {k: row.get(k) for k in ("name", "trades", "best")})
     assert st == 200 and [m["sym"] for m in run["markets"]] == ["NQ", "ES"] and run["strategies"][0]["id"] == sid
     st, ch = call("GET", "/chart", q={"sym": "NQ", "tf": "1", "days": "5", "strat": sid})
     assert st == 200 and isinstance(ch["marks"], list)

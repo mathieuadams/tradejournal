@@ -179,3 +179,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbadge.ok { color: var(--buyT); background: var(--selB); border-color: var(--buy); }
 .tbl tr.sel td { background: rgba(56,139,253,.15); }
 .warnT { color: var(--sellT); }
+
+.subnav { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 20px 0; border-bottom: 1px solid var(--line); background: var(--bar); }
+.subnav[hidden] { display: none; }
+.subnav a { padding: 7px 12px 9px; color: var(--muted); text-decoration: none; font-size: 14px; border-bottom: 2px solid transparent; }
+.subnav a:hover { color: var(--text); }
+.subnav a.on { color: var(--text); border-bottom-color: var(--accent, #4da3ff); }

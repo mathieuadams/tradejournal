@@ -12,7 +12,7 @@ async function ppLoad(keepDetail) {
   if (P.open && (!keepDetail || !P.d || PP_WAIT.includes((v.items.find(x => x.id === P.open) || {}).status) || ((P.d.item || {}).status !== (v.items.find(x => x.id === P.open) || {}).status))) {
     try { P.d = await api('/papers/' + P.open); } catch (e) { P.open = null; P.d = null; }
   }
-  if (S.sw.kind !== 'papers' || !$('#sw-body')) return;
+  if (S.page !== 'papers' || !$('#sw-body')) return;
   ppRender();
   clearTimeout(ppLoad.h);
   if ((v.job && v.job.status === 'running') || v.items.some(x => PP_WAIT.includes(x.status))) ppLoad.h = setTimeout(() => ppLoad(true), 5000);
@@ -33,7 +33,7 @@ const ppMed = xs => { xs = xs.filter(x => x != null).sort((a, b) => a - b); retu
 function ppHtml() {
   const P = S.pp, v = P.v || { items: [], lists: {} }, j = v.job || {}, run = j.status === 'running';
   const it = v.items || [];
-  let h = `<section class="panel"><div class="hd"><h2>Research papers</h2><span class="dim" style="font-size:13px">Drop a paper → Claude reads it → the strategy is backtested (daily bars, 2008 on; out of sample = after publication) → the edge is filed</span><div class="grow"></div>
+  let h = `<section class="panel"><div class="hd"><h2>Add a paper</h2><div class="grow"></div>
       ${it.some(x => PP_WAIT.includes(x.status)) && !run ? '<button class="btn" data-ppb="process">Process the queue</button>' : ''}</div>
     ${!(v.claude || {}).connected ? `<div class="bd warnT">Connect the Anthropic API first (Data → Anthropic): Claude reads the papers with your key.</div>` : ''}
     ${run ? `<div class="bd dim">${esc(j.msg || 'Working…')}</div>` : j.status === 'error' ? `<div class="bd loss">${esc(j.msg || '')}</div>` : ''}
@@ -281,7 +281,7 @@ document.addEventListener('drop', async e => {
 });
 document.addEventListener('click', async e => {
   const P = S.pp, o = e.target.closest && e.target.closest('[data-ppo]');
-  if (o && $('#sw-body') && S.sw.kind === 'papers') {
+  if (o && $('#sw-body') && S.page === 'papers') {
     e.preventDefault(); P.open = o.dataset.ppo; P.spec = null; P.year = null;
     try { P.d = await api('/papers/' + P.open); } catch (err) { return toast(err.message); }
     ppRender(); const dd = $('#pp-detail'); if (dd) dd.scrollIntoView({ behavior: 'smooth' }); return;
