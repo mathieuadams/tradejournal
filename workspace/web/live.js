@@ -1,0 +1,177 @@
+// Live trading with Charles Schwab (real money) — the workspace server's /api/live (the journal's Schwab login).
+//  - top-left: the selected account's equity and today's P&L; the eye switches privacy mode (every amount and
+//    quantity blurred / masked, for screen sharing — also Alt+P)
+//  - Trade menu: "Paper" or "Schwab (live)": in live mode the chart's quick buy / sell, the order panel and the options
+//    ticket send real orders, each after a confirmation that says REAL MONEY
+//  - the chart: your Schwab fills on the symbol (stock fills at their price; option fills on the underlying's candle,
+//    e.g. "BTO 2 350C"), the stock position's average price and your working orders (cancel with ×)
+import { W } from './ctx.js';
+import { $, h, esc, api, toast, money, popover, closePopover, confirmDialog } from './util.js';
+
+const L = W.live = { accounts: [], fills: [], orders: [], err: '', configured: null, fake: false };
+const S = () => { W.state.liveAcct ??= null; W.state.broker ??= 'paper'; return W.state; };
+export const isLive = () => S().broker === 'schwab';
+export const acct = () => L.accounts.find(a => a.id === S().liveAcct) || L.accounts[0] || null;
+
+export function privacy(on) {
+  if (on != null) { W.state.privacy = !!on; W.save(); }
+  document.body.classList.toggle('privacy', !!W.state.privacy);
+  const b = $('#privBtn'); if (b) { b.classList.toggle('on', !!W.state.privacy); b.title = W.state.privacy ? 'Privacy mode ON: amounts hidden (Alt+P)' : 'Privacy mode: hide amounts for screen sharing (Alt+P)'; }
+  W.chart && W.chart.req(); W.emit('privacy', !!W.state.privacy);
+  renderPill();
+}
+
+async function loadAccounts(fresh) {
+  try {
+    const j = await api('live' + (fresh ? '?fresh=1' : ''));
+    L.configured = j.configured; L.err = j.error || ''; L.fake = !!j.fake;
+    L.accounts = j.accounts || [];
+    if (L.accounts.length && !L.accounts.some(a => a.id === S().liveAcct)) { W.state.liveAcct = L.accounts[0].id; W.save(); }
+  } catch (e) { L.err = e.message; }
+  renderPill(); W.emit('live');
+}
+async function loadFills() {
+  const a = acct(); if (!a) return;
+  try { L.fills = (await api(`live/fills?account=${a.id}&days=180`)).fills; } catch (e) { L.err = e.message; }
+  execs(); W.emit('live');
+}
+async function loadOrders() {
+  const a = acct(); if (!a) return;
+  try { L.orders = (await api(`live/orders?account=${a.id}`)).orders; } catch (e) { L.err = e.message; }
+  W.orderLines && W.orderLines(); W.emit('live');
+}
+export const refreshLive = async () => { await loadAccounts(true); await Promise.all([loadFills(), loadOrders()]); };
+
+function renderPill() {
+  const el = $('#eqPill'); if (!el) return;
+  const a = acct();
+  if (!L.configured) { el.innerHTML = `<span class="dim">Schwab</span> <span class="dim">${L.configured === false ? 'not connected' : '…'}</span>`; el.title = L.err || ''; return; }
+  const pc = a && a.start ? (a.equity - a.start) / a.start * 100 : null;
+  el.innerHTML = a ? `<span class="dim">${esc(a.label)}${L.fake ? ' (demo)' : ''}</span> <b class="pv">${money(a.equity, 0)}</b> <span class="pv ${a.day >= 0 ? 'up' : 'dn'}">${a.day >= 0 ? '+' : ''}${money(a.day, 0)}${pc != null ? ` (${pc >= 0 ? '+' : ''}${pc.toFixed(2)}%)` : ''}</span>` : '<span class="dim">no account</span>';
+  el.title = 'Charles Schwab · equity (liquidation value) and today\'s P&L · click for accounts';
+}
+
+function pillMenu(anchor) {
+  const st = S();
+  const m = h(`<div class="menu" style="width:300px">
+    <div class="pop-sec">Charles Schwab accounts</div>
+    ${L.accounts.map(a => `<button data-acct="${esc(a.id)}" class="${a.id === (acct() || {}).id ? 'on' : ''}">${esc(a.label)}<span class="grow"></span><span class="pv">${money(a.equity, 0)}</span></button>`).join('') || `<div class="dim" style="padding:6px 10px;font-size:12px">${esc(L.err || 'No account.')}</div>`}
+    ${acct() ? `<div class="dim" style="padding:2px 10px 6px;font-size:11.5px">Cash <span class="pv">${money(acct().cash, 0)}</span> · buying power <span class="pv">${money(acct().buyingPower, 0)}</span></div>` : ''}
+    <div class="msep"></div>
+    <button data-a="broker">${st.broker === 'schwab' ? '✓ ' : ''}Trade on Schwab (live, real money)</button>
+    <button data-a="paper">${st.broker !== 'schwab' ? '✓ ' : ''}Trade on the paper account</button>
+    <button data-a="priv">${W.state.privacy ? '✓ ' : ''}Privacy mode (Alt+P)</button>
+    <button data-a="ref">Refresh</button>
+  </div>`);
+  m.onclick = async e => {
+    const b = e.target.closest('[data-acct],[data-a]'); if (!b) return; closePopover();
+    if (b.dataset.acct) { W.state.liveAcct = b.dataset.acct; W.save(); renderPill(); loadFills(); loadOrders(); return; }
+    if (b.dataset.a === 'broker') setBroker('schwab');
+    if (b.dataset.a === 'paper') setBroker('paper');
+    if (b.dataset.a === 'priv') privacy(!W.state.privacy);
+    if (b.dataset.a === 'ref') refreshLive();
+  };
+  popover(anchor, m);
+}
+
+export async function setBroker(b) {
+  if (b === 'schwab') {
+    if (!L.configured || !acct()) { toast(L.err || 'No Schwab account loaded.', 'err'); return; }
+    if (!(await confirmDialog('Trade live on Schwab?', `<p style="margin:0 0 6px">Orders from the chart, the order panel and the options ticket will go to <b>${esc(acct().label)}</b> — <b>real money</b>.</p><p class="note">Every order still asks for confirmation. Switch back to Paper from the Trade menu.</p>`, 'Trade live', 'sell'))) return;
+  }
+  W.state.broker = b; W.save(); syncTradeBtn(); W.orderLines && W.orderLines(); W.emit('broker', b);
+  toast(b === 'schwab' ? `Live: orders go to Schwab ${acct().label}` : 'Paper trading');
+}
+export function syncTradeBtn() {
+  const t = $('#tradeBtn .tag'); if (t) { t.textContent = isLive() ? 'LIVE' : 'Paper'; t.classList.toggle('live', isLive()); }
+  const q = $('#quicktrade .qt-head');
+  if (q) q.innerHTML = isLive() ? `<span>Schwab ${esc((acct() || {}).label || '')}</span><span class="tag live">LIVE · real money</span>` : '<span>Paper account</span><span class="dim">● Simulated</span>';
+  if (W.state.side === 'order' && W.openSide) W.openSide('order', true);
+}
+
+// ---------------------------------------------------------------- orders (real money)
+const occLabel = s => { const m = /^([A-Z.]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(s || ''); return m ? `${m[1]} ${m[3]}/${m[4]}/${m[2]} ${+m[6] / 1000}${m[5]}` : s; };
+
+// order = {symbol, asset: 'stock'|'option', instruction, qty, type: MARKET|LIMIT|STOP|STOP_LIMIT, price, stop, duration}
+export async function placeLive(order, est) {
+  const a = acct(); if (!a) { toast('No Schwab account.', 'err'); return null; }
+  const what = `${order.instruction.replace(/_/g, ' ')} ${order.qty} ${order.asset === 'option' ? occLabel(order.symbol) : order.symbol} ${order.type === 'MARKET' ? 'at market' : order.type === 'LIMIT' ? `limit ${order.price}` : order.type === 'STOP' ? `stop ${order.stop}` : `stop ${order.stop} limit ${order.price}`} · ${order.duration || 'DAY'}`;
+  const ok = await confirmDialog('REAL MONEY — send to Schwab?', `<p style="margin:0 0 6px;font-size:15px"><b>${esc(what)}</b></p>
+    <p style="margin:0 0 6px">Account <b>${esc(a.label)}</b>${est ? ` · about <b>${money(est, 0)}</b>` : ''}</p>
+    <p class="note" style="color:#f23645">This is a live order in your Charles Schwab account.</p>`, 'Send live order', /^(BUY)/.test(order.instruction) ? 'buy' : 'sell');
+  if (!ok) return null;
+  try {
+    const r = await api('live/order', { ...order, account: a.id, confirm: 'LIVE' });
+    toast(`Sent to Schwab: ${what}${r.order.id ? ' · #' + r.order.id : ''}`, 'ok');
+    setTimeout(() => { loadOrders(); loadAccounts(true); loadFills(); }, 1500);
+    return r.order;
+  } catch (e) { toast('Schwab: ' + e.message, 'err'); return null; }
+}
+export async function cancelLive(id) {
+  const a = acct(); if (!a) return;
+  if (!(await confirmDialog('Cancel the Schwab order?', `Order #${esc(id)} in ${esc(a.label)}.`, 'Cancel order', 'sell'))) return;
+  try { await api('live/cancel', { account: a.id, id }); toast('Canceled'); loadOrders(); } catch (e) { toast('Schwab: ' + e.message, 'err'); }
+}
+
+// the chart's quick buy / sell and the order panel, in live mode (stocks)
+export async function placeStockLive(req) {
+  if (req.sl || req.tp) { toast('Live orders: stop-loss / take-profit brackets aren\'t sent yet — place the stop as its own order.', 'err'); return null; }
+  const a = acct(), pos = a && a.positions.find(p => p.symbol === req.symbol && p.asset === 'stock');
+  const q = pos ? pos.qty : 0;
+  const instruction = req.side === 'buy' ? (q < 0 ? 'BUY_TO_COVER' : 'BUY') : (q > 0 ? 'SELL' : 'SELL_SHORT');
+  const type = !req.type || req.type === 'market' ? 'MARKET' : req.type.toUpperCase();
+  const px = req.price || W.quotes[req.symbol]?.last || pos?.mark;
+  return placeLive({ symbol: req.symbol, asset: 'stock', instruction, qty: req.qty, type, price: type === 'LIMIT' ? req.price : undefined, stop: type === 'STOP' ? req.price : undefined }, px ? px * req.qty : null);
+}
+
+// option ticket in live mode: open or close depending on the position held
+export async function placeOptionLive(occ, side, qty, limit) {
+  const a = acct(), pos = a && a.positions.find(p => p.symbol === occ);
+  const held = pos ? pos.qty : 0;
+  const instruction = side === 'buy' ? (held < 0 ? 'BUY_TO_CLOSE' : 'BUY_TO_OPEN') : (held > 0 ? 'SELL_TO_CLOSE' : 'SELL_TO_OPEN');
+  return placeLive({ symbol: occ, asset: 'option', instruction, qty, type: limit ? 'LIMIT' : 'MARKET', price: limit || undefined }, limit ? limit * qty * 100 : null);
+}
+
+// ---------------------------------------------------------------- the chart
+export function liveLines(sym) {
+  const out = [], a = acct(); if (!a) return out;
+  for (const p of a.positions.filter(p => p.symbol === sym && p.asset === 'stock')) {
+    out.push({ id: 'livepos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `SCHWAB ${p.qty > 0 ? 'LONG' : 'SHORT'} ${W.state.privacy ? '••' : Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
+  }
+  for (const o of L.orders.filter(o => o.symbol === sym && o.asset === 'stock' && /WORKING|PENDING|QUEUED|ACCEPTED|AWAITING/.test(o.status || ''))) {
+    const px = o.type === 'STOP' ? o.stop : o.price; if (px == null) continue;
+    out.push({ id: 'live:' + o.id, kind: 'order', price: px, cancelable: !!o.cancelable, color: '#2962ff', label: `SCHWAB ${o.instruction} ${o.type} ${W.state.privacy ? '••' : o.qty}` });
+  }
+  return out;
+}
+
+function execs() {
+  if (!W.chart) return;
+  const sym = W.tab().symbol, out = [];
+  for (const f of L.fills) {
+    if (f.symbol !== sym && f.underlying !== sym) continue;
+    const t = Math.floor(Date.parse(f.t) / 1000); if (!Number.isFinite(t)) continue;
+    const buy = f.qty > 0, opt = f.asset === 'option';
+    const act = opt ? (buy ? (f.effect === 'closing' ? 'BTC' : 'BTO') : (f.effect === 'closing' ? 'STC' : 'STO')) : (buy ? 'B' : 'S');
+    out.push({ t, price: opt ? null : f.price, buy, label: opt ? `${act} ${Math.abs(f.qty)} ${f.strike}${f.cp}` : `${act} ${Math.abs(f.qty)} @ ${f.price}`, short: opt ? `${act} ${f.strike}${f.cp}` : act });
+  }
+  W.chart.setExecs(out);
+}
+
+export function mountLive() {
+  const top = $('.topbar'), brand = top.querySelector('.brand');
+  const box = h(`<div class="eqbox"><button class="pill eq" id="eqPill"><span class="dim">Schwab …</span></button><button class="icon-btn" id="privBtn" title="Privacy mode"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button></div>`);
+  brand.after(box);
+  $('#eqPill').onclick = e => pillMenu(e.currentTarget);
+  $('#privBtn').onclick = () => privacy(!W.state.privacy);
+  document.addEventListener('keydown', e => { if (e.altKey && (e.key === 'p' || e.key === 'P' || e.code === 'KeyP')) { e.preventDefault(); privacy(!W.state.privacy); } });
+  W.on('tab', () => { execs(); });
+  let lastSym = null;
+  setInterval(() => { const s = W.tab().symbol; if (s !== lastSym) { lastSym = s; execs(); W.orderLines && W.orderLines(); } }, 800);   // a new symbol on the chart
+  W.state.broker = 'paper';                              // live trading is switched on per session, never restored
+  privacy(); syncTradeBtn();
+  loadAccounts().then(() => { syncTradeBtn(); loadFills(); loadOrders(); });
+  setInterval(() => loadAccounts(), 30000);
+  setInterval(() => { loadOrders(); }, 15000);
+  setInterval(() => { loadFills(); }, 90000);
+}

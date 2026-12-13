@@ -38,7 +38,8 @@ export function toast(msg, kind = '', ms = 3500) {
   setTimeout(() => t.remove(), ms);
 }
 
-export const money = (v, d = 2) => (v < 0 ? '-$' : '$') + Math.abs(v ?? 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+export const hidden = () => document.body.classList.contains('privacy');   // privacy mode (screen sharing): amounts masked
+export const money = (v, d = 2) => hidden() ? '$•••' : (v < 0 ? '-$' : '$') + Math.abs(v ?? 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const signed = (v, d = 2) => (v >= 0 ? '+' : '') + (v ?? 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const pct = v => (v >= 0 ? '+' : '') + (v ?? 0).toFixed(2) + '%';
 const FX6 = /^(EUR|GBP|AUD|NZD|USD)(USD|JPY|CAD|CHF)$/;

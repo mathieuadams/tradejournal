@@ -70,6 +70,7 @@ export class Chart {
   setOrderLines(list) { this.orderLines = list; this.req(); }
   setFlow(f) { this.flow = f; this.req(); }
   setDuomo(d) { this.duomo = d; this.req(); }   // {v: one timeframe's view of the journal's /duomo/inspect answer, o: toggles}
+  setExecs(x) { this.execs = x; this.req(); }   // [{t, price|null, buy, label, short}] — your broker fills on this symbol
   setLab(x) { this.lab = x; this.req(); }   // {objs, sel, all} — Duomo Lab: one tool's objects and their lives
   setSync(t) { if (this.syncT !== t) { this.syncT = t; this.req(); } }   // {walls: [{t0, t1, call, put, flip}], bubbles: [{t, call, prem}], big} — options flow overlay
   setTool(t) { this.tool = t; this.pending = null; this.cv.style.cursor = t === 'cursor' ? 'default' : 'crosshair'; this.req(); }
@@ -160,6 +161,7 @@ export class Chart {
         for (const d of this.ind) if (d.visible !== false && d.out && this.isOverlay(d)) this.drawIndicator(g, pane, d, 'under');
         this.drawSeries(g, pane);
         if (this.flow) this.drawFlow(g, pane);
+        if (this.execs && this.execs.length) this.drawExecs(g, pane);
         if (this.duomo) this.drawDuomo(g, pane);
         if (this.syncT != null && !this.hover) this.drawSync(g, pane);
         if (this.lab) this.drawLab(g, pane);
@@ -613,6 +615,30 @@ export class Chart {
       const bx = this.hover.x + 20 + w > W ? Math.max(4, this.hover.x - 20 - w) : this.hover.x + 20, by = pane.y + pane.h - hh - 14;
       g.fillStyle = C.bg; g.globalAlpha = 0.95; roundRect(g, bx, by, w, hh, 4); g.fill(); g.globalAlpha = 1; g.strokeStyle = C.sep; g.lineWidth = 1; g.stroke();
       g.textAlign = 'left'; g.textBaseline = 'middle'; lines.forEach(([t, c], k) => { g.fillStyle = c; g.fillText(t, bx + 8, by + 12 + k * 15); });
+    }
+    g.restore();
+  }
+  // Your fills: a triangle at the fill price (stocks) or on the candle (options on the underlying), green buy / red sell,
+  // with a label when zoomed in or hovered (in privacy mode without quantities or prices).
+  drawExecs(g, pane) {
+    const D = this.data(), n = this.count(), bw = this.barW(), W = this.L.plotW, priv = document.body.classList.contains('privacy');
+    const hov = this.hover && this.hover.x < W ? Math.round(this.xToIdx(this.hover.x)) : null, stack = new Map();
+    g.save(); g.font = '600 10px Inter, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'center';
+    for (const e of this.execs) {
+      const i = Math.floor(this.tToIdx(e.t) + 1e-6); if (i < this.view.a - 1 || i > this.view.b + 1 || i < 0 || i >= n) continue;
+      const b = D[i]; if (!b) continue;
+      const x = this.idxToX(i), k = i + (e.buy ? 'b' : 's'), off = stack.get(k) || 0; stack.set(k, off + 13);
+      const y = e.price != null ? this.pY(pane, e.price) : e.buy ? this.pY(pane, b.l) + 9 + off : this.pY(pane, b.h) - 9 - off;
+      const r = Math.max(4, Math.min(7, bw * 0.45));
+      g.fillStyle = e.buy ? '#089981' : '#f23645'; g.strokeStyle = '#fff'; g.lineWidth = 1;
+      g.beginPath();
+      if (e.buy) { g.moveTo(x, y - r); g.lineTo(x - r, y + r * 0.8); g.lineTo(x + r, y + r * 0.8); } else { g.moveTo(x, y + r); g.lineTo(x - r, y - r * 0.8); g.lineTo(x + r, y - r * 0.8); }
+      g.closePath(); g.fill(); g.stroke();
+      if (bw > 7 || hov === i) {
+        const txt = priv ? e.short : e.label, w = g.measureText(txt).width + 8, ly = e.buy ? y + r + 9 : y - r - 9;
+        g.fillStyle = 'rgba(19,23,34,0.85)'; roundRect(g, x - w / 2, ly - 7, w, 14, 3); g.fill();
+        g.fillStyle = e.buy ? '#3ccfa5' : '#ff6b76'; g.fillText(txt, x, ly + 0.5);
+      }
     }
     g.restore();
   }

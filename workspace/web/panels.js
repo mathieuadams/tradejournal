@@ -7,6 +7,7 @@ import { mountEditor } from './editor.js';
 import { mountResearch } from './research.js';
 import { mountFrozen } from './frozen.js';
 import { mountOptions } from './options.js';
+import { isLive, acct as liveAcct } from './live.js';
 import { mountThinkback } from './thinkback.js';
 
 let current = null;
@@ -158,7 +159,7 @@ function renderOrder(el) {
   el.innerHTML = '';
   el.appendChild(h(`<div class="ph"><h3>Order panel</h3><span class="grow"></span><button class="icon-btn x" title="Close">✕</button></div>`));
   const body = h(`<div class="pbody">
-    <div class="row" style="justify-content:space-between;margin-bottom:8px"><b>Paper Trading</b><span class="tag" style="flex:none">Paper</span></div>
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">${isLive() ? `<b>Charles Schwab ${esc((liveAcct() || {}).label || '')}</b><span class="tag live" style="flex:none">LIVE</span>` : '<b>Paper Trading</b><span class="tag" style="flex:none">Paper</span>'}</div>
     <div class="note" style="margin:-4px 0 10px">Simulated, not real money</div>
     <div class="kv" id="opAcct"></div>
     <div class="hr"></div>
@@ -175,7 +176,7 @@ function renderOrder(el) {
       <label class="field"><span>Take profit</span><div class="inline-inp"><input id="opTp" type="number" step="any" placeholder="Optional" value="${esc(op.tp)}"><button data-pct="tp">Use 2%</button></div></label></div>
     <div class="note" id="opRisk"></div>
     <button class="btn op-place ${op.side === 'buy' ? 'buy' : 'sell'}" id="opPlace">…</button>
-    <div class="note" style="text-align:center;margin-top:6px">Paper · fills are estimates at the last trade</div>
+    <div class="note" style="text-align:center;margin-top:6px">${isLive() ? '<b style="color:#f23645">Real money</b> · every order is confirmed first · stop-loss / take-profit go as their own orders' : 'Paper · fills are estimates at the last trade'}</div>
     <div class="hr"></div>
     <div class="toggle">Ask before placing <span class="sw ${st.ask_before ? 'on' : ''}" data-sw="ask_before"></span></div>
     <div class="toggle">Kill switch <span class="sw ${st.kill_switch ? 'on' : ''}" data-sw="kill_switch"></span></div>

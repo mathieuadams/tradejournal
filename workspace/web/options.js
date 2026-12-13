@@ -2,6 +2,8 @@
 // for the Alpaca paper account, and its option positions.
 import { W } from './ctx.js';
 import { h, esc, api, toast, money } from './util.js';
+import { isLive, placeOptionLive, acct as liveAcct } from './live.js';
+import { renderCampaign } from './campaign.js';
 
 const O = { sym: null, exps: [], exp: null, chain: null, n: 12, cols: 'basic', sel: null, err: null, source: '', busy: false };
 let root = null, timer = null;
@@ -13,8 +15,10 @@ const int = v => v == null ? '—' : (+v >= 1000 ? (v / 1000).toFixed(1) + 'k' :
 const dte = e => { const d = Math.round((Date.parse(e + 'T16:00:00-05:00') - Date.now()) / 86400000); return d <= 0 ? '0d' : d + 'd'; };
 const expLabel = e => { const d = new Date(e + 'T12:00:00Z'); return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
 
+let hooked = false;
 export function mountOptions(el) {
   root = el; el.innerHTML = '';
+  if (!hooked) { hooked = true; W.on('live', () => renderPositions()); W.on('broker', () => render(true)); W.on('privacy', () => render(true)); }
   el.appendChild(h(`<div class="ph"><h3>Option chain</h3><span class="dim" id="opSrc" style="font-size:11.5px"></span><span class="grow"></span><button class="icon-btn" id="opRef" title="Refresh">⟳</button><button class="icon-btn x" title="Close">✕</button></div>`));
   el.appendChild(h(`<div class="pbody op" id="opBody"></div>`));
   el.querySelector('.ph .x').onclick = () => W.openSide('options');
@@ -26,7 +30,7 @@ export function mountOptions(el) {
     const a = e.target.closest('[data-a]'); if (!a) return;
     if (a.dataset.a === 'place') place();
     if (a.dataset.a === 'unsel') { O.sel = null; render(); }
-    if (a.dataset.a === 'close') closePos(a.dataset.sym, +a.dataset.qty);
+    if (a.dataset.a === 'close') closePos(a.dataset.sym, +a.dataset.qty, a.dataset.live === '1');
     if (a.dataset.a === 'side') { O.sel.side = a.dataset.v; O.sel.limit = defLimit(); render(); }
   };
   body.onchange = e => {
@@ -85,8 +89,8 @@ function render(quiet) {
   const head = `<div class="op-head"><div><b class="op-sym">${esc(O.sym || '')}</b> ${C ? `<span class="mono">${f2(C.spot)}</span>` : ''}</div><span class="grow"></span>
     <label class="op-mini">Strikes <select id="opN">${[8, 12, 20, 40, 999].map(n => `<option value="${n}" ${O.n === n ? 'selected' : ''}>${n === 999 ? 'All' : '±' + n}</option>`).join('')}</select></label>
     <label class="op-mini">Columns <select id="opCols"><option value="basic" ${O.cols === 'basic' ? 'selected' : ''}>Price · IV · Δ</option><option value="greeks" ${O.cols === 'greeks' ? 'selected' : ''}>Greeks</option></select></label></div>`;
-  if (O.err && !C) { el.innerHTML = head + exps + `<div class="note warn-box">${esc(O.err)}</div>`; return; }
-  if (!C) { el.innerHTML = head + exps + '<div class="dim" style="padding:20px">Loading the chain…</div>'; return; }
+  if (O.err && !C) { el.innerHTML = head + exps + `<div class="note warn-box">${esc(O.err)}</div><div id="opPos"></div>`; renderPositions(); return; }
+  if (!C) { el.innerHTML = head + exps + '<div class="dim" style="padding:20px">Loading the chain…</div><div id="opPos"></div>'; renderPositions(); return; }
   const rows = C.rows, spot = C.spot;
   let atm = 0; rows.forEach((r, i) => { if (Math.abs(r.strike - spot) < Math.abs(rows[atm].strike - spot)) atm = i; });
   const vis = O.n >= 999 ? rows : rows.slice(Math.max(0, atm - O.n), atm + O.n + 1);
@@ -136,7 +140,7 @@ function ticket() {
     <div class="row"><label class="field"><span>Contracts</span><input id="opQty" type="number" min="1" step="1" value="${O.sel.qty}"></label><label class="field"><span>Limit (per share)</span><input id="opLim" type="number" min="0.01" step="0.01" value="${O.sel.limit}"></label></div>
     <div class="op-math" id="opMath"></div>
     <button class="btn ${buy ? 'buy' : 'sell'} wide" data-a="place">${buy ? 'Buy' : 'Sell'} ${O.sel.qty} × ${l.call ? 'call' : 'put'} @ ${f2(O.sel.limit)} limit</button>
-    <div class="note" style="text-align:center">Sent to your Alpaca paper account (day order).</div></div>`;
+    <div class="note" style="text-align:center">${isLive() ? '<b style="color:#f23645">LIVE · Charles Schwab · real money</b> (day order, open / close picked from your position)' : 'Sent to your Alpaca paper account (day order).'}</div></div>`;
 }
 
 function ticketMath() {
@@ -151,6 +155,7 @@ function ticketMath() {
 async function place() {
   const s = O.sel; if (!s) return;
   if (!(s.limit > 0)) return toast('Limit price?', 'err');
+  if (isLive()) { await placeOptionLive(s.symbol, s.side, s.qty, s.limit); renderCampaign(true); return; }
   if (!confirm(`${s.side === 'buy' ? 'Buy' : 'Sell'} ${s.qty} ${s.symbol} at ${s.limit.toFixed(2)} limit on your Alpaca paper account?`)) return;
   try { const r = await api('options/order', { symbol: s.symbol, side: s.side, qty: s.qty, type: 'limit', limit: s.limit }); toast(`Order ${r.order.status}: ${s.side} ${s.qty} ${s.symbol} @ ${s.limit.toFixed(2)}`, 'ok'); setTimeout(loadPositions, 1500); }
   catch (e) { toast(e.message, 'err'); }
@@ -159,14 +164,26 @@ async function place() {
 let POS = null;
 async function loadPositions() { try { POS = await api('options/positions'); } catch (e) { POS = { error: e.message, positions: [] }; } renderPositions(); }
 function renderPositions() {
-  const el = root && root.querySelector('#opPos'); if (!el || !POS) return;
-  if (POS.error) { el.innerHTML = `<div class="note warn-box">Alpaca: ${esc(POS.error)}</div>`; return; }
-  if (!POS.configured) { el.innerHTML = '<div class="note">Option orders go to your Alpaca paper account: save the Alpaca key on the journal\'s Data page.</div>'; return; }
-  el.innerHTML = `<div class="tree-sec">Option positions · Alpaca paper</div>${POS.positions.length ? `<table class="tbl rs-res"><tr><th class="t">Contract</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${POS.positions.map(p => `<tr><td class="t mono">${esc(p.symbol)}</td><td class="${p.qty > 0 ? 'up' : 'dn'}">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.price)}</td><td>${money(p.value, 0)}</td><td class="${p.upl > 0 ? 'up' : p.upl < 0 ? 'dn' : ''}">${money(p.upl)}</td><td><button class="btn sm" data-a="close" data-sym="${esc(p.symbol)}" data-qty="${p.qty}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No option positions.</div>'}`;
+  const el = root && root.querySelector('#opPos'); if (!el) return;
+  const a = liveAcct();
+  let sch = '';
+  if (a) {                                              // Schwab (real account): positions + the trade campaign, in any mode
+    const ps = a.positions.filter(p => p.asset === 'option');
+    sch = `<div class="tree-sec">Option positions · Charles Schwab ${esc(a.label)} <span class="tag live">LIVE</span></div>${ps.length ? `<table class="tbl rs-res"><tr><th class="t">Contract</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${ps.map(p => `<tr><td class="t mono">${esc(p.symbol)}</td><td class="${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.mark)}</td><td>${money(p.value, 0)}</td><td class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${money(p.pnl)}</td><td><button class="btn sm" data-a="close" data-live="1" data-sym="${esc(p.symbol)}" data-qty="${p.qty}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No option positions.</div>'}<div id="opCamp"></div>`;
+  }
+  if (isLive() || !POS) { el.innerHTML = sch; if (a) renderCampaign(); return; }
+  if (sch) { el.innerHTML = sch + '<div id="opPaper"></div>'; renderCampaign(); }
+  const pel = sch ? el.querySelector('#opPaper') : el;
+  if (POS.error) { pel.innerHTML = `<div class="note warn-box">Alpaca: ${esc(POS.error)}</div>`; return; }
+  if (!POS.configured) { pel.innerHTML = '<div class="note">Option orders go to your Alpaca paper account: save the Alpaca key on the journal\'s Data page.</div>'; return; }
+  pel.innerHTML = `<div class="tree-sec">Option positions · Alpaca paper</div>${POS.positions.length ? `<table class="tbl rs-res"><tr><th class="t">Contract</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${POS.positions.map(p => `<tr><td class="t mono">${esc(p.symbol)}</td><td class="${p.qty > 0 ? 'up' : 'dn'}">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.price)}</td><td>${money(p.value, 0)}</td><td class="${p.upl > 0 ? 'up' : p.upl < 0 ? 'dn' : ''}">${money(p.upl)}</td><td><button class="btn sm" data-a="close" data-sym="${esc(p.symbol)}" data-qty="${p.qty}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No option positions.</div>'}`;
 }
-async function closePos(sym, qty) {
+async function closePos(sym, qty, live) {
+  live = live || isLive();
   const leg = findLeg(sym), side = qty > 0 ? 'sell' : 'buy';
-  const px = leg ? (side === 'sell' ? leg.bid : leg.ask) : 0;
+  const lp = live ? (liveAcct()?.positions.find(p => p.symbol === sym) || {}).mark : 0;
+  const px = leg ? (side === 'sell' ? leg.bid : leg.ask) : lp;
   const lim = prompt(`Close ${Math.abs(qty)} ${sym}: limit price`, px ? px.toFixed(2) : ''); if (lim == null) return;
+  if (live) { await placeOptionLive(sym, side, Math.abs(qty), +lim > 0 ? +lim : null); return; }
   try { await api('options/order', { symbol: sym, side, qty: Math.abs(qty), type: +lim > 0 ? 'limit' : 'market', limit: +lim }); toast('Close order sent', 'ok'); setTimeout(loadPositions, 1500); } catch (e) { toast(e.message, 'err'); }
 }

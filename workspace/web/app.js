@@ -1,6 +1,7 @@
 // Workspace shell: tabs, data feed (history + live stream), chart wiring, toolbar, drawing tools, replay, paper trading glue.
 import { mountFlow } from './flowov.js';
 import { mountDuomo } from './duomoov.js';
+import { mountLive, isLive, placeStockLive, liveLines, cancelLive, setBroker, acct as liveAcct } from './live.js';
 import { Chart, newId, nyParts, fmtPrice } from './chart.js';
 import { compile, run, tfSeconds, securityRequests } from './pine.js';
 import { LIBRARY } from './library.js';
@@ -291,6 +292,7 @@ W.refreshQuotes = refreshQuotes;
 
 // ------------------------------------------------------------------------------------------------ paper trading
 W.placeOrder = async (req, { confirm } = {}) => {
+  if (isLive()) return placeStockLive(req);             // Schwab, real money (its own confirmation, always)
   const ask = confirm ?? (W.account ? W.account.settings.ask_before : true);
   const desc = `${req.side === 'buy' ? 'Buy' : 'Sell'} ${req.qty} ${req.symbol} ${req.type === 'market' || !req.type ? 'at market' : `${req.type} @ ${req.price}`}${req.sl ? ` · SL ${req.sl}` : ''}${req.tp ? ` · TP ${req.tp}` : ''}`;
   if (ask && !(await confirmDialog('Place paper order?', `<p style="margin:0 0 6px"><b>${esc(desc)}</b></p><p class="note">Simulated account, no real money. Turn off “Ask before placing” in the order panel to skip this.</p>`, 'Place order', req.side === 'buy' ? 'buy' : 'sell'))) return null;
@@ -299,9 +301,10 @@ W.placeOrder = async (req, { confirm } = {}) => {
 };
 W.paper = async (action, body = {}) => { try { const r = await api('paper/' + action, body); W.account = r.account; W.emit('account', r.account); orderLines(); return r; } catch (e) { toast(e.message, 'err'); throw e; } };
 function orderLines() {
+  if (isLive()) { W.chart.setOrderLines(liveLines(W.tab().symbol)); return; }
   const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines([]); return; }
   const prec = W.chart.prec;
-  for (const p of a.positions.filter(p => p.symbol === sym)) out.push({ id: 'pos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `${p.qty > 0 ? 'LONG' : 'SHORT'} ${Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
+  for (const p of a.positions.filter(p => p.symbol === sym)) out.push({ id: 'pos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `${p.qty > 0 ? 'LONG' : 'SHORT'} ${W.state.privacy ? '••' : Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
   for (const o of a.orders.filter(o => o.symbol === sym)) {
     if (o.price != null) out.push({ id: o.id, kind: 'order', price: o.price, draggable: true, cancelable: true, color: o.note === 'sl' ? '#f23645' : o.note === 'tp' ? '#089981' : '#2962ff', label: o.note === 'sl' ? `SL ${o.qty}` : o.note === 'tp' ? `TP ${o.qty}` : `${o.side.toUpperCase()} ${o.type.toUpperCase()} ${o.qty}` });
     if (!o.reduce_only && o.sl) out.push({ id: o.id + ':sl', kind: 'order', price: o.sl, draggable: true, color: '#f23645', label: `SL ${o.qty}` });
@@ -407,8 +410,8 @@ function tradeMenu(anchor) {
   const st = W.account ? W.account.settings : {};
   const m = h(`<div class="menu" style="width:260px">
     <div class="pop-sec">Trade on</div>
-    <button class="on">Paper trading <span class="tag">Paper</span><span class="grow"></span><span class="dim">${W.account ? money(W.account.equity, 0) : ''}</span></button>
-    <button disabled style="opacity:.5">Connect a broker (coming)</button>
+    <button data-a="paper" class="${isLive() ? '' : 'on'}">Paper trading <span class="tag">Paper</span><span class="grow"></span><span class="dim">${W.account ? money(W.account.equity, 0) : ''}</span></button>
+    <button data-a="schwab" class="${isLive() ? 'on' : ''}">Charles Schwab <span class="tag live">LIVE</span><span class="grow"></span><span class="dim">${liveAcct() ? esc(liveAcct().label) + ' ' + money(liveAcct().equity, 0) : 'not connected'}</span></button>
     <div class="msep"></div>
     <button data-a="order">Order panel</button>
     <button data-a="bottom">Trading panel (positions, orders, history)</button>
@@ -416,10 +419,12 @@ function tradeMenu(anchor) {
     <div class="msep"></div>
     <button data-a="ask">${st.ask_before ? '✓ ' : ''}Ask before placing</button>
     <button data-a="kill">${st.kill_switch ? '✓ ' : ''}Kill switch (block new orders)</button>
-    <button data-a="flatten">Flatten everything</button>
+    <button data-a="flatten">Flatten everything (paper)</button>
   </div>`);
   m.onclick = async e => {
     const a = e.target.closest('[data-a]'); if (!a) return; closePopover();
+    if (a.dataset.a === 'paper') setBroker('paper');
+    if (a.dataset.a === 'schwab') setBroker('schwab');
     if (a.dataset.a === 'order') openSide('order', true);
     if (a.dataset.a === 'bottom') toggleBottom(true);
     if (a.dataset.a === 'qt') { W.state.quicktrade = !W.state.quicktrade; $('#quicktrade').classList.toggle('hide', !W.state.quicktrade); W.save(); }
@@ -574,7 +579,7 @@ async function boot() {
       else if (id.endsWith(':tp')) W.paper('modify', { id: id.slice(0, -3), tp: price }).catch(() => {});
       else W.paper('modify', { id, price }).catch(() => {});
     },
-    onOrderCancel: id => W.paper('cancel', { id }).catch(() => {}),
+    onOrderCancel: id => String(id).startsWith('live:') ? cancelLive(String(id).slice(5)) : W.paper('cancel', { id }).catch(() => {}),
     onReplayPick: i => startReplay(i),
     onContext: chartContext,
     legendSlot: $('#quicktrade'),
@@ -590,6 +595,7 @@ async function boot() {
   $('#histBtn').onclick = e => histMenu(e.currentTarget);
   mountFlow();
   mountDuomo();
+  mountLive();
   $('#undoBtn').onclick = doUndo; $('#redoBtn').onclick = doRedo;
   $('#tradeBtn').onclick = () => tradeMenu($('#tradeBtn'));
   $('#snapBtn').onclick = () => { const a = document.createElement('a'); a.href = W.chart.snapshot(2400); a.download = `${W.tab().symbol}-${W.tab().tf}.jpg`; a.click(); };

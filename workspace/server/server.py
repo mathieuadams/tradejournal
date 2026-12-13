@@ -32,6 +32,8 @@ from paper import Paper, PaperError  # noqa: E402
 from frozen import Frozen, FrozenError  # noqa: E402
 import alpaca_paper  # noqa: E402
 import options  # noqa: E402
+import schwab_trade  # noqa: E402
+import campaign  # noqa: E402
 
 PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST", "127.0.0.1")
@@ -134,6 +136,8 @@ if os.environ.get("SCHWAB_TABLE"):                       # IV rank history (Unus
 HUB = Hub(MKT)
 ALPACA = alpaca_paper.AlpacaPaper(os.environ.get("ALPACA_KEY_ID", ""), os.environ.get("ALPACA_SECRET_KEY", ""))
 OPTIONS = options.Options(ALPACA, MKT.last, getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None))
+_SCH = getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None)
+LIVE = schwab_trade.FakeTrade(MKT.last) if os.environ.get("LIVE_FAKE") else (schwab_trade.SchwabTrade(_SCH) if _SCH else None)
 FROZEN = Frozen(os.path.join(DATA_DIR, "frozen.json"), MKT, HUB.paper, interval=0 if os.environ.get("FROZEN_OFF") else 20, alpaca=ALPACA)
 STATE_PATH = os.path.join(DATA_DIR, "workspace.json")
 STATE_LOCK = threading.Lock()
@@ -311,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if p.startswith("paper"):
             return self._paper(p[5:].strip("/"), m)
+        if p == "live" or p.startswith("live/"):
+            return self._live(p[5:], q, m)
         if p.startswith("options/"):
             return self._options(p[8:], q, m)
         if p == "thinkback/contract" and m == "GET":
@@ -339,6 +345,54 @@ class Handler(BaseHTTPRequestHandler):
         if p == "chats" or p.startswith("chats/"):
             return self._chats(p[6:], m)
         return self._json({"error": "Not found"}, 404)
+
+    def _live(self, what, q, m):
+        """The user's Charles Schwab accounts (real money): accounts / fills / orders / campaign, and orders (POST with
+        confirm = "LIVE", sent only after the page's confirmation)."""
+        if LIVE is None:
+            return self._json({"configured": False, "error": "No Schwab login on the workspace server (log in in the journal: Data -> Charles Schwab)."})
+        try:
+            if what == "" and m == "GET":
+                return self._json({"configured": True, "accounts": LIVE.accounts(fresh=q.get("fresh") == "1"), "fake": isinstance(LIVE, schwab_trade.FakeTrade)})
+            acct = str(q.get("account") or "")
+            if what == "fills" and m == "GET":
+                return self._json({"fills": LIVE.fills(acct, int(q.get("days") or 120))})
+            if what == "orders" and m == "GET":
+                return self._json({"orders": LIVE.orders(acct, int(q.get("days") or 7))})
+            if what == "campaign" and m == "POST":
+                b = self._body()
+                acct = str(b.get("account") or "")
+                und = str(b.get("underlying") or "").upper()
+                fills = LIVE.fills(acct, int(b.get("days") or 180))
+                acc = next((a for a in LIVE.accounts() if a["id"] == acct), None)
+                pos = acc["positions"] if acc else []
+                if not und:
+                    return self._json({"groups": campaign.groups(fills, pos)})
+                inc = b.get("include")
+                inc = set(inc) if isinstance(inc, list) else set(campaign.default_include(fills, pos, und))
+                mine = [f for f in fills if f["underlying"] == und]
+                spot = MKT.last(und)
+                if not spot:
+                    try:
+                        spot = (MKT.quotes([und]).get(und) or {}).get("last")
+                    except Exception:
+                        spot = None
+                res = campaign.campaign(mine, pos, spot, inc)
+                return self._json({"underlying": und, "fills": mine, "include": sorted(inc), "result": res,
+                                   "groups": campaign.groups(fills, pos)})
+            if what == "order" and m == "POST":
+                if os.environ.get("LIVE_TRADING_OFF"):
+                    raise BadRequest("Live orders are turned off on this server (LIVE_TRADING_OFF).")
+                b = self._body()
+                if b.get("confirm") != "LIVE":
+                    raise BadRequest("Live orders need the confirmation.")
+                return self._json({"order": LIVE.place(str(b.get("account") or ""), b)})
+            if what == "cancel" and m == "POST":
+                b = self._body()
+                return self._json({"order": LIVE.cancel(str(b.get("account") or ""), b.get("id"))})
+        except schwab_trade.TradeError as e:
+            raise BadRequest(str(e))
+        return self._json({"error": "Unknown"}, 404)
 
     def _paper(self, action, m):
         P = HUB.paper
