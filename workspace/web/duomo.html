@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1015">
+<title>Duomo · Tradejournal</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%230e1015'/><path d='M3 18h18M3 12h18M3 6h18' stroke='%23ffffff' stroke-width='1.6' stroke-dasharray='2 2'/><path d='M6 20V9M12 16V4M18 20V11' stroke='%23f5a623' stroke-width='2.2'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="duomo-app">
+  <header class="topbar">
+    <div class="brand"><svg viewBox="0 0 24 24"><path d="M4 6l5 12 3-7 3 7 5-12"/></svg><span>Duomo</span></div>
+    <select id="dPair"></select>
+    <div class="seg" id="dTf"></div>
+    <span class="mtf-sep"></span>
+    <div class="seg" id="dMode"><button data-m="chart">Chart</button><button data-m="mtf">Multi-timeframe</button><button data-m="lab">Lab</button></div>
+    <button class="tb" id="duomoBtn" title="Duomo overlay: levels, closes, setups, trades"><span>Overlay ▾</span></button>
+    <div class="grow"></div>
+    <span class="pill" id="dMsg"></span>
+    <a class="pill link" href="/ws/" id="wsLink">Workspace ↗</a>
+    <a class="pill link" href="/" id="journalLink">← Journal</a>
+  </header>
+  <section class="center" style="flex:1;display:flex;flex-direction:column;min-height:0">
+    <div class="chartwrap" style="flex:1;position:relative;min-height:0"><div id="chart" style="position:absolute;inset:0"></div></div>
+  </section>
+</div>
+<script src="/config.js"></script>
+<script src="/auth.js"></script>
+<script type="module" src="duomo-app.js"></script>
+</body>
+</html>

@@ -39,6 +39,7 @@
       <a href="#research" data-r="research">Research</a>
       <a href="#papers" data-r="papers">Papers</a>
       <a href="#data" data-r="data">Data</a>
+      <a id="duomo-link" href="/ws/duomo.html" target="_blank" hidden>Duomo ↗</a>
       <a id="ws-link" href="/ws/" hidden>Workspace</a>
     </nav>
     <div class="grow"></div>
@@ -50,7 +51,7 @@
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="config.js"></script>
-<script>(function () { if (window.TJ_CONFIG && window.TJ_CONFIG.workspace) document.getElementById('ws-link').hidden = false; })();</script>
+<script>(function () { if (window.TJ_CONFIG && window.TJ_CONFIG.workspace) { document.getElementById('ws-link').hidden = false; document.getElementById('duomo-link').hidden = false; } })();</script>
 <script src="auth.js"></script>
 <script src="chart.js"></script>
 <script src="app.js"></script>
