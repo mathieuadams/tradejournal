@@ -72,6 +72,7 @@ class Schwab:
                     if not self.sec or sec.get("refresh") != self.sec.get("refresh"):
                         self.access, self.exp = sec.get("access"), datetime.fromisoformat(sec["accessExp"]).timestamp() if sec.get("accessExp") else 0
                     self.sec, self.loaded = sec, time.time()
+                    self.login_at = val(it, "loginAt")
                 return True
         if expired:
             raise RuntimeError(f"Schwab login expired ({expired}; Schwab's 7-day limit): log in again in the journal (Data -> Charles Schwab)")
@@ -86,6 +87,17 @@ class Schwab:
             self.loaded = time.time()                          # try again later, not on every call
         finally:
             self.busy = False
+
+    def reload_now(self):
+        """Read the journal's newest login right away and drop the cached access token (a new login was just made)."""
+        try:
+            self.load()
+            self.err = ""
+        except Exception as e:
+            self.err = str(e)[:160]
+        with self.lock:
+            self.access, self.exp = None, 0
+        return bool(self.sec)
 
     def ready(self):
         """True when a login is loaded. The first load waits (once a minute at most); the 10-minute re-read runs behind."""

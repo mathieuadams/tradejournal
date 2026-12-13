@@ -159,7 +159,15 @@ class SchwabTrade:
 
     def call(self, method, path, params=None, body=None, what=None):
         try:
-            return self._call(method, path, params, body)
+            try:
+                return self._call(method, path, params, body)
+            except TradeError:
+                # maybe a newer login in the journal (e.g. made after adding "Accounts and Trading"): load it, try once more
+                if method == "GET" and self.sch is not None and time.time() - getattr(self, "reloaded", 0) > 60:
+                    self.reloaded = time.time()
+                    self.sch.reload_now()
+                    return self._call(method, path, params, body)
+                raise
         except TradeError as e:
             raise TradeError(f"{what or path.split('/')[-1] or path}: {e}")
 
@@ -306,6 +314,11 @@ class SchwabTrade:
     def check(self):
         """Every read the workspace makes, one by one, with its result — to see which one Schwab refuses."""
         out = []
+        if self.sch is not None:
+            self.sch.reload_now()                          # always the journal's newest login, with a fresh token
+            sec = self.sch.sec or {}
+            out.append({"name": "journal login", "ok": bool(sec), "ms": 0,
+                        "info": f"login made {str(getattr(self.sch, 'login_at', '') or '?')[:16].replace('T', ' ')} (New York), loaded now" if sec else (self.sch.err or "no login found")})
 
         def t(name, fn):
             t0 = time.time()
