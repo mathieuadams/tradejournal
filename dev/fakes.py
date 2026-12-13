@@ -855,6 +855,27 @@ def fake_claude(key, body):
     return {"content": [{"type": "text", "text": "```json\n" + json.dumps(out) + "\n```"}]}
 
 
+def fake_duomo(pair, y, m):
+    """Made-up H1 forex candles for a month (mean-reverting, so levels hold); only 2024 on, to keep the dev runs short."""
+    import random
+    from datetime import datetime as _dt, timezone as _tz
+    if y < 2024:
+        return []
+    rr = random.Random(f"{pair}{y}{m}")
+    t0 = int(_dt(y, m, 1, tzinfo=_tz.utc).timestamp())
+    base = 150.0 if pair.endswith("JPY") else 1.10
+    out, px = [], base * (1 + 0.02 * ((y * 12 + m) % 5))
+    for h in range(24 * 28):
+        t = t0 + h * 3600
+        if _dt.fromtimestamp(t, _tz.utc).weekday() >= 5:
+            continue
+        o = px
+        c = o + rr.gauss(0, 0.0011 * base) + (base * 1.02 - o) * 0.01
+        out.append([t, round(o, 5), round(max(o, c) + abs(rr.gauss(0, 0.0006 * base)), 5), round(min(o, c) - abs(rr.gauss(0, 0.0006 * base)), 5), round(c, 5), 50.0])
+        px = c
+    return out
+
+
 def install(fake_databento=False, data_dir=None, persist=True):
     global PERSIST
     PERSIST = persist
@@ -877,6 +898,8 @@ def install(fake_databento=False, data_dir=None, persist=True):
     claudeapi._kms = lambda: FakeKMS()
     if fake_databento:
         claudeapi.CALL = fake_claude
+        import duomo
+        duomo.FETCH = fake_duomo
         databento._open = fake_open
         alpaca._get = fake_alpaca_get
         uwhales._get = fake_uw_get

@@ -923,6 +923,38 @@ def trsi_run(sub, claims, body, q):
     return trsi.run_start(sub, (body or {}).get("cfg") or {})
 
 
+@route("GET", "/duomo")
+def duomo_view(sub, claims, body, q):
+    import duomo
+    return duomo.view(sub)
+
+
+@route("POST", "/duomo")
+def duomo_run(sub, claims, body, q):
+    import duomo
+    return duomo.start(sub, (body or {}).get("cfg") or {})
+
+
+@route("GET", "/duomo/levels")
+def duomo_levels(sub, claims, body, q):
+    import duomo
+    q = q or {}
+    pair = str(q.get("pair") or "EURUSD").upper()
+    tf = str(q.get("tf") or "H1").upper()
+    if tf not in ("H1", "H4", "D1"):
+        raise BadRequest("Timeframe: H1, H4 or D1.")
+    day = str(q.get("date") or "")[:10]
+    if len(day) != 10:
+        raise BadRequest("Pick a date.")
+    return duomo.levels_at(sub, pair, tf, day)
+
+
+@route("GET", "/duomo/check")
+def duomo_check(sub, claims, body, q):
+    import duomo
+    return {"cases": duomo.check(sub)}
+
+
 @route("GET", "/gotobi")
 def gotobi_view(sub, claims, body, q):
     import gotobi

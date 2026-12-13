@@ -203,6 +203,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="IVR vs price: done.")
+        elif job == "duomorun":                         # Duomo Method v1 on the forex majors
+            import duomo
+            if not duomo.run_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="Duomo: done.")
         elif job == "papersrun":                        # Papers: read, backtest, verdict — every waiting paper
             import papers
             if not papers.run_job(sub, prog, dl):

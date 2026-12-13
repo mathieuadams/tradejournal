@@ -2139,3 +2139,76 @@ def test_ivstudy():
     assert abs(fair["ratio"] - 1) < 0.25 and rich["ratio"] < 0.7 and rich["sell"] > 0.25 and abs(fair["vrp"]) < 0.06, (fair, rich)
     assert abs(ivstudy.straddle(0.3, 20 / 252) - 0.0675) < 0.002
     print("ivstudy ok", res["same"]["corr"], v["res"]["n"], "symbols")
+
+
+def test_duomo():
+    import duomo as D, random as _r, lzma as _lz, struct as _st, urllib.request as _ur
+    from datetime import datetime as _dt, timezone as _tz
+    # Dukascopy .bi5 decoding (month offset, price divisor, empty hours dropped)
+    raw = _st.pack(">iiiiif", 3600, 110000, 110050, 109980, 110080, 12.5) + _st.pack(">iiiiif", 7200, 1, 1, 1, 1, 0.0)
+    real_open = _ur.urlopen
+    class _R:
+        def read(self): return _lz.compress(raw, format=_lz.FORMAT_ALONE)
+    _ur.urlopen, dev_fetch, D.FETCH = (lambda *a, **k: _R()), D.FETCH, None
+    try:
+        rows = D._fetch("EURUSD", 2024, 3)
+    finally:
+        _ur.urlopen, D.FETCH = real_open, dev_fetch
+    assert rows == [[int(_dt(2024, 3, 1, 1, tzinfo=_tz.utc).timestamp()), 1.1, 1.1008, 1.0998, 1.1005, 12.5]], rows
+    # confirmations on a support line at 1.1000 (tol 0.0001)
+    L = [{"fam": "swing", "kind": "line", "lo": 1.1, "hi": 1.1, "src": frozenset([1]), "strength": 1, "name": "s"}]
+    def cf(prev2, prev, cur):
+        b = [[0, prev2, prev2, prev2, prev2, 1], [0, prev, prev, prev, prev, 1], [0] + cur + [1]]
+        return [(d, t) for d, t, _, _ in D.confirmations(b, 2, L, 0.0001)]
+    assert cf(1.103, 1.102, [1.102, 1.1025, 1.10005, 1.1015]) == [(1, 1)]      # Type 1: wick to the level, close above
+    assert cf(1.103, 1.102, [1.102, 1.1025, 1.0990, 1.10002]) == [(1, 2)]      # Type 2: pierces, closes on it
+    assert cf(1.103, 1.098, [1.098, 1.1012, 1.0975, 1.1010]) == [(1, 3)]       # Type 3: closed below, back above
+    assert cf(1.103, 1.102, [1.102, 1.1025, 1.0980, 1.0985]) == []             # a break is no confirmation
+    # zig zag: a pivot is only known once price has turned by k x ATR
+    b = [[i, x, x + 0.0001, x - 0.0001, x, 1] for i, x in enumerate([1.0 + 0.001 * i for i in range(20)] + [1.019 - 0.001 * i for i in range(1, 20)])]
+    piv = D.zigzag(b, [0.001] * len(b), 3)
+    top = next(p for p in piv if p["t"] == "H")
+    assert top["i"] == 19 and top["c"] >= 22, top
+    # darvas: three closes above a box start a new one
+    bx = D.darvas([[i, x, x, x, x, 1] for i, x in enumerate([1, 1.2, 1, 1.2, 1.1, 1.5, 1.6, 1.7, 1.6])], [0.1] * 9)
+    assert len(bx) == 2 and bx[0][2] == 1.2 and bx[1][3] == 1.2 and bx[1][2] == 1.7, bx
+    # the whole run on made-up hourly candles (mean-reverting, so levels hold), two pairs
+    def fake(pair, y, m):
+        rr = _r.Random(f"{pair}{y}{m}")
+        t0 = int(_dt(y, m, 1, tzinfo=_tz.utc).timestamp())
+        out, px = [], 1.10 + 0.02 * ((y * 12 + m) % 5)
+        for h in range(24 * 28):
+            t = t0 + h * 3600
+            if _dt.fromtimestamp(t, _tz.utc).weekday() >= 5:
+                continue
+            o = px; c = o + rr.gauss(0, 0.0012) + (1.12 - o) * 0.01
+            out.append([t, round(o, 5), round(max(o, c) + abs(rr.gauss(0, 0.0007)), 5), round(min(o, c) - abs(rr.gauss(0, 0.0007)), 5), round(c, 5), 50.0])
+            px = c
+        return out
+    D.FETCH, old_from = fake, D.FROM
+    D.FROM = "2025-01"
+    try:
+        st_, r = call("POST", "/duomo", {"cfg": {"pairs": "EURUSD,GBPUSD", "start": "2025-01-01", "split": "2026-01-01"}})
+        assert st_ == 200, r
+        st_, v = call("GET", "/duomo")
+        assert v["job"]["status"] == "done", v["job"]
+        res = v["res"]
+        for mode in ("fixed", "context"):
+            s = res["modes"][mode]["sum"]
+            assert s["all"]["n"] > 20 and s["train"]["n"] + s["test"]["n"] == s["all"]["n"], s["all"]
+            assert {x["key"] for x in s["pair"]} == {"EURUSD", "GBPUSD"}
+            t = res["modes"][mode]["list"][0]
+            assert t["R"] > -3 and ("+" in t["types"]) and len(t["levels"]) == 2, t          # doubles only by default
+        assert {x["key"] for x in res["modes"]["fixed"]["sum"]["why"]} <= {"stop", "target", "time", "open"}
+        st_, x = call("GET", "/duomo/levels", q={"pair": "EURUSD", "tf": "H4", "date": "2025-06-30"})
+        assert st_ == 200 and x["levels"] and x["candles"], x
+        assert {l["fam"] for l in x["levels"]} >= {"swing", "ema"}
+        st_, x = call("GET", "/duomo/levels", q={"pair": "EURUSD", "tf": "M5", "date": "2025-06-30"})
+        assert st_ == 400
+        st_, x = call("GET", "/duomo/check")
+        assert st_ == 200 and len(x["cases"]) == len(D.TESTS)
+        st_, r = call("POST", "/duomo", {"cfg": {"pairs": "EUR"}})
+        assert st_ == 400
+    finally:
+        D.FETCH, D.FROM = dev_fetch, old_from
+    print("duomo ok", res["modes"]["fixed"]["sum"]["all"], res["modes"]["context"]["sum"]["all"])
