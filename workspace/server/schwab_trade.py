@@ -137,6 +137,15 @@ def order_body(o):
     return body
 
 
+def _fill_px(o):
+    q = px = 0.0
+    for act in o.get("orderActivityCollection") or []:
+        for ex in act.get("executionLegs") or []:
+            q += _num(ex.get("quantity"))
+            px += _num(ex.get("quantity")) * _num(ex.get("price"))
+    return round(px / q, 4) if q else None
+
+
 def _order_row(o, acct):
     leg = (o.get("orderLegCollection") or [{}])[0]
     ins = leg.get("instrument") or {}
@@ -145,7 +154,7 @@ def _order_row(o, acct):
             "underlying": ins.get("underlyingSymbol") or (occ_parse(ins.get("symbol") or "") or [ins.get("symbol")])[0],
             "instruction": leg.get("instruction"), "qty": _num(o.get("quantity")), "filled": _num(o.get("filledQuantity")), "type": o.get("orderType"),
             "price": _num(o.get("price")) or None, "stop": _num(o.get("stopPrice")) or None, "status": o.get("status"), "at": o.get("enteredTime"),
-            "cancelable": bool(o.get("cancelable"))}
+            "cancelable": bool(o.get("cancelable")), "fillPrice": _fill_px(o), "why": o.get("statusDescription")}
 
 
 class SchwabTrade:
@@ -360,6 +369,13 @@ class SchwabTrade:
             t(f"{m} orders 7 days", lambda h=h: f"{len(self._call('GET', f'accounts/{h}/orders', {'fromEnteredTime': (end - timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'toEnteredTime': end.strftime('%Y-%m-%dT%H:%M:%S.000Z')})[0] or [])} order(s)")
         return out
 
+    def order(self, acct, oid):
+        o, _ = self.call("GET", f"accounts/{self._hash(acct)}/orders/{int(oid)}", what="order status")
+        row = _order_row(o or {}, acct)
+        if row["status"] in ("FILLED", "CANCELED", "REJECTED", "EXPIRED"):
+            self.cache.clear()                              # positions / fills changed: next reads go to Schwab
+        return row
+
     def place(self, acct, o):
         body = order_body(o)
         _, hdr = self.call("POST", f"accounts/{self._hash(acct)}/orders", body=body, what="place order")
@@ -435,7 +451,7 @@ class FakeTrade:
         return sorted(out, key=lambda f: f["t"])
 
     def orders(self, acct, days=7):
-        return list(self.ord)
+        return [{k: v for k, v in o.items() if not k.startswith("_")} for o in self.ord]
 
     def place(self, acct, o):
         body = order_body(o)
@@ -444,8 +460,21 @@ class FakeTrade:
         self.ord.insert(0, {"id": str(self.n), "account": acct, "symbol": to_occ(leg["instrument"]["symbol"]), "asset": o.get("asset") or "stock",
                             "underlying": (occ_parse(leg["instrument"]["symbol"]) or [leg["instrument"]["symbol"]])[0], "instruction": leg["instruction"],
                             "qty": leg["quantity"], "filled": 0, "type": body["orderType"], "price": _num(body.get("price")) or None,
-                            "stop": _num(body.get("stopPrice")) or None, "status": "WORKING", "at": datetime.now(timezone.utc).isoformat(), "cancelable": True})
+                            "stop": _num(body.get("stopPrice")) or None, "status": "WORKING", "at": datetime.now(timezone.utc).isoformat(), "cancelable": True, "_t": time.time()})
         return {"id": str(self.n), "sent": body}
+
+    def order(self, acct, oid):
+        o = next((x for x in self.ord if x["id"] == str(oid)), None)
+        if not o:
+            raise TradeError("order status: unknown order")
+        if o["status"] == "WORKING" and time.time() - o.get("_t", 0) > 2:
+            px = o["price"] or self.last(o["symbol"]) or 1.0
+            o.update(status="FILLED", filled=o["qty"], fillPrice=px, cancelable=False)
+            asset = "OPTION" if o["asset"] == "option" else "EQUITY"
+            q = o["qty"] * (1 if o["instruction"].startswith("BUY") else -1)
+            eff = "CLOSING" if "CLOSE" in o["instruction"] or o["instruction"] in ("SELL", "BUY_TO_COVER") else "OPENING"
+            self.txs.append(self._tx(9000 + int(o["id"]), datetime.now(timezone.utc).isoformat(), [(asset, to_schwab(o["symbol"]) if asset == "OPTION" else o["symbol"], q, px, eff)], 0.65))
+        return {k: v for k, v in o.items() if not k.startswith("_")}
 
     def cancel(self, acct, oid):
         for o in self.ord:

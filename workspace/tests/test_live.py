@@ -147,6 +147,13 @@ st, e = post("live/order", {"account": acc, "symbol": "AAPL", "asset": "stock", 
 assert st == 400 and "confirmation" in e["error"], e                    # no confirm -> refused
 st, o = post("live/order", {"account": acc, "symbol": "AAPL", "asset": "stock", "instruction": "BUY", "qty": 1, "type": "LIMIT", "price": 200, "confirm": "LIVE"})
 assert st == 200 and o["order"]["sent"]["price"] == "200.00", o
+oid = o["order"]["id"]
+assert get(f"live/order?account={acc}&id={oid}")["order"]["status"] == "WORKING"
+time.sleep(2.2)
+od = get(f"live/order?account={acc}&id={oid}")["order"]
+assert od["status"] == "FILLED" and od["fillPrice"] == 200 and od["filled"] == 1, od      # the watcher sees the fill
+assert len(get(f"live/fills?account={acc}")["fills"]) == 7                                # and the new fill is there
+st, o = post("live/order", {"account": acc, "symbol": "AAPL", "asset": "stock", "instruction": "BUY", "qty": 1, "type": "LIMIT", "price": 200, "confirm": "LIVE"})
 ords = get(f"live/orders?account={acc}")["orders"]
 assert ords[0]["status"] == "WORKING" and ords[0]["cancelable"]
 st, x = post("live/cancel", {"account": acc, "id": ords[0]["id"]})

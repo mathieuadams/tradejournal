@@ -539,3 +539,6 @@ table.op-pos tr.on td { background: rgba(41, 98, 255, .16); }
 .pd-foot { display: flex; justify-content: space-between; padding: 8px 10px; border-top: 1px solid var(--line, #2a2e39); }
 .posdock .up { color: #089981; } .posdock .dn { color: #f23645; }
 #posBtn.on { color: #5b8cff; }
+.op-dest { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 12px; }
+.op-dest .seg { flex: 1; } .op-dest .seg button { flex: 1; font-size: 12px; }
+.op-dest .seg button.on.live { background: rgba(242, 54, 69, .18); color: #ff6b76; border-color: #f23645; }

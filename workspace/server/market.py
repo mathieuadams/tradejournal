@@ -759,10 +759,10 @@ class FxData:
         else:
             y, m = int(ym[:4]), int(ym[5:7])
             url = f"https://datafeed.dukascopy.com/datafeed/{pair}/{y}/{m - 1:02d}/BID_candles_hour_1.bi5"
-            rows = None
-            for k in range(3):
+            rows, why = None, ""
+            for k in range(5):
                 try:
-                    raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30).read()
+                    raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "*/*"}), timeout=40).read()
                     raw = lzma.decompress(raw) if raw else b""
                     div = 1e3 if pair.endswith("JPY") else 1e5
                     t0 = int(datetime(y, m, 1, tzinfo=timezone.utc).timestamp())
@@ -776,11 +776,13 @@ class FxData:
                     if e.code == 404:
                         rows = []
                         break
-                    time.sleep(1 + k)
-                except Exception:
-                    time.sleep(1 + k)
+                    why = f"HTTP {e.code}"
+                    time.sleep(1.5 * (k + 1))
+                except Exception as e:
+                    why = f"{type(e).__name__}: {str(e)[:80]}"
+                    time.sleep(1.5 * (k + 1))
             if rows is None:
-                raise ValueError(f"Could not download {pair} {ym} from Dukascopy. Try again.")
+                raise ValueError(f"Could not download {pair} {ym} from Dukascopy ({why}).")
             if ym < cur:
                 with open(path, "w") as f:
                     json.dump(rows, f)
@@ -848,8 +850,18 @@ class FxData:
         want = [end - timedelta(days=k) for k in range(days)]
         want = [d for d in want if d.weekday() != 5 and d >= _date(int(FX_FROM[:4]), int(FX_FROM[5:7]), 1)]
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(8) as ex:
-            parts = list(ex.map(lambda d: self._day(pair, d), sorted(want)))
+        errs = []
+
+        def one(d):
+            try:
+                return self._day(pair, d)
+            except ValueError as e:
+                errs.append(str(e))
+                return []
+        with ThreadPoolExecutor(4) as ex:
+            parts = list(ex.map(one, sorted(want)))
+        if errs and not any(parts):
+            raise ValueError(errs[0])
         rows = [list(r) for p in parts for r in p]
         if before:
             rows = [r for r in rows if r[0] < before]
@@ -874,8 +886,19 @@ class FxData:
             y, m = int(ym[:4]), int(ym[5:7]) - 1
             ym = f"{y - 1}-12" if m == 0 else f"{y}-{m:02d}"
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(8) as ex:
-            parts = list(ex.map(lambda k: self._get(pair, k), reversed(months)))
+        errs = []
+
+        def one(k):
+            try:
+                return self._get(pair, k)
+            except ValueError as e:                          # a month Dukascopy won't give: a gap, not an empty chart
+                errs.append(str(e))
+                return []
+        with ThreadPoolExecutor(3) as ex:
+            parts = list(ex.map(one, reversed(months)))
+        if errs and not any(parts):
+            raise ValueError(errs[0])
+        self.warn = errs[0] if errs else ""
         out = [list(r) for p in parts for r in p]
         if before:
             out = [r for r in out if r[0] < before]

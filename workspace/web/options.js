@@ -39,6 +39,7 @@ export function mountOptions(el) {
     if (a.dataset.a === 'dur') { O.sel.dur = a.dataset.v; render(true); }
     if (a.dataset.a === 'px') { const l = O.sel.leg, v = a.dataset.v; O.sel.limit = +(v === 'bid' ? l.bid : v === 'ask' ? l.ask : (l.bid + l.ask) / 2).toFixed(2); render(true); }
     if (a.dataset.a === 'flatten') flatten();
+    if (a.dataset.a === 'dest') { O.sel.dest = a.dataset.v; W.state.opDest = a.dataset.v; W.save(); render(true); }
   };
   body.onchange = e => {
     const t = e.target;
@@ -156,14 +157,20 @@ function renderBody(el, quiet) {
 }
 
 const OT = [['LIMIT', 'Limit'], ['MARKET', 'Market'], ['STOP', 'Stop'], ['STOP_LIMIT', 'Stop limit']];
-function heldQty(sym) { return heldMap()[sym] || 0; }
+function heldQty(sym) {                               // what the ticket's destination holds in this contract
+  if (dest() === 'schwab') return (liveAcct()?.positions || []).filter(p => p.symbol === sym).reduce((t, p) => t + p.qty, 0);
+  return ((POS && POS.positions) || []).filter(p => p.symbol === sym).reduce((t, p) => t + p.qty, 0);
+}
+// where the ticket sends: your choice for this ticket, else Schwab whenever your Schwab account is connected
+function dest() { if (!liveAcct()) return 'paper'; return (O.sel && O.sel.dest) || W.state.opDest || 'schwab'; }
 function ticket() {
   if (!O.sel) return '';
-  const l = O.sel.leg, buy = O.sel.side === 'buy', t = O.sel.type || 'LIMIT', held = heldQty(l.symbol);
+  const l = O.sel.leg, buy = O.sel.side === 'buy', t = O.sel.type || 'LIMIT', held = heldQty(l.symbol), sch = dest() === 'schwab', la = liveAcct();
   const lim = t === 'LIMIT' || t === 'STOP_LIMIT', stp = t === 'STOP' || t === 'STOP_LIMIT';
   const mid = l.bid > 0 && l.ask > 0 ? (l.bid + l.ask) / 2 : l.last;
   return `<div class="op-ticket"><div class="op-thd"><b>${esc(O.sym)} ${expLabel(O.exp)} ${l.strike % 1 ? l.strike.toFixed(2) : l.strike} ${l.call ? 'Call' : 'Put'}</b><span class="dim mono">${esc(l.symbol)}</span><span class="grow"></span><button class="icon-btn" data-a="unsel">✕</button></div>
     <div class="op-q dim">Bid <b>${f2(l.bid)}</b> · Mid <b>${f2(mid)}</b> · Ask <b>${f2(l.ask)}</b> · Last ${f2(l.last)} · IV ${pct(l.iv)} · Δ ${dl(l.delta)} · Θ ${f2(l.theta)}/day${held ? ` · <b class="${held > 0 ? 'up' : 'dn'}">you hold <span class="pv">${held > 0 ? '+' : ''}${held}</span></b>` : ''}</div>
+    <div class="op-dest"><span class="dim">Send to</span><div class="seg">${la ? `<button class="${sch ? 'on live' : ''}" data-a="dest" data-v="schwab">Schwab ${esc(la.label)} · LIVE</button>` : ''}<button class="${sch ? '' : 'on'}" data-a="dest" data-v="paper">Alpaca paper</button></div></div>
     <div class="seg" style="margin:8px 0"><button class="${buy ? 'on buy' : ''}" data-a="side" data-v="buy">Buy to ${held < 0 ? 'close' : 'open'}</button><button class="${buy ? '' : 'on sell'}" data-a="side" data-v="sell">Sell to ${held > 0 ? 'close' : 'open'}</button></div>
     <div class="seg op-otype" style="margin:0 0 8px">${OT.map(([k, lab]) => `<button class="${t === k ? 'on' : ''}" data-a="otype" data-v="${k}">${lab}</button>`).join('')}</div>
     <div class="row"><label class="field"><span>Contracts</span><input id="opQty" type="number" min="1" step="1" value="${O.sel.qty}"></label>
@@ -174,7 +181,7 @@ function ticket() {
     <div class="op-math" id="opMath"></div>
     <button class="btn ${buy ? 'buy' : 'sell'} wide" data-a="place"></button>
     ${held ? `<button class="btn wide" data-a="flatten" style="margin-top:6px">Flatten: ${held > 0 ? 'sell' : 'buy'} <span class="pv">${Math.abs(held)}</span> at market</button>` : ''}
-    <div class="note" style="text-align:center">${isLive() ? '<b style="color:#f23645">LIVE · Charles Schwab · real money</b> · open / close picked from your position' : 'Sent to your Alpaca paper account (limit and market only).'}</div></div>`;
+    <div class="note" style="text-align:center">${sch ? '<b style="color:#f23645">Charles Schwab · real money</b> · confirmed before sending · open / close picked from your position · status followed live' : 'Alpaca paper account (limit and market only).'}</div></div>`;
 }
 
 function ticketMath() {
@@ -193,7 +200,7 @@ async function place() {
   const t = s.type || 'LIMIT';
   if ((t === 'LIMIT' || t === 'STOP_LIMIT') && !(s.limit > 0)) return toast('Limit price?', 'err');
   if ((t === 'STOP' || t === 'STOP_LIMIT') && !(s.stop > 0)) return toast('Stop price?', 'err');
-  if (isLive()) { await placeOptionLive(s.symbol, s.side, s.qty, s.limit, { type: t, stop: s.stop, duration: s.dur || 'DAY' }); renderCampaign(true); return; }
+  if (dest() === 'schwab') { await placeOptionLive(s.symbol, s.side, s.qty, s.limit, { type: t, stop: s.stop, duration: s.dur || 'DAY' }); renderCampaign(true); return; }
   if (t === 'STOP' || t === 'STOP_LIMIT') return toast('Stop orders on options go to Schwab (live) only.', 'err');
   if (!confirm(`${s.side === 'buy' ? 'Buy' : 'Sell'} ${s.qty} ${s.symbol} ${t === 'MARKET' ? 'at market' : `at ${s.limit.toFixed(2)} limit`} on your Alpaca paper account?`)) return;
   try { const r = await api('options/order', { symbol: s.symbol, side: s.side, qty: s.qty, type: t === 'MARKET' ? 'market' : 'limit', limit: s.limit }); toast(`Order ${r.order.status}: ${s.side} ${s.qty} ${s.symbol}`, 'ok'); setTimeout(loadPositions, 1500); }
@@ -204,7 +211,7 @@ async function flatten() {
   const s = O.sel; if (!s) return;
   const held = heldQty(s.symbol); if (!held) return;
   const side = held > 0 ? 'sell' : 'buy';
-  if (isLive() || liveAcct()?.positions.some(p => p.symbol === s.symbol)) { await placeOptionLive(s.symbol, side, Math.abs(held), null, { type: 'MARKET' }); renderCampaign(true); return; }
+  if (dest() === 'schwab') { await placeOptionLive(s.symbol, side, Math.abs(held), null, { type: 'MARKET' }); renderCampaign(true); return; }
   if (!confirm(`Flatten: ${side} ${Math.abs(held)} ${s.symbol} at market on your Alpaca paper account?`)) return;
   try { await api('options/order', { symbol: s.symbol, side, qty: Math.abs(held), type: 'market' }); toast('Flatten order sent', 'ok'); setTimeout(loadPositions, 1500); } catch (e) { toast(e.message, 'err'); }
 }

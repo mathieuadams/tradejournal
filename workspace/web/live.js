@@ -120,14 +120,45 @@ export async function placeLive(order, est) {
   try {
     const r = await api('live/order', { ...order, account: a.id, confirm: 'LIVE' });
     toast(`Sent to Schwab: ${what}${r.order.id ? ' · #' + r.order.id : ''}`, 'ok');
-    setTimeout(() => { loadOrders(); loadAccounts(true); loadFills(); }, 1500);
+    if (r.order.id) watchOrder(a.id, r.order.id, what); else setTimeout(() => refreshLive(), 1000);
     return r.order;
   } catch (e) { toast('Schwab: ' + e.message, 'err'); return null; }
 }
+// The order watcher: right after an order is sent, its status every second (every 3 s after 30 s, up to 10 min) until it
+// fills, is canceled, rejected or expires — then the fill price, and positions / fills / orders / campaign reloaded at once.
+const watching = new Map();
+export function watchOrder(acctId, id, what) {
+  if (watching.has(id)) return;
+  const t0 = Date.now(); let last = '';
+  watching.set(id, true); W.emit('live');
+  const step = async () => {
+    let o = null;
+    try { o = (await api(`live/order?account=${acctId}&id=${encodeURIComponent(id)}`)).order; } catch (e) { /* try again */ }
+    const st = o && o.status || '';
+    if (st && st !== last) {
+      last = st;
+      if (o.filled > 0 && st !== 'FILLED') toast(`Schwab #${id}: ${o.filled} of ${o.qty} filled${o.fillPrice ? ' @ ' + o.fillPrice : ''}`);
+      loadOrders();
+    }
+    if (/FILLED|CANCELED|REJECTED|EXPIRED|REPLACED/.test(st)) {
+      watching.delete(id);
+      if (st === 'FILLED') toast(`Filled: ${what}${o.fillPrice ? ' @ ' + o.fillPrice : ''} (${((Date.now() - t0) / 1000).toFixed(1)} s)`, 'ok');
+      else toast(`Schwab #${id} ${st.toLowerCase()}${o.why ? ': ' + o.why : ''}`, st === 'CANCELED' ? '' : 'err');
+      await refreshLive();
+      return;
+    }
+    const age = Date.now() - t0;
+    if (age > 600000) { watching.delete(id); return; }
+    setTimeout(step, age < 30000 ? 1000 : 3000);
+  };
+  setTimeout(step, 700);
+}
+export const watchingOrders = () => watching.size;
+
 export async function cancelLive(id) {
   const a = acct(); if (!a) return;
   if (!(await confirmDialog('Cancel the Schwab order?', `Order #${esc(id)} in ${esc(a.label)}.`, 'Cancel order', 'sell'))) return;
-  try { await api('live/cancel', { account: a.id, id }); toast('Canceled'); loadOrders(); } catch (e) { toast('Schwab: ' + e.message, 'err'); }
+  try { await api('live/cancel', { account: a.id, id }); toast('Cancel sent'); watchOrder(a.id, String(id), `order #${id}`); } catch (e) { toast('Schwab: ' + e.message, 'err'); }
 }
 
 // the chart's quick buy / sell and the order panel, in live mode (stocks)
@@ -223,7 +254,11 @@ export function mountLive() {
   W.state.broker = 'paper';                              // live trading is switched on per session, never restored
   privacy(); syncTradeBtn();
   loadAccounts().then(() => { syncTradeBtn(); loadFills(); loadOrders(); });
-  setInterval(() => loadAccounts(), 30000);
-  setInterval(() => { loadOrders(); }, 15000);
-  setInterval(() => { loadFills(); }, 90000);
+  // background: positions every 20 s, orders every 10 s (every 3 s while one is working), fills every 60 s
+  setInterval(() => loadAccounts(), 20000);
+  let tick = 0;
+  setInterval(() => { tick++; const busy = L.orders.some(o => /WORKING|PENDING|QUEUED|ACCEPTED|AWAITING/.test(o.status || '')); if (busy || tick % 3 === 0) loadOrders(); }, 3300);
+  setInterval(() => { loadFills(); }, 60000);
+  // orders still working when the page opens get watched too
+  setTimeout(() => { const a = acct(); if (a) for (const o of L.orders) if (/WORKING|PENDING|QUEUED|ACCEPTED|AWAITING/.test(o.status || '')) watchOrder(a.id, o.id, `${o.instruction} ${o.qty} ${o.symbol}`); }, 5000);
 }

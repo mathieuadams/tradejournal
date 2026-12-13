@@ -363,6 +363,8 @@ class Handler(BaseHTTPRequestHandler):
             if what == "fills" and m == "GET":
                 fl = LIVE.fills(acct, int(q.get("days") or 120))
                 return self._json({"fills": fl, "errors": getattr(LIVE, "fill_errs", [])})
+            if what == "order" and m == "GET":
+                return self._json({"order": LIVE.order(acct, q.get("id"))})
             if what == "orders" and m == "GET":
                 return self._json({"orders": LIVE.orders(acct, int(q.get("days") or 7))})
             if what == "campaign" and m == "POST":
