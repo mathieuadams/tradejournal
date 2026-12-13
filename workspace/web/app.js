@@ -1,5 +1,6 @@
 // Workspace shell: tabs, data feed (history + live stream), chart wiring, toolbar, drawing tools, replay, paper trading glue.
 import { mountFlow } from './flowov.js';
+import { mountDuomo } from './duomoov.js';
 import { Chart, newId, nyParts, fmtPrice } from './chart.js';
 import { compile, run, tfSeconds, securityRequests } from './pine.js';
 import { LIBRARY } from './library.js';
@@ -205,7 +206,7 @@ async function activate(id, { keepView = false } = {}) {
   if (seq !== loadSeq) return;
   msg.hidden = !!S.bars.length; if (!S.bars.length) msg.textContent = `No data for ${tab.symbol} ${tab.tf}.`;
   const last = S.bars[S.bars.length - 1];
-  W.chart.setSymbol(tab.symbol, tab.tf, S.tfSec, priceDigits(last && last.c));
+  W.chart.setSymbol(tab.symbol, tab.tf, S.tfSec, priceDigits(last && last.c, tab.symbol));
   W.chart.setType(tab.type || 'candles');
   W.chart.setBars(S.bars, { fit: !keepView, keepView });
   W.chart.setDrawings(W.drawings());
@@ -588,6 +589,7 @@ async function boot() {
   $('#replayBtn').onclick = startReplayPick;
   $('#histBtn').onclick = e => histMenu(e.currentTarget);
   mountFlow();
+  mountDuomo();
   $('#undoBtn').onclick = doUndo; $('#redoBtn').onclick = doRedo;
   $('#tradeBtn').onclick = () => tradeMenu($('#tradeBtn'));
   $('#snapBtn').onclick = () => { const a = document.createElement('a'); a.href = W.chart.snapshot(2400); a.download = `${W.tab().symbol}-${W.tab().tf}.jpg`; a.click(); };

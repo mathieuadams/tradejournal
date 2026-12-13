@@ -62,7 +62,8 @@ def make_market():
 def with_futures(base):
     """NQ / ES from the journal's Databento candles (FUT_BUCKET on the server, FUT_DIR locally) when configured."""
     fut = market.FuturesData(os.environ.get("FUT_BUCKET", ""), os.environ.get("FUT_DIR", ""))
-    return market.WithFutures(base, fut) if fut.available() else base
+    fx = market.FxData(DATA_DIR) if os.environ.get("FOREX", "1") != "0" else None
+    return market.WithFutures(base, fut, fx) if (fut.available() or fx) else base
 
 
 class Hub:
@@ -284,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
                 bars = [b for b in bars if market.rth_bar(b[0], market.tf_seconds(tf))][-want:]
             else:
                 bars, more = MKT.bars(sym, tf, limit, before, feed=q.get("feed"))
-            return self._json({"symbol": sym, "tf": q.get("tf", "1h"), "bars": bars, "more": more and len(bars) > 0, "name": market.NAMES.get(sym) or market.FUTURES.get(sym, sym)})
+            return self._json({"symbol": sym, "tf": q.get("tf", "1h"), "bars": bars, "more": more and len(bars) > 0, "name": market.NAMES.get(sym) or market.FUTURES.get(sym) or market.FOREX.get(sym, sym)})
         if p == "quotes":
             syms = [s for s in (q.get("symbols") or "").upper().split(",") if s][:60]
             f = getattr(MKT, "stream_status", None)

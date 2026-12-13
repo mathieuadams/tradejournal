@@ -705,12 +705,130 @@ class FuturesData:
         return xs[-1] if xs else None
 
 
+FOREX = {"EURUSD": "Euro / US dollar (Dukascopy, hourly)", "GBPUSD": "British pound / US dollar (Dukascopy, hourly)",
+         "USDJPY": "US dollar / Japanese yen (Dukascopy, hourly)", "AUDUSD": "Australian dollar / US dollar (Dukascopy, hourly)",
+         "USDCAD": "US dollar / Canadian dollar (Dukascopy, hourly)", "USDCHF": "US dollar / Swiss franc (Dukascopy, hourly)",
+         "NZDUSD": "New Zealand dollar / US dollar (Dukascopy, hourly)"}
+FX_FROM = "2016-01"
+
+
+def fx_bucket(t, n, unit):
+    """Forex candles start at the forex day, 17:00 New York (as in the journal's Duomo engine): 4h = 17-21-01-05-09-13."""
+    if unit == "h" or unit == "D":
+        d = datetime.fromtimestamp(t, NY)
+        day0 = datetime(d.year, d.month, d.day, 17, tzinfo=NY)
+        if d.hour < 17:
+            day0 -= timedelta(days=1)
+            day0 = datetime(day0.year, day0.month, day0.day, 17, tzinfo=NY)
+        s0 = int(day0.timestamp())
+        if unit == "D":
+            return s0
+        sec = n * 3600
+        return s0 + (t - s0) // sec * sec
+    return bucket_start(t, n, unit)
+
+
+class FxData:
+    """The forex majors from Dukascopy's free hourly bid candles (the source of the journal's Duomo backtest), one file a
+    month, cached on disk (past months for good, the current month for 10 minutes). Hourly and up only."""
+
+    def __init__(self, folder):
+        import os
+        self.dir = os.path.join(folder, "fx")
+        os.makedirs(self.dir, exist_ok=True)
+        self.mem, self.lock = {}, threading.RLock()
+
+    def _get(self, pair, ym):
+        import lzma
+        import os
+        import struct
+        cur = datetime.now(timezone.utc).strftime("%Y-%m")
+        path = os.path.join(self.dir, f"{pair}_{ym}.json")
+        with self.lock:
+            hit = self.mem.get((pair, ym))
+            if hit and (ym < cur or time.time() - hit[0] < 600):
+                return hit[1]
+        if ym < cur and os.path.isfile(path):
+            with open(path) as f:
+                rows = json.load(f)
+        else:
+            y, m = int(ym[:4]), int(ym[5:7])
+            url = f"https://datafeed.dukascopy.com/datafeed/{pair}/{y}/{m - 1:02d}/BID_candles_hour_1.bi5"
+            rows = None
+            for k in range(3):
+                try:
+                    raw = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30).read()
+                    raw = lzma.decompress(raw) if raw else b""
+                    div = 1e3 if pair.endswith("JPY") else 1e5
+                    t0 = int(datetime(y, m, 1, tzinfo=timezone.utc).timestamp())
+                    rows = []
+                    for i in range(0, len(raw) - 23, 24):
+                        t, o, c, lo, hi, v = struct.unpack(">iiiiif", raw[i:i + 24])
+                        if v > 0:
+                            rows.append([t0 + t, o / div, hi / div, lo / div, c / div, round(v, 2)])
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code == 404:
+                        rows = []
+                        break
+                    time.sleep(1 + k)
+                except Exception:
+                    time.sleep(1 + k)
+            if rows is None:
+                raise ValueError(f"Could not download {pair} {ym} from Dukascopy. Try again.")
+            if ym < cur:
+                with open(path, "w") as f:
+                    json.dump(rows, f)
+        with self.lock:
+            self.mem[(pair, ym)] = (time.time(), rows)
+            while len(self.mem) > 200:
+                self.mem.pop(min(self.mem, key=lambda k: self.mem[k][0]))
+        return rows
+
+    def bars(self, pair, tf, limit=1500, before=None):
+        n, unit = parse_tf(tf)
+        if unit in ("s", "m"):
+            raise ValueError(f"{pair}: the forex data is hourly — use 1h, 4h, 1D or higher.")
+        sec = n * UNIT_SEC[unit]
+        need = limit * sec // 3600 * 5 // 7 + 48             # hours of H1 to cover `limit` bars (weekends closed)
+        end = datetime.fromtimestamp(before or time.time(), timezone.utc)
+        ym, months = end.strftime("%Y-%m"), []
+        got = 0
+        while ym >= FX_FROM and got < need + 24 * 31 and len(months) < 400:      # one month extra: the first may be partial
+            months.append(ym)
+            got += 24 * 22
+            y, m = int(ym[:4]), int(ym[5:7]) - 1
+            ym = f"{y - 1}-12" if m == 0 else f"{y}-{m:02d}"
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as ex:
+            parts = list(ex.map(lambda k: self._get(pair, k), reversed(months)))
+        out = [list(r) for p in parts for r in p]
+        if before:
+            out = [r for r in out if r[0] < before]
+        if (n, unit) != (1, "h"):
+            agg = []
+            for b in out:
+                k = fx_bucket(b[0], n, unit)
+                if agg and agg[-1][0] == k:
+                    o = agg[-1]
+                    o[2] = max(o[2], b[2]); o[3] = min(o[3], b[3]); o[4] = b[4]; o[5] += b[5]
+                else:
+                    agg.append([k, b[1], b[2], b[3], b[4], b[5]])
+            out = agg
+        more = bool(out) and months[-1] > FX_FROM and len(out) >= limit
+        return out[-limit:], more
+
+    def latest(self, pair):
+        xs = self._get(pair, datetime.now(timezone.utc).strftime("%Y-%m"))
+        return xs[-1] if xs else None
+
+
 class WithFutures(Market):
     """A market plus NQ / ES from the journal's futures data. Everything else goes to the base market."""
 
-    def __init__(self, base, fut):
+    def __init__(self, base, fut, fx=None):
         super().__init__()
-        self.base, self.fut, self.name = base, fut, base.name
+        self.base, self.fut, self.name, self.fx = base, fut, base.name, fx
         self.cur = base.cur
         self.fsubs, self.sent = set(), {}
         self._cb = None
@@ -727,7 +845,10 @@ class WithFutures(Market):
             self.base.on_bar = f
 
     def is_fut(self, sym):
-        return sym in FUTURES
+        return sym in FUTURES or (self.fx is not None and sym in FOREX)
+
+    def _src(self, sym):
+        return self.fx if sym in FOREX and self.fx is not None else self.fut
 
     def stream_status(self):
         f = getattr(self.base, "stream_status", None)
@@ -735,28 +856,33 @@ class WithFutures(Market):
 
     def last(self, sym):
         if self.is_fut(sym):
-            b = self.fut.latest(sym)
+            b = self._src(sym).latest(sym)
             return b[4] if b else None
         return self.base.last(sym)
 
     def search(self, q):
         qq = (q or "").strip().upper()
-        fut = [{"symbol": s, "name": n, "type": "futures"} for s, n in FUTURES.items() if not qq or qq in s or qq in n.upper()]
+        fut = [{"symbol": s, "name": n, "type": "futures"} for s, n in FUTURES.items() if (not qq or qq in s or qq in n.upper()) and self.fut.available()]
+        if self.fx is not None:
+            fut += [{"symbol": s, "name": n, "type": "forex"} for s, n in FOREX.items() if not qq or qq in s or qq in n.upper()]
         return (fut + self.base.search(q))[:30]
 
     def bars(self, sym, tf, limit=1500, before=None, feed=None, rth=False):
         if self.is_fut(sym):
-            return self.fut.bars(sym, tf, limit, before)
+            return self._src(sym).bars(sym, tf, limit, before)
         return self.base.bars(sym, tf, limit, before, feed=feed, **({"rth": True} if rth else {}))
 
     def quotes(self, symbols):
         out = self.base.quotes([s for s in symbols if not self.is_fut(s)]) if any(not self.is_fut(s) for s in symbols) else {}
         for s in symbols:
             if self.is_fut(s):
-                xs = self.fut.bars(s, "1D", 2)[0]
+                try:
+                    xs = self._src(s).bars(s, "1D", 2)[0]
+                except Exception:
+                    xs = []
                 if xs:
                     d, prev = xs[-1], (xs[-2][4] if len(xs) > 1 else xs[-1][1])
-                    out[s] = {"last": d[4], "prev": prev, "open": d[1], "high": d[2], "low": d[3], "volume": d[5], "name": FUTURES[s]}
+                    out[s] = {"last": d[4], "prev": prev, "open": d[1], "high": d[2], "low": d[3], "volume": d[5], "name": FUTURES.get(s) or FOREX.get(s)}
         return out
 
     def subscribe(self, symbols):
@@ -769,7 +895,7 @@ class WithFutures(Market):
             time.sleep(30)
             for s in list(self.fsubs):
                 try:
-                    b = self.fut.latest(s)
+                    b = self._src(s).latest(s)
                     if b and self.sent.get(s) != (b[0], b[4], b[5]):
                         self.sent[s] = (b[0], b[4], b[5])
                         self.cur[s] = list(b)

@@ -949,6 +949,13 @@ def duomo_levels(sub, claims, body, q):
     return duomo.levels_at(sub, pair, tf, day)
 
 
+@route("GET", "/duomo/inspect")
+def duomo_inspect(sub, claims, body, q):
+    import duomo
+    q = q or {}
+    return duomo.inspect(sub, str(q.get("pair") or ""), str(q.get("from") or ""), str(q.get("to") or ""), str(q.get("mode") or "context"))
+
+
 @route("GET", "/duomo/check")
 def duomo_check(sub, claims, body, q):
     import duomo

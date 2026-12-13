@@ -16,7 +16,7 @@ export function toSignIn() { location.assign('/'); }
 // The journal's own API (same sign-in): Unusual Whales data uses the token saved on the journal's Data page.
 export async function journalApi(path) {
   const C = window.TJ_CONFIG || {};
-  if (!C.apiUrl) throw new Error('Options flow comes from the journal: open the workspace from the journal (signed in).');
+  if (!C.apiUrl) throw new Error('This comes from the journal: open the workspace from the journal (signed in).');
   const r = await fetch(C.apiUrl + path, { headers: await authHeaders() });
   let j = null; try { j = await r.json(); } catch { /* not json */ }
   if (!r.ok) throw new Error((j && (j.error || j.message)) || `HTTP ${r.status}`);
@@ -40,7 +40,8 @@ export function toast(msg, kind = '', ms = 3500) {
 export const money = (v, d = 2) => (v < 0 ? '-$' : '$') + Math.abs(v ?? 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const signed = (v, d = 2) => (v >= 0 ? '+' : '') + (v ?? 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const pct = v => (v >= 0 ? '+' : '') + (v ?? 0).toFixed(2) + '%';
-export function priceDigits(p) { return !p ? 2 : p < 1 ? 4 : p < 10 ? 3 : 2; }
+const FX6 = /^(EUR|GBP|AUD|NZD|USD)(USD|JPY|CAD|CHF)$/;
+export function priceDigits(p, sym) { if (sym && FX6.test(sym)) return sym.endsWith('JPY') ? 3 : 5; return !p ? 2 : p < 1 ? 4 : p < 10 ? 3 : 2; }
 
 // popover anchored to an element; closes on outside click / Escape
 let popClose = null;

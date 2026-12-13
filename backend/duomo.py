@@ -362,8 +362,8 @@ def rev_zones(b, A, piv, P):
 class Levels:
     """All levels of one timeframe, queryable at a candle."""
 
-    def __init__(self, b, A, P, fam):
-        self.b, self.A, self.P, self.fam = b, A, P, fam
+    def __init__(self, b, A, P, fam, tag="h1"):
+        self.b, self.A, self.P, self.fam, self.tag = b, A, P, fam, tag
         self.piv = zigzag(b, A, P["zz"])
         sizes = sorted(p["size"] for p in self.piv if p["size"])
         self.major = sizes[len(sizes) // 2] * 2 if sizes else 9e9
@@ -431,6 +431,8 @@ class Levels:
         if self.ema and i > 0:
             e = self.ema[i - 1]
             out.append({"fam": "ema", "kind": "line", "lo": e, "hi": e, "src": frozenset([("e", 0)]), "strength": 1.0, "name": f"ema13 {e:.5g}"})
+        for L in out:
+            L["src"] = frozenset((self.tag,) + x for x in L["src"])
         return out
 
 
@@ -452,7 +454,7 @@ def confirmations(b, i, levels, tol):
                     out.append((1, 1, L, abs(l - hi) <= tol or abs(l - lo) <= tol))
                 elif l < lo - tol and lo - tol <= c <= hi + tol:
                     out.append((1, 2, L, abs(c - hi) <= tol or abs(c - lo) <= tol))
-            elif c >= lo:                                 # previous candle closed below, this one back across
+            elif c > hi + tol and l <= hi + tol:               # previous candle closed below, this one trades back across it
                 out.append((1, 3, L, True))
         # short: approached from below (resistance)
         if pc < lo - tol or (pc > hi + tol and ppc < lo - tol):
@@ -461,7 +463,7 @@ def confirmations(b, i, levels, tol):
                     out.append((-1, 1, L, abs(h - lo) <= tol or abs(h - hi) <= tol))
                 elif h > hi + tol and lo - tol <= c <= hi + tol:
                     out.append((-1, 2, L, abs(c - lo) <= tol or abs(c - hi) <= tol))
-            elif c <= hi:
+            elif c < lo - tol and h >= lo - tol:
                 out.append((-1, 3, L, True))
     return out
 
@@ -482,7 +484,7 @@ def run_pair(pair, b, P, prog=lambda m: None):
     L1 = Levels(b, A, P, fam)
     b4 = h4(b)
     A4 = atr(b4)
-    L4 = Levels(b4, A4, P, fam)
+    L4 = Levels(b4, A4, P, fam, "h4")
     h4_at = {r[6]: k for k, r in enumerate(b4)}             # H1 index -> the H4 candle closing with it
     h4_last = [r[6] for r in b4]
     st4s = structure_series(L4.piv, len(b4))
@@ -491,11 +493,16 @@ def run_pair(pair, b, P, prog=lambda m: None):
     trades, pending, h4pend = [], [], []
     pos = None
     start_i = next((i for i, r in enumerate(b) if datetime.fromtimestamp(r[0], timezone.utc).strftime("%Y-%m-%d") >= P["start"]), 0)
+    T = P.get("_trace")                                   # inspector: {"i0", "i1", "ev": {i: {...}}}
     for i in range(max(30, start_i), len(b)):
         a = A[i] or 1e-9
         tol = P["tol"] * a
         lv = L1.at(i)
         conf = confirmations(b, i, lv, tol)
+        tr = None
+        if T and T["i0"] <= i <= T["i1"]:
+            tr = T["ev"].setdefault(i, {"conf": [_cj(x) for x in conf], "dec": [], "h4": [], "atr": a})
+            T["lv"][i] = [(L["fam"], L["lo"], L["hi"], L["name"]) for L in lv]
         # count retests of S/D zones
         for L in lv:
             if L["fam"] == "sd" and b[i][3] <= L["hi"] and b[i][2] >= L["lo"]:
@@ -504,8 +511,17 @@ def run_pair(pair, b, P, prog=lambda m: None):
         # H4 confirmations at H4 closes
         k4 = h4_at.get(i)
         if k4 is not None and k4 > 2:
-            c4 = confirmations(b4, k4, L4.at(k4), P["tol"] * (A4[k4] or 1e-9))
+            lv4 = L4.at(k4)
+            for L in lv4:                                 # retests of the H4 supply / demand zones
+                if L["fam"] == "sd" and b4[k4][3] <= L["hi"] and b4[k4][2] >= L["lo"]:
+                    L4.sd_touch[L["sd"]] = L4.sd_touch.get(L["sd"], 0) + (0 if L4.sd_touch.get(("last", L["sd"])) == k4 - 1 else 1)
+                    L4.sd_touch[("last", L["sd"])] = k4
+            if T is not None:
+                T.setdefault("lv4", {})[k4] = [(L["fam"], L["lo"], L["hi"], L["name"]) for L in lv4]
+            c4 = confirmations(b4, k4, lv4, P["tol"] * (A4[k4] or 1e-9))
             h4pend = [(d, t, L, e, i, b4[k4][2], b4[k4][3]) for (d, t, L, e) in c4] + [x for x in h4pend if i - x[4] < 4]
+            if tr is not None:
+                tr["h4"] = [_cj(x) for x in c4]
         h4pend = [x for x in h4pend if i - x[4] < 4 and not _broken(x, b[i][4])]
         # manage the open position first
         if pos:
@@ -514,6 +530,8 @@ def run_pair(pair, b, P, prog=lambda m: None):
                 trades.append(done)
                 pos = None
         if pos or i + 1 >= len(b):
+            if tr is not None and conf:
+                tr["dec"].append({"why": "already in a trade" if pos else "last candle"})
             pending = [(d, t, L, e, i, b[i][2], b[i][3]) for (d, t, L, e) in conf]
             continue
         # setups: doubles from this candle, the previous one, and H4
@@ -524,6 +542,11 @@ def run_pair(pair, b, P, prog=lambda m: None):
             mine = [x for x in cand if x[0] == d]
             if not mine:
                 continue
+            side = "long" if d > 0 else "short"
+
+            def no(why, **kw):
+                if tr is not None:
+                    tr["dec"].append({"side": side, "why": why, **kw})
             others = [x for x in pool if x[0] == d]
             pair_ = None
             for x in mine:
@@ -536,15 +559,20 @@ def run_pair(pair, b, P, prog=lambda m: None):
                 if pair_:
                     break
             if not pair_ and not P["single"]:
+                no("single confirmation only (no independent second level)")
                 continue
             setup = pair_ or (mine[0],)
+            sj = [_sj(x, b) for x in setup]
             if any(x[0] == -d for x in h4pend):
+                no("H4 confirmation the other way", setup=sj)
                 continue                                  # the higher timeframe points the other way
             k4n = bisect.bisect_right(h4_last, i) - 1         # the last H4 candle closed by now
             st4 = st4s[k4n] if k4n >= 0 else "mixed"
             if P["macro"] == "with" and st4 != ("bull" if d > 0 else "bear"):
+                no(f"H4 structure is {st4}", setup=sj)
                 continue
             if max(b[j][2] - b[j][3] for j in range(i - 2, i + 1)) > P["herd"] * a:
+                no("herd candle in the last 3", setup=sj)
                 continue                                  # herd candle in the last 3
             lows = [x[6] for x in setup if len(x) < 8] + [b[i][3]]
             highs = [x[5] for x in setup if len(x) < 8] + [b[i][2]]
@@ -552,11 +580,15 @@ def run_pair(pair, b, P, prog=lambda m: None):
             entry = b[i + 1][1]
             risk = (entry - stop) * d
             if risk <= 0.2 * a:
+                no("stop too close (< 0.2 ATR)", setup=sj, stop=stop, entry=entry)
                 continue
             tgt = _next_level(lv, entry, d, 0.5 * a)
             if tgt is None or (tgt - entry) * d < P["minRR"] * risk:
+                no("no target" if tgt is None else f"reward {((tgt - entry) * d / risk):.2f} R < {P['minRR']}", setup=sj, stop=stop, entry=entry, tgt=tgt)
                 continue
             best = {"d": d, "setup": setup, "stop": stop, "entry": entry, "risk": risk, "tgt": tgt, "st4": st4}
+            if tr is not None:
+                tr["dec"].append({"side": side, "why": "TAKEN", "setup": sj, "stop": stop, "entry": entry, "tgt": tgt, "st4": st4})
             break
         pending = [(d, t, L, e, i, b[i][2], b[i][3]) for (d, t, L, e) in conf]
         if best:
@@ -571,6 +603,17 @@ def run_pair(pair, b, P, prog=lambda m: None):
         r = (b[-1][4] - pos["entry"]) * pos["d"] / pos["risk"]
         trades.append(_close(pos, b, len(b) - 1, b[-1][4], "open", r))
     return trades, L1, L4, b4
+
+
+def _cj(x):
+    d, t, L, e = x[:4]
+    return {"side": "long" if d > 0 else "short", "type": t, "fam": L["fam"], "lo": L["lo"], "hi": L["hi"], "name": L["name"], "edge": bool(e)}
+
+
+def _sj(x, b):
+    """A setup leg for the inspector: which confirmation, on which candle (H1 index, or the H4 candle)."""
+    return {"side": "long" if x[0] > 0 else "short", "type": x[1], "fam": x[2]["fam"], "name": x[2]["name"], "lo": x[2]["lo"], "hi": x[2]["hi"],
+            "i": x[4], "tf": "H4" if len(x) == 8 else "H1", "wickHi": x[5], "wickLo": x[6]}
 
 
 def _broken(x, close):
@@ -825,3 +868,131 @@ def check(sub):
                 best = (score, x)
         out.append({**T, "nearest": best[1] if best else None, "pips": round(best[0], 1) if best else None, "atr": v["atr"]})
     return out
+
+
+# ---------------------------------------------------------------- inspector (Workspace overlay)
+
+def _ensure(pair, months):
+    """Download the months not stored yet (the inspector may look before any backtest ran)."""
+    have = set(store.get_json(f"duomo/h1/{pair}/_have") or [])
+    today = now_ny().date()
+    cur = f"{today.year:04d}-{today.month:02d}"
+    need = [m for m in months if m not in have and m <= cur]
+    if not need:
+        return
+    with ThreadPoolExecutor(8) as ex:
+        got = list(ex.map(lambda k: (k, _fetch(pair, int(k[:4]), int(k[5:7]))), need))
+    done = []
+    for k, rows in got:
+        if rows is None:
+            continue
+        store.put_json(f"duomo/h1/{pair}/{k}", rows)
+        if k != cur:
+            done.append(k)
+    if done:
+        store.put_json(f"duomo/h1/{pair}/_have", sorted(have | set(done)))
+
+
+def _mlist(a, b):
+    y, m = int(a[:4]), int(a[5:7])
+    out = []
+    while f"{y:04d}-{m:02d}" <= b[:7]:
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def inspect(sub, pair, start, end, mode="context"):
+    """Everything the engine saw between two dates, candle by candle: the levels (H1 and H4), the zig zag pivots, the H4
+    structure, every Type 1 / 2 / 3 close, every setup with why it was taken or skipped, and the trades."""
+    pair = pair.upper()
+    if len(pair) != 6 or not pair.isalpha():
+        raise BadRequest("Pair: e.g. EURUSD.")
+    try:
+        d0, d1 = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise BadRequest("Dates: YYYY-MM-DD.")
+    if d1 < d0 or (d1 - d0).days > 62:
+        raise BadRequest("Pick at most 2 months.")
+    P = clean(store.get_json(_k(sub, "cfg")) or {})
+    warm = d0 - timedelta(days=270)                       # 9 months to build the levels the same way as the backtest
+    tail = d1 + timedelta(days=15)                        # room for the window's last trades to finish
+    months = _mlist(warm.isoformat(), tail.isoformat())
+    _ensure(pair, months)
+    with ThreadPoolExecutor(8) as ex:
+        parts = list(ex.map(lambda k: store.get_json(f"duomo/h1/{pair}/{k}") or [], months))
+    b = sorted((r for p_ in parts for r in p_ if r[1] > 0), key=lambda r: r[0])
+    t0 = int(datetime(d0.year, d0.month, d0.day, tzinfo=timezone.utc).timestamp())
+    t1 = int(datetime(d1.year, d1.month, d1.day, tzinfo=timezone.utc).timestamp()) + 86400
+    t_tail = int(datetime(tail.year, tail.month, tail.day, tzinfo=timezone.utc).timestamp())
+    b = [r for r in b if r[0] < t_tail]
+    ts = [r[0] for r in b]
+    i0, i1 = bisect.bisect_left(ts, t0), bisect.bisect_left(ts, t1) - 1
+    if i1 < i0 or i0 < 300:
+        raise BadRequest(f"Not enough {pair} candles around {start} (data starts {FROM}).")
+    T = {"i0": i0, "i1": i1, "ev": {}, "lv": {}}
+    trades, L1, L4, b4 = run_pair(pair, b, dict(P, _mode=mode if mode in ("fixed", "context") else "context", _trace=T, start=warm.isoformat()))
+    # level spans: one per level, from the first to the last candle it was in use
+    spans = {}
+    for i in range(i0, i1 + 1):
+        for fam, lo, hi, name in T["lv"].get(i, []):
+            if fam == "ema":
+                continue
+            key = ("H1", fam, round(lo, 6), round(hi, 6))
+            sp = spans.get(key)
+            if sp and sp["i1"] >= i - 1:
+                sp["i1"] = i
+            else:
+                spans[key] = sp = {"tf": "H1", "fam": fam, "lo": lo, "hi": hi, "name": name, "i0": i, "i1": i, "seg": spans.get(key, {}).get("seg", [])}
+                sp["seg"].append([i, i])
+            sp["seg"][-1][1] = i
+    k0 = bisect.bisect_left([r[0] for r in b4], t0)
+    k1 = bisect.bisect_left([r[0] for r in b4], t1) - 1
+    h4end = lambda k: b4[k][0] + 4 * 3600
+    for k in range(k0, k1 + 1):
+        for fam_, lo_, hi_, nm_ in T.get("lv4", {}).get(k, []):
+            L = {"fam": fam_, "lo": lo_, "hi": hi_, "name": nm_}
+            if L["fam"] == "ema":
+                continue
+            key = ("H4", L["fam"], round(L["lo"], 6), round(L["hi"], 6))
+            sp = spans.get(key)
+            if sp and sp["i1"] >= k - 1:
+                sp["i1"] = k
+                sp["seg"][-1][1] = k
+            elif sp:
+                sp["i1"] = k
+                sp["seg"].append([k, k])
+            else:
+                spans[key] = {"tf": "H4", "fam": L["fam"], "lo": L["lo"], "hi": L["hi"], "name": L["name"], "i0": k, "i1": k, "seg": [[k, k]]}
+    lv = []
+    for sp in spans.values():
+        for a_, z_ in sp["seg"]:
+            if sp["tf"] == "H1":
+                ta, tz = b[a_][0], b[z_][0] + 3600
+            else:
+                ta, tz = b4[a_][0], h4end(z_)
+            lv.append({"tf": sp["tf"], "fam": sp["fam"], "lo": round(sp["lo"], 6), "hi": round(sp["hi"], 6), "name": sp["name"], "t0": ta, "t1": tz})
+    piv = [{"tf": "H1", "t": b[p_["i"]][0], "tc": b[p_["c"]][0], "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
+           for p_ in L1.piv if i0 - 200 <= p_["i"] <= i1]
+    piv += [{"tf": "H4", "t": b4[p_["i"]][0], "tc": h4end(p_["c"]) - 3600, "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
+            for p_ in L4.piv if k0 - 60 <= p_["i"] <= k1]
+    st4 = structure_series(L4.piv, len(b4))
+    struct = [[b4[k][0], st4[k]] for k in range(max(0, k0), min(len(b4), k1 + 1))]
+    ev = []
+    for i in range(i0, i1 + 1):
+        e = T["ev"].get(i)
+        if e and (e["conf"] or e["h4"] or e["dec"]):
+            for x in e["dec"]:
+                for leg in x.get("setup", []):
+                    leg["t"] = b[leg.pop("i")][0]
+            ev.append({"t": b[i][0], "atr": round(e["atr"], 6), "conf": e["conf"], "h4": e["h4"], "dec": e["dec"]})
+    tr = []
+    for t in trades:
+        te = int(datetime.strptime(t["entry"], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+        tx = int(datetime.strptime(t["exit"], "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp())
+        if tx >= t0 and te < t1:
+            tr.append({**t, "te": te, "tx": tx})
+    ema1 = [[b[i][0], round(L1.ema[i - 1], 6)] for i in range(max(1, i0), i1 + 1)] if L1.ema else []
+    ema4 = [[b4[k][0], round(L4.ema[k - 1], 6)] for k in range(max(1, k0), k1 + 1)] if L4.ema else []
+    return {"pair": pair, "from": start, "to": end, "mode": mode, "P": P, "levels": lv, "ema": {"H1": ema1, "H4": ema4}, "pivots": piv, "struct": struct, "events": ev, "trades": tr,
+            "notes": [f"Levels built from {warm.isoformat()} (9 months before the window), as in the backtest."]}

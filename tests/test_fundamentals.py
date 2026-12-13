@@ -2205,6 +2205,15 @@ def test_duomo():
         assert {l["fam"] for l in x["levels"]} >= {"swing", "ema"}
         st_, x = call("GET", "/duomo/levels", q={"pair": "EURUSD", "tf": "M5", "date": "2025-06-30"})
         assert st_ == 400
+        st_, x = call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-06-02", "to": "2025-06-20"})
+        assert st_ == 200 and x["levels"] and x["pivots"] and x["struct"] and x["events"] and x["ema"]["H1"], {k: len(v) for k, v in x.items() if isinstance(v, list)}
+        taken = [d for e in x["events"] for d in e["dec"] if d.get("why") == "TAKEN"]
+        assert taken and all(len(d["setup"]) == 2 and d["setup"][0]["t"] for d in taken)
+        for e in x["events"]:                              # one candle never confirms the same level both ways
+            for c in e["conf"]:
+                assert not any(c2["name"] == c["name"] and c2["side"] != c["side"] for c2 in e["conf"]), e["conf"]
+        assert all(t["tx"] >= t["te"] for t in x["trades"])
+        assert call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-01-01", "to": "2025-06-20"})[0] == 400
         st_, x = call("GET", "/duomo/check")
         assert st_ == 200 and len(x["cases"]) == len(D.TESTS)
         st_, r = call("POST", "/duomo", {"cfg": {"pairs": "EUR"}})
