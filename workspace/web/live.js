@@ -177,16 +177,49 @@ function execs() {
   W.chart.setExecs(out);
 }
 
+// ---------------------------------------------------------------- the positions dock (left, under the equity)
+function renderDock() {
+  const el = $('#posdock'); if (!el) return;
+  const a = acct(), on = W.state.posDock !== false && !!a;
+  el.hidden = !on; const b = $('#posBtn'); if (b) b.classList.toggle('on', on);
+  if (!on) return;
+  const ps = a.positions.slice().sort((x, y) => (x.underlying || '').localeCompare(y.underlying || '') || (x.symbol < y.symbol ? -1 : 1));
+  const lab = p => p.asset === 'option' ? `${esc(p.underlying)} <span class="dim">${esc((p.exp || '').slice(5).replace('-', '/'))}/${esc((p.exp || '').slice(2, 4))}</span> ${p.strike}${p.cp}` : `${esc(p.symbol)} <span class="dim">stock</span>`;
+  const tot = ps.reduce((s, p) => s + p.pnl, 0), sym = W.tab().symbol;
+  el.innerHTML = `<div class="pd-head"><b>Positions</b><span class="dim">${esc(a.label)}</span><span class="tag live">LIVE</span><span class="grow"></span><button class="icon-btn" data-pd="ref" title="Refresh">⟳</button><button class="icon-btn" data-pd="hide" title="Hide (the list button next to the equity shows it again)">✕</button></div>
+    <div class="pd-list">${ps.map(p => `<div class="pd-row${p.underlying === sym ? ' cur' : ''}" data-pd-pos="${esc(p.symbol)}" data-und="${esc(p.underlying || p.symbol)}" title="Open on the chart${p.asset === 'option' ? ' with the option chain on this contract' : ''}">
+        <div class="pd-l">${lab(p)}</div><div class="pd-q ${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty > 0 ? '+' : ''}${+p.qty.toFixed(4)}</div>
+        <div class="pd-v"><span class="dim">${money(p.value, 0)}</span> <b class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${p.pnl > 0 ? '+' : ''}${money(p.pnl, 0)}</b></div></div>`).join('') || '<div class="dim" style="padding:10px">No positions.</div>'}</div>
+    <div class="pd-foot"><span class="dim">${ps.length} position${ps.length === 1 ? '' : 's'} · open P&L</span><b class="${tot >= 0 ? 'up' : 'dn'}">${tot >= 0 ? '+' : ''}${money(tot, 0)}</b></div>`;
+}
+
+async function focusPos(sym, und) {
+  if (W.tab().symbol !== und) await W.setSymbol(und);
+  const p = (acct()?.positions || []).find(x => x.symbol === sym);
+  if (p && p.asset === 'option') {
+    W.openSide && W.openSide('options', true);
+    const o = await import('./options.js'); o.selectPos(sym);
+  }
+  renderDock();
+}
+
 export function mountLive() {
   const top = $('.topbar'), brand = top.querySelector('.brand');
-  const box = h(`<div class="eqbox"><button class="pill eq" id="eqPill"><span class="dim">Schwab …</span></button><button class="icon-btn" id="privBtn" title="Privacy mode"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button></div>`);
+  const box = h(`<div class="eqbox"><button class="pill eq" id="eqPill"><span class="dim">Schwab …</span></button><button class="icon-btn" id="posBtn" title="Positions (left panel)"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><button class="icon-btn" id="privBtn" title="Privacy mode"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button></div>`);
   brand.after(box);
   $('#eqPill').onclick = e => pillMenu(e.currentTarget);
   $('#privBtn').onclick = () => privacy(!W.state.privacy);
+  $('#posBtn').onclick = () => { W.state.posDock = W.state.posDock === false; W.save(); renderDock(); W.chart && setTimeout(() => W.chart.resize && W.chart.resize(), 30); };
+  $('#posdock') && ($('#posdock').onclick = e => {
+    const b = e.target.closest('[data-pd]');
+    if (b) { if (b.dataset.pd === 'hide') { W.state.posDock = false; W.save(); renderDock(); setTimeout(() => W.chart && W.chart.resize && W.chart.resize(), 30); } if (b.dataset.pd === 'ref') refreshLive(); return; }
+    const r = e.target.closest('[data-pd-pos]'); if (r) focusPos(r.dataset.pdPos, r.dataset.und);
+  });
+  W.on('live', renderDock); W.on('privacy', renderDock);
   document.addEventListener('keydown', e => { if (e.altKey && (e.key === 'p' || e.key === 'P' || e.code === 'KeyP')) { e.preventDefault(); privacy(!W.state.privacy); } });
   W.on('tab', () => { execs(); });
   let lastSym = null;
-  setInterval(() => { const s = W.tab().symbol; if (s !== lastSym) { lastSym = s; execs(); W.orderLines && W.orderLines(); } }, 800);   // a new symbol on the chart
+  setInterval(() => { const s = W.tab().symbol; if (s !== lastSym) { lastSym = s; execs(); W.orderLines && W.orderLines(); renderDock(); } }, 800);   // a new symbol on the chart
   W.state.broker = 'paper';                              // live trading is switched on per session, never restored
   privacy(); syncTradeBtn();
   loadAccounts().then(() => { syncTradeBtn(); loadFills(); loadOrders(); });

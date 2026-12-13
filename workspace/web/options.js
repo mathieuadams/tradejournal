@@ -15,9 +15,10 @@ const int = v => v == null ? '—' : (+v >= 1000 ? (v / 1000).toFixed(1) + 'k' :
 const dte = e => { const d = Math.round((Date.parse(e + 'T16:00:00-05:00') - Date.now()) / 86400000); return d <= 0 ? '0d' : d + 'd'; };
 const expLabel = e => { const d = new Date(e + 'T12:00:00Z'); return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }); };
 
-let hooked = false;
+let hooked = false, pendingSel = null;
 export function mountOptions(el) {
   root = el; el.innerHTML = '';
+  if (pendingSel) { const x = pendingSel; pendingSel = null; setTimeout(() => selectPos(x), 50); }
   if (!hooked) { hooked = true; W.on('live', () => renderPositions()); W.on('broker', () => render(true)); W.on('privacy', () => render(true)); }
   el.appendChild(h(`<div class="ph"><h3>Option chain</h3><span class="dim" id="opSrc" style="font-size:11.5px"></span><span class="grow"></span><button class="icon-btn" id="opRef" title="Refresh">⟳</button><button class="icon-btn x" title="Close">✕</button></div>`));
   el.appendChild(h(`<div class="pbody op" id="opBody"></div>`));
@@ -226,7 +227,8 @@ function heldExps() {                                    // expiries of this sym
 }
 
 // a position clicked: its stock on the chart, its expiry in the chain, the ticket on it, the chain folded, its campaign
-function selectPos(sym) {
+export function selectPos(sym) {
+  if (!root) { pendingSel = sym; return; }                 // the panel isn't mounted yet: done once it is
   const a = liveAcct(), p = (a && a.positions.find(x => x.symbol === sym)) || (POS && POS.positions || []).find(x => x.symbol === sym); if (!p) return;
   O.posSel = sym; W.state.opFold = true; W.save();
   const und = p.underlying || (/^([A-Z.]+)\d{6}[CP]/.exec(sym) || [])[1] || sym;
@@ -249,7 +251,7 @@ function renderPositions() {
   if (el.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   const a = liveAcct();
   let html = '';
-  if (a) {                                              // Schwab (real account): every position, in any mode
+  if (a && false) {                                     // (Schwab positions: the left dock, live.js)
     const ps = a.positions.slice().sort((x, y) => (x.underlying || '').localeCompare(y.underlying || '') || (x.symbol < y.symbol ? -1 : 1));
     const lab = p => p.asset === 'option' ? `${esc(p.underlying)} ${esc((p.exp || '').slice(5).replace('-', '/'))}/${esc((p.exp || '').slice(2, 4))} ${p.strike}${p.cp}` : `${esc(p.symbol)} <span class="dim">stock</span>`;
     html += `<div class="tree-sec">Positions · Charles Schwab ${esc(a.label)} <span class="tag live">LIVE</span> <span class="dim" style="text-transform:none;letter-spacing:0">· click one to focus it</span></div>${ps.length ? `<table class="tbl rs-res op-pos"><tr><th class="t">Position</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${ps.map(p => `<tr data-pos="${esc(p.symbol)}" class="${O.posSel === p.symbol ? 'on' : ''}${p.underlying === O.sym ? ' cur' : ''}"><td class="t mono">${lab(p)}</td><td class="${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.mark)}</td><td>${money(p.value, 0)}</td><td class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${money(p.pnl)}</td><td><button class="btn sm" data-a="close" data-live="1" data-sym="${esc(p.symbol)}" data-qty="${p.qty}" data-asset="${p.asset}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No positions.</div>'}`;
