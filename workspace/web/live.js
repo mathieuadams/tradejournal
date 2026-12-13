@@ -6,7 +6,7 @@
 //  - the chart: your Schwab fills on the symbol (stock fills at their price; option fills on the underlying's candle,
 //    e.g. "BTO 2 350C"), the stock position's average price and your working orders (cancel with ×)
 import { W } from './ctx.js';
-import { $, h, esc, api, toast, money, popover, closePopover, confirmDialog } from './util.js';
+import { $, h, esc, api, toast, money, popover, closePopover, confirmDialog, modal, closeModal } from './util.js';
 
 const L = W.live = { accounts: [], fills: [], orders: [], err: '', configured: null, fake: false };
 const S = () => { W.state.liveAcct ??= null; W.state.broker ??= 'paper'; return W.state; };
@@ -32,12 +32,12 @@ async function loadAccounts(fresh) {
 }
 async function loadFills() {
   const a = acct(); if (!a) return;
-  try { L.fills = (await api(`live/fills?account=${a.id}&days=180`)).fills; } catch (e) { L.err = e.message; }
+  try { const j = await api(`live/fills?account=${a.id}&days=180`); L.fills = j.fills; L.fillErr = (j.errors || []).join(' · '); } catch (e) { L.fillErr = e.message; }
   execs(); W.emit('live');
 }
 async function loadOrders() {
   const a = acct(); if (!a) return;
-  try { L.orders = (await api(`live/orders?account=${a.id}`)).orders; } catch (e) { L.err = e.message; }
+  try { L.orders = (await api(`live/orders?account=${a.id}`)).orders; L.orderErr = ''; } catch (e) { L.orderErr = e.message; }
   W.orderLines && W.orderLines(); W.emit('live');
 }
 export const refreshLive = async () => { await loadAccounts(true); await Promise.all([loadFills(), loadOrders()]); };
@@ -46,6 +46,7 @@ function renderPill() {
   const el = $('#eqPill'); if (!el) return;
   const a = acct();
   if (!L.configured) { el.innerHTML = `<span class="dim">Schwab</span> <span class="dim">${L.configured === false ? 'not connected' : '…'}</span>`; el.title = L.err || ''; return; }
+  if (!L.accounts.length && L.err) { el.innerHTML = '<span class="dim">Schwab</span> <span class="dn">error — click</span>'; el.title = L.err; return; }
   const pc = a && a.start ? (a.equity - a.start) / a.start * 100 : null;
   el.innerHTML = a ? `<span class="dim">${esc(a.label)}${L.fake ? ' (demo)' : ''}</span> <b class="pv">${money(a.equity, 0)}</b> <span class="pv ${a.day >= 0 ? 'up' : 'dn'}">${a.day >= 0 ? '+' : ''}${money(a.day, 0)}${pc != null ? ` (${pc >= 0 ? '+' : ''}${pc.toFixed(2)}%)` : ''}</span>` : '<span class="dim">no account</span>';
   el.title = 'Charles Schwab · equity (liquidation value) and today\'s P&L · click for accounts';
@@ -56,12 +57,15 @@ function pillMenu(anchor) {
   const m = h(`<div class="menu" style="width:300px">
     <div class="pop-sec">Charles Schwab accounts</div>
     ${L.accounts.map(a => `<button data-acct="${esc(a.id)}" class="${a.id === (acct() || {}).id ? 'on' : ''}">${esc(a.label)}<span class="grow"></span><span class="pv">${money(a.equity, 0)}</span></button>`).join('') || `<div class="dim" style="padding:6px 10px;font-size:12px">${esc(L.err || 'No account.')}</div>`}
+    ${L.err && !L.accounts.length ? `<div class="dn" style="padding:4px 10px;font-size:11.5px;max-width:300px;white-space:normal">${esc(L.err)}</div>` : ''}
+    ${[acct() && acct().warn, L.fillErr && 'Fills: ' + L.fillErr, L.orderErr && 'Orders: ' + L.orderErr].filter(Boolean).map(x => `<div class="dim" style="padding:2px 10px;font-size:11px;white-space:normal;color:#f5a623">${esc(x)}</div>`).join('')}
     ${acct() ? `<div class="dim" style="padding:2px 10px 6px;font-size:11.5px">Cash <span class="pv">${money(acct().cash, 0)}</span> · buying power <span class="pv">${money(acct().buyingPower, 0)}</span></div>` : ''}
     <div class="msep"></div>
     <button data-a="broker">${st.broker === 'schwab' ? '✓ ' : ''}Trade on Schwab (live, real money)</button>
     <button data-a="paper">${st.broker !== 'schwab' ? '✓ ' : ''}Trade on the paper account</button>
     <button data-a="priv">${W.state.privacy ? '✓ ' : ''}Privacy mode (Alt+P)</button>
     <button data-a="ref">Refresh</button>
+    <button data-a="check">Check Schwab connection…</button>
   </div>`);
   m.onclick = async e => {
     const b = e.target.closest('[data-acct],[data-a]'); if (!b) return; closePopover();
@@ -70,8 +74,21 @@ function pillMenu(anchor) {
     if (b.dataset.a === 'paper') setBroker('paper');
     if (b.dataset.a === 'priv') privacy(!W.state.privacy);
     if (b.dataset.a === 'ref') refreshLive();
+    if (b.dataset.a === 'check') checkSchwab();
   };
   popover(anchor, m);
+}
+
+async function checkSchwab() {
+  const el = h(`<div class="dialog" style="width:640px"><div class="ph"><h3>Schwab connection check</h3></div><div class="pbody" id="chkBody"><div class="dim">Calling Schwab, one request at a time…</div></div>
+    <div class="pfoot"><button class="btn" data-a="close">Close</button></div></div>`);
+  el.onclick = e => { if (e.target.closest('[data-a=close]')) closeModal(); };
+  modal(el);
+  try {
+    const j = await api('live/check');
+    el.querySelector('#chkBody').innerHTML = `<table class="tbl" style="width:100%">${j.steps.map(s => `<tr><td style="width:22px">${s.ok ? '<span class="up">✓</span>' : '<span class="dn">✗</span>'}</td><td style="white-space:nowrap">${esc(s.name)}</td><td class="dim" style="white-space:nowrap">${s.ms} ms</td><td style="font-size:11.5px;white-space:normal;word-break:break-word">${esc(s.info)}</td></tr>`).join('')}</table>
+      <p class="note">A ✗ on "account numbers" / "accounts" usually means the Schwab app lacks the "Accounts and Trading Production" product, or the login was made before it was added: log in again in the journal (Data → Charles Schwab). A ✗ only on some calls is Schwab's side; the workspace works around it (other ways to load the account, fills rebuilt from filled orders).</p>`;
+  } catch (e) { el.querySelector('#chkBody').innerHTML = `<div class="dn">${esc(e.message)}</div>`; }
 }
 
 export async function setBroker(b) {

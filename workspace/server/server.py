@@ -353,10 +353,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"configured": False, "error": "No Schwab login on the workspace server (log in in the journal: Data -> Charles Schwab)."})
         try:
             if what == "" and m == "GET":
-                return self._json({"configured": True, "accounts": LIVE.accounts(fresh=q.get("fresh") == "1"), "fake": isinstance(LIVE, schwab_trade.FakeTrade)})
+                try:
+                    return self._json({"configured": True, "accounts": LIVE.accounts(fresh=q.get("fresh") == "1"), "fake": isinstance(LIVE, schwab_trade.FakeTrade)})
+                except schwab_trade.TradeError as e:
+                    return self._json({"configured": True, "accounts": [], "error": str(e)})
+            if what == "check" and m == "GET":
+                return self._json({"steps": LIVE.check()})
             acct = str(q.get("account") or "")
             if what == "fills" and m == "GET":
-                return self._json({"fills": LIVE.fills(acct, int(q.get("days") or 120))})
+                fl = LIVE.fills(acct, int(q.get("days") or 120))
+                return self._json({"fills": fl, "errors": getattr(LIVE, "fill_errs", [])})
             if what == "orders" and m == "GET":
                 return self._json({"orders": LIVE.orders(acct, int(q.get("days") or 7))})
             if what == "campaign" and m == "POST":

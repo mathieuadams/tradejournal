@@ -157,7 +157,13 @@ class SchwabTrade:
     def configured(self):
         return self.sch is not None
 
-    def call(self, method, path, params=None, body=None):
+    def call(self, method, path, params=None, body=None, what=None):
+        try:
+            return self._call(method, path, params, body)
+        except TradeError as e:
+            raise TradeError(f"{what or path.split('/')[-1] or path}: {e}")
+
+    def _call(self, method, path, params=None, body=None):
         if not self.sch or not self.sch.ready():
             raise TradeError((self.sch.err if self.sch else "") or "No Schwab login: log in in the journal (Data -> Charles Schwab).")
         url = TRADER + path + ("?" + urllib.parse.urlencode(params) if params else "")
@@ -181,7 +187,7 @@ class SchwabTrade:
 
     def _hash(self, acct):
         if time.time() - self.hash_at > 3600 or acct not in self.hashes:
-            rows, _ = self.call("GET", "accounts/accountNumbers")
+            rows, _ = self.call("GET", "accounts/accountNumbers", what="account numbers")
             self.hashes = {str(r["accountNumber"]): r["hashValue"] for r in rows or []}
             self.hash_at = time.time()
         if acct not in self.hashes:
@@ -198,35 +204,94 @@ class SchwabTrade:
             self.cache[key] = (time.time(), v)
         return v
 
+    def _acct_rows(self):
+        """Every account with positions. Schwab sometimes fails one way and not another: the combined call, then one
+        account at a time, then without positions (the error of each try is kept for the check)."""
+        self.tries = []
+        try:
+            rows, _ = self.call("GET", "accounts", {"fields": "positions"}, what="accounts with positions")
+            return rows or []
+        except TradeError as e:
+            self.tries.append(str(e))
+        rows, _ = self.call("GET", "accounts/accountNumbers", what="account numbers")
+        self.hashes = {str(r["accountNumber"]): r["hashValue"] for r in rows or []}
+        self.hash_at = time.time()
+        out = []
+        for num, h in self.hashes.items():
+            try:
+                r, _ = self.call("GET", f"accounts/{h}", {"fields": "positions"}, what=f"account {_mask(num)} with positions")
+            except TradeError as e:
+                self.tries.append(str(e))
+                r, _ = self.call("GET", f"accounts/{h}", what=f"account {_mask(num)}")
+            out.append(r)
+        return out
+
     def accounts(self, fresh=False):
         def get():
-            rows, _ = self.call("GET", "accounts", {"fields": "positions"})
             out = []
-            for r in rows or []:
+            for r in self._acct_rows():
                 a = r.get("securitiesAccount") or {}
                 cb, ib = a.get("currentBalances") or {}, a.get("initialBalances") or {}
                 ps = [_pos(p) for p in a.get("positions") or []]
-                eq = _num(cb.get("liquidationValue")) or _num((r.get("aggregatedBalance") or {}).get("liquidationValue"))
-                out.append({"id": str(a.get("accountNumber")), "label": f"{a.get('type', '').title()} {_mask(a.get('accountNumber'))}", "type": a.get("type"),
+                eq = _num(cb.get("liquidationValue")) or _num((r.get("aggregatedBalance") or {}).get("liquidationValue")) or _num(ib.get("liquidationValue"))
+                out.append({"id": str(a.get("accountNumber")), "label": f"{(a.get('type') or '').title()} {_mask(a.get('accountNumber'))}", "type": a.get("type"),
                             "equity": eq, "cash": _num(cb.get("cashBalance")) or _num(cb.get("availableFunds")), "buyingPower": _num(cb.get("buyingPower")),
-                            "start": _num(ib.get("liquidationValue")) or _num(ib.get("accountValue")), "day": round(sum(p["day"] for p in ps), 2), "positions": ps})
+                            "start": _num(ib.get("liquidationValue")) or _num(ib.get("accountValue")), "day": round(sum(p["day"] for p in ps), 2), "positions": ps,
+                            "warn": "; ".join(getattr(self, "tries", []))[:300] or None})
             return out
         if fresh:
             self.cache.pop("acc", None)
         return self._cached("acc", 15, get)
 
+    def _fills_from_orders(self, acct, days):
+        """Fills rebuilt from the filled orders' executions (when /transactions fails): price and time of each execution."""
+        h = self._hash(acct)
+        end = datetime.now(timezone.utc)
+        rows, _ = self.call("GET", f"accounts/{h}/orders", {"fromEnteredTime": (end - timedelta(days=min(days, 59))).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                                           "toEnteredTime": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "status": "FILLED"}, what="filled orders")
+        out = []
+        for o in rows or []:
+            legs = {l.get("legId"): l for l in o.get("orderLegCollection") or []}
+            for act in o.get("orderActivityCollection") or []:
+                for k, ex in enumerate(act.get("executionLegs") or []):
+                    leg = legs.get(ex.get("legId")) or (o.get("orderLegCollection") or [{}])[0]
+                    ins = leg.get("instrument") or {}
+                    opt = ins.get("assetType") == "OPTION"
+                    sym = to_occ(ins.get("symbol")) if opt else ins.get("symbol")
+                    po = occ_parse(sym) if opt else None
+                    q = _num(ex.get("quantity")) * (1 if str(leg.get("instruction", "")).startswith("BUY") else -1)
+                    mult = 100 if opt else 1
+                    out.append({"id": f"o{o.get('orderId')}:{act.get('activityId')}:{k}", "t": ex.get("time"), "symbol": sym, "asset": "option" if opt else "stock",
+                                "underlying": ins.get("underlyingSymbol") or (po[0] if po else sym), "qty": q, "price": _num(ex.get("price")),
+                                "cash": round(-q * _num(ex.get("price")) * mult, 2), "fees": 0.0,
+                                "effect": "closing" if "CLOSE" in str(leg.get("instruction")) else "opening" if opt else None,
+                                "orderId": o.get("orderId"), "mult": mult, "exp": po[1] if po else None, "cp": po[2] if po else None, "strike": po[3] if po else None,
+                                "fromOrders": True})
+        return out
+
     def fills(self, acct, days=120):
         def get():
             h = self._hash(acct)
             end = datetime.now(timezone.utc)
-            out, start = [], end - timedelta(days=min(days, 365))
-            while start < end:                               # Schwab: a year at most per call; ask by 90 days
-                stop = min(end, start + timedelta(days=90))
-                rows, _ = self.call("GET", f"accounts/{h}/transactions", {"types": "TRADE", "startDate": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-                                                                           "endDate": stop.strftime("%Y-%m-%dT%H:%M:%S.000Z")})
-                for tx in rows or []:
-                    out += _fill_rows(tx)
-                start = stop
+            out, errs, stop = [], [], end
+            start_all = end - timedelta(days=min(days, 365))
+            while stop > start_all:                          # 60 days per call, newest first; a failing piece is skipped
+                start = max(start_all, stop - timedelta(days=60))
+                try:
+                    rows, _ = self.call("GET", f"accounts/{h}/transactions", {"startDate": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                                                               "endDate": stop.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "types": "TRADE"}, what="transactions")
+                    for tx in rows or []:
+                        out += _fill_rows(tx)
+                except TradeError as e:
+                    errs.append(f"{start:%Y-%m-%d}…{stop:%Y-%m-%d}: {e}")
+                stop = start
+            if errs and not out:                             # transactions unusable: the filled orders instead (last ~2 months)
+                try:
+                    out = self._fills_from_orders(acct, days)
+                    errs.append("using the filled orders' executions instead (fees not included)")
+                except TradeError as e:
+                    errs.append(str(e))
+            self.fill_errs = errs
             out.sort(key=lambda f: f["t"] or "")
             return out
         return self._cached(("fills", acct, days), 30, get)
@@ -235,18 +300,50 @@ class SchwabTrade:
         h = self._hash(acct)
         end = datetime.now(timezone.utc)
         rows, _ = self.call("GET", f"accounts/{h}/orders", {"fromEnteredTime": (end - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-                                                           "toEnteredTime": end.strftime("%Y-%m-%dT%H:%M:%S.000Z")})
+                                                           "toEnteredTime": end.strftime("%Y-%m-%dT%H:%M:%S.000Z")}, what="orders")
         return [_order_row(o, acct) for o in rows or []]
+
+    def check(self):
+        """Every read the workspace makes, one by one, with its result — to see which one Schwab refuses."""
+        out = []
+
+        def t(name, fn):
+            t0 = time.time()
+            try:
+                r = fn()
+                out.append({"name": name, "ok": True, "ms": int((time.time() - t0) * 1000), "info": r})
+                return True
+            except Exception as e:
+                out.append({"name": name, "ok": False, "ms": int((time.time() - t0) * 1000), "info": str(e)[:400]})
+                return False
+        t("login (token)", lambda: "access token ok" if self.sch._token() else "")
+        nums = {}
+
+        def an():
+            rows, _ = self._call("GET", "accounts/accountNumbers")
+            nums.update({str(r["accountNumber"]): r["hashValue"] for r in rows or []})
+            return f"{len(nums)} account(s): " + ", ".join(_mask(n) for n in nums)
+        t("account numbers", an)
+        t("accounts with positions", lambda: f"{len(self._call('GET', 'accounts', {'fields': 'positions'})[0] or [])} account(s)")
+        t("accounts (no positions)", lambda: f"{len(self._call('GET', 'accounts')[0] or [])} account(s)")
+        end = datetime.now(timezone.utc)
+        for num, h in list(nums.items())[:3]:
+            m = _mask(num)
+            t(f"{m} with positions", lambda h=h: f"{len((self._call('GET', f'accounts/{h}', {'fields': 'positions'})[0] or {}).get('securitiesAccount', {}).get('positions') or [])} position(s)")
+            for d in (7, 60):
+                t(f"{m} transactions {d} days", lambda h=h, d=d: f"{len(self._call('GET', f'accounts/{h}/transactions', {'startDate': (end - timedelta(days=d)).strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'endDate': end.strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'types': 'TRADE'})[0] or [])} trade(s)")
+            t(f"{m} orders 7 days", lambda h=h: f"{len(self._call('GET', f'accounts/{h}/orders', {'fromEnteredTime': (end - timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'toEnteredTime': end.strftime('%Y-%m-%dT%H:%M:%S.000Z')})[0] or [])} order(s)")
+        return out
 
     def place(self, acct, o):
         body = order_body(o)
-        _, hdr = self.call("POST", f"accounts/{self._hash(acct)}/orders", body=body)
+        _, hdr = self.call("POST", f"accounts/{self._hash(acct)}/orders", body=body, what="place order")
         loc = hdr.get("Location") or hdr.get("location") or ""
         self.cache.clear()
         return {"id": loc.rstrip("/").split("/")[-1] if loc else None, "sent": body}
 
     def cancel(self, acct, oid):
-        self.call("DELETE", f"accounts/{self._hash(acct)}/orders/{int(oid)}")
+        self.call("DELETE", f"accounts/{self._hash(acct)}/orders/{int(oid)}", what="cancel order")
         self.cache.clear()
         return {"id": str(oid), "status": "CANCELED"}
 
@@ -302,6 +399,9 @@ class FakeTrade:
                         "mult": f["mult"], "pnl": round(val - p["qty"] * avg * f["mult"], 2), "day": 0.0, "exp": f["exp"], "cp": f["cp"], "strike": f["strike"], "desc": s})
         return [{"id": "123456789", "label": "Margin ••789", "type": "MARGIN", "equity": 52340.55, "cash": 18000.0, "buyingPower": 36000.0, "start": 51900.0,
                  "day": 440.55, "positions": out}]
+
+    def check(self):
+        return [{"name": "login (token)", "ok": True, "ms": 1, "info": "demo broker"}, {"name": "account numbers", "ok": True, "ms": 1, "info": "1 account(s): ••789"}]
 
     def fills(self, acct, days=120):
         out = []

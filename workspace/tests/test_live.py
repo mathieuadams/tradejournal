@@ -78,6 +78,36 @@ assert C.default_include(fs, [{**pos[0], "underlying": "WDC"}], "WDC") == ["1", 
 g = C.groups(fs, [{**pos[0], "underlying": "WDC"}])
 assert g[0]["underlying"] == "WDC" and g[0]["open"] == 1
 
+# Schwab failing some calls (as seen live: 400 wrapping a 500): accounts fall back to one at a time, fills to the orders
+class Flaky(T.SchwabTrade):
+    def __init__(self):
+        super().__init__(None)
+        self.seen = []
+
+    def _call(self, method, path, params=None, body=None):
+        self.seen.append((path, tuple(sorted((params or {}).keys()))))
+        if path == "accounts" or "transactions" in path:
+            raise T.TradeError('Schwab error 400: {"errors":[{"status":500,"title":"Internal Server Error"}]}')
+        if path == "accounts/accountNumbers":
+            return [{"accountNumber": "11112222", "hashValue": "H1"}], {}
+        if path == "accounts/H1":
+            return {"securitiesAccount": {"accountNumber": "11112222", "type": "MARGIN", "currentBalances": {"liquidationValue": 1000.0},
+                                          "positions": [{"longQuantity": 2, "averagePrice": 15, "marketValue": 3600,
+                                                         "instrument": {"assetType": "OPTION", "symbol": "WDC   261218C00350000", "underlyingSymbol": "WDC"}}]}}, {}
+        if path == "accounts/H1/orders":
+            return [{"orderId": 5, "orderLegCollection": [{"legId": 1, "instruction": "BUY_TO_OPEN", "instrument": {"assetType": "OPTION", "symbol": "WDC   261218C00350000", "underlyingSymbol": "WDC"}}],
+                     "orderActivityCollection": [{"activityId": 9, "executionLegs": [{"legId": 1, "quantity": 2, "price": 15.0, "time": "2026-12-01T15:00:00+0000"}]}]}], {}
+        raise T.TradeError("unexpected " + path)
+
+
+fl_ = Flaky()
+acs = fl_.accounts()
+assert acs[0]["equity"] == 1000 and acs[0]["positions"][0]["symbol"] == "WDC261218C00350000" and "accounts with positions" in acs[0]["warn"], acs
+fx_ = fl_.fills("11112222", 120)
+assert len(fx_) == 1 and fx_[0]["qty"] == 2 and fx_[0]["cash"] == -3000 and fx_[0]["fromOrders"], fx_
+assert any("transactions" in e for e in fl_.fill_errs) and "filled orders" in fl_.fill_errs[-1]
+assert sum(1 for p_, _ in fl_.seen if "transactions" in p_) == 2       # 120 days = two 60-day pieces, both tried
+
 # the fake broker + the routes
 import server  # noqa: E402
 srv = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) if hasattr(server, "ThreadingHTTPServer") else None
