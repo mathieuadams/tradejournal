@@ -16,8 +16,8 @@ Levels (each with a family, the waves it's built from, a strength):
              one line (else a swing explains it); kept only if the candles in it are more erratic (wick share) than the
              norm by rzErr; retired after `rzLife` bars without a new pivot in it
   ema        the 13 EMA (of the previous candle)
-  fib        ABCD (spec 4.x): A -> B a zig zag leg (>= the median wave), C a retracement of 30-90% of it; once C is confirmed
-             the 127.2 and 161.8 extensions of A -> B (D) are levels, one way only (toward D: a bearish A -> B gives longs at
+  fib        ABCD (spec 4.x): A -> B a zig zag leg (>= the median wave); its 38.2-78.6 retracements are one-way levels
+             toward C; C (30-90% back) must be confirmed on one of them (Type 1/2/3); then the 127.2 and 161.8 extensions of A -> B (D) are levels, one way only (toward D: a bearish A -> B gives longs at
              D), until two closes in a row through them, a close back beyond A, or `fibLife` bars
 Confirmations at each closed candle (spec 2.1; tol = tol x ATR):
   Type 1  wick reaches the level, closes back on the approach side      Type 2  pierces, closes ON the level
@@ -430,18 +430,43 @@ def rev_zones(b, A, piv, P):
     return out
 
 
+FIB_RET = (0.382, 0.5, 0.618, 0.786)
+
+
 def fib_levels(b, A, piv, min_size, P):
-    """ABCD: the 127.2 / 161.8 extensions of each A -> B leg whose C retraced 30-90% of it (see the module doc)."""
+    """ABCD (see the module doc). The retracements of A -> B (38.2 / 50 / 61.8 / 78.6) are one-way levels against the
+    B -> C move from B's confirmation until C is confirmed (or a close beyond A); C counts only if it was confirmed there
+    (a Type 1 / 2 / 3 close against B -> C on a retracement within C's turn); then the 127.2 / 161.8 extensions are levels
+    toward D."""
     out, n = [], len(b)
-    for k in range(2, len(piv)):
-        a, b_, c = piv[k - 2], piv[k - 1], piv[k]
+    for k in range(1, len(piv)):
+        a, b_ = piv[k - 1], piv[k]
         ab = b_["px"] - a["px"]
         if not ab or b_["size"] < min_size:
+            continue
+        d = 1 if ab < 0 else -1                              # A high -> B low: D below, longs at D; shorts at C
+        c = piv[k + 1] if k + 1 < len(piv) else None
+        stop = min(c["c"] if c else n - 1, b_["c"] + int(P["fibLife"]))
+        for j in range(b_["c"] + 1, min(stop, n - 1) + 1):
+            if (d > 0 and b[j][4] > a["px"]) or (d < 0 and b[j][4] < a["px"]):
+                stop = j
+                break
+        rets = [{"lo": a["px"] + ab * (1 - r), "hi": a["px"] + ab * (1 - r), "r": r} for r in FIB_RET]
+        for x in rets:
+            out.append({"from": b_["c"], "to": stop, "lvl": x["lo"], "r": x["r"], "dir": -d, "src": (a["id"], b_["id"]), "kind": "ret"})
+        if not c:
             continue
         retr = (c["px"] - b_["px"]) / -ab
         if not 0.3 <= retr <= 0.9:
             continue
-        d = 1 if ab < 0 else -1                              # A high -> B low: D below, longs there
+        ok = False
+        for j in range(max(2, c["i"] - 1), min(n, c["c"] + 1)):
+            tol = P["tol"] * (A[j] or 0)
+            if any(x[0] == -d for x in confirmations(b, j, rets, tol)):
+                ok = True
+                break
+        if not ok:
+            continue
         for r in (1.272, 1.618):
             lvl = a["px"] + ab * r
             j, out_n, end = c["c"] + 1, 0, min(n - 1, c["c"] + int(P["fibLife"]))
@@ -454,7 +479,7 @@ def fib_levels(b, A, piv, min_size, P):
                 if out_n >= 2:
                     break
                 j += 1
-            out.append({"from": c["c"], "to": j, "lvl": lvl, "r": r, "dir": d, "src": (a["id"], b_["id"], c["id"]), "id": len(out)})
+            out.append({"from": c["c"], "to": j, "lvl": lvl, "r": r, "dir": d, "src": (a["id"], b_["id"], c["id"]), "kind": "ext"})
     out.sort(key=lambda f: f["from"])
     for x, f in enumerate(out):
         f["id"] = x

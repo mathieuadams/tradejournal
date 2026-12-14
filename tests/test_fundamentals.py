@@ -2157,7 +2157,9 @@ def test_duomo():
     for k, v in enumerate(seq):
         c_ = v + _r.gauss(0, 0.0003); fb.append([k * 3600, px_, max(px_, c_) + 0.0002, min(px_, c_) - 0.0002, c_, 0]); px_ = c_
     FL = D.Levels(fb, D.atr(fb), D.clean({}), {"swing", "fib"})
-    assert [f["r"] for f in FL.fibs] == [1.272, 1.618] and all(f["dir"] == 1 and 1.28 < f["lvl"] < 1.30 for f in FL.fibs), FL.fibs
+    ext = [f for f in FL.fibs if f["kind"] == "ext"]
+    assert [f["r"] for f in ext] == [1.272, 1.618] and all(f["dir"] == 1 and 1.28 < f["lvl"] < 1.30 for f in ext), FL.fibs
+    assert any(f["kind"] == "ret" and f["dir"] == -1 and f["r"] == 0.5 and abs(f["lvl"] - 1.31) < 0.002 for f in FL.fibs)
     one = {"lo": 1.30, "hi": 1.30, "dir": 1}
     up = [[0, 1.29, 1.291, 1.289, 1.29, 0], [1, 1.29, 1.291, 1.289, 1.29, 0], [2, 1.29, 1.3, 1.289, 1.2995, 0]]
     assert not D.confirmations(up, 2, [one], 0.0002) and D.confirmations(up, 2, [dict(one, dir=None)], 0.0002)
