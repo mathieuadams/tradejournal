@@ -4,7 +4,7 @@
 import { W } from './ctx.js';
 import { Chart } from './chart.js';
 import { $, h, api, toast, priceDigits, LOCAL, authToken, toSignIn, BASE } from './util.js';
-import { FX, mountDuomo } from './duomoov.js';
+import { FX, mountDuomo, renderChips } from './duomoov.js';
 import { mountDrawbar } from './drawbar.js';
 
 const TFS = [['15m', 900], ['1h', 3600], ['4h', 14400], ['1D', 86400], ['1W', 604800]];

@@ -28,6 +28,7 @@
   <div class="main">
     <aside class="chatpane hide" id="chatpane"></aside>
     <section class="center" style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <div class="dchips" id="dChips"></div>
       <div class="workarea">
         <div class="drawbar" id="drawbar"></div>
         <div class="chartwrap" style="flex:1;position:relative;min-height:0"><div id="chart" style="position:absolute;inset:0"></div></div>
@@ -35,6 +36,9 @@
     </section>
   </div>
 </div>
+<div class="popover" id="popover" hidden></div>
+<div class="modal-back" id="modal" hidden><div class="modal" id="modalBox"></div></div>
+<div class="toasts" id="toasts"></div>
 <script src="/config.js"></script>
 <script src="/auth.js"></script>
 <script type="module" src="duomo-app.js"></script>

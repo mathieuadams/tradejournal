@@ -13,9 +13,11 @@ let cur = null, busy = false, lastErr = '';
 
 export const O = () => {
   const o = (W.state.duomo ||= { on: false });
-  const def = { conf: false, skipped: false, pivots: true, struct: true, trades: true, labels: false, higher: false, mode: 'context', tfs: 'W1,D1,H4,H1', work: 'H1', fam: {} };
+  const first = !o.fam;
+  const def = { conf: false, skipped: false, pivots: false, struct: true, trades: true, labels: false, higher: false, mode: 'context', tfs: 'W1,D1,H4,H1', work: 'H1', fam: {}, near: 3 };
   for (const [k, x] of Object.entries(def)) o[k] ??= x;
-  for (const [k] of FAMS) o.fam[k] ??= true;
+  for (const [k] of FAMS) o.fam[k] ??= first ? k === 'swing' : true;
+  if (!o.v2) { o.v2 = true; for (const [k] of FAMS) o.fam[k] = k === 'swing'; o.pivots = false; o.near = 3; }   // once: the lighter default
   return o;
 };
 const day = t => new Date(t * 1000).toISOString().slice(0, 10);
@@ -74,6 +76,23 @@ export async function load() {
   finally { busy = false; push(); sync(); }
 }
 
+// the layer list under the top bar (Duomo page): click a chip to show / hide that layer
+const CHIPS = [['fam.swing', 'Support / resistance', '#2962ff'], ['fam.darvas', 'Darvas boxes', '#9c27b0'], ['fam.sd', 'Supply / demand', '#ff9800'], ['fam.rz', 'Reversal zones', '#f23645'],
+  ['fam.ema', '13 EMA', '#26a69a'], ['higher', 'Higher-TF levels', '#888'], ['pivots', 'Pivots', '#f5a623'], ['struct', 'Structure strip', '#089981'],
+  ['trades', 'Trades', '#2962ff'], ['skipped', 'Skipped setups', '#888'], ['conf', 'Every close (1/2/3)', '#089981'], ['labels', 'Level names', '#888']];
+export function renderChips() {
+  const el = document.getElementById('dChips'); if (!el) return;
+  const o = O(), get = k => k.startsWith('fam.') ? o.fam[k.slice(4)] : o[k];
+  el.innerHTML = `<span class="dim">Show</span>${CHIPS.map(([k, lab, c]) => `<button class="dchip${get(k) ? ' on' : ''}" data-chip="${k}"><i style="background:${c}"></i>${lab}</button>`).join('')}
+    <span class="dsep"></span><span class="dim">Levels</span>${[[3, '3 each side'], [6, '6 each side'], [0, 'all']].map(([n, lab]) => `<button class="dchip${(o.near ?? 3) === n ? ' on' : ''}" data-near="${n}">${lab}</button>`).join('')}`;
+  el.onclick = e => {
+    const b = e.target.closest('[data-chip],[data-near]'); if (!b) return;
+    if (b.dataset.near != null) o.near = +b.dataset.near;
+    else { const k = b.dataset.chip; if (k.startsWith('fam.')) o.fam[k.slice(4)] = !o.fam[k.slice(4)]; else o[k] = !o[k]; }
+    W.save(); renderChips(); push();
+  };
+}
+
 function sync(msg) {
   const b = document.getElementById('duomoBtn'); if (b) b.classList.toggle('on', !!O().on);
   const el = document.getElementById('duomoSum'); if (el) el.textContent = msg || lastErr || O().summary || '';
@@ -115,7 +134,7 @@ function menu(anchor) {
     <div class="dim" id="duomoSum" style="font-size:11.5px;line-height:1.4;margin-top:6px">${esc(lastErr || o.summary || '')}</div>
     <div class="dim" style="font-size:11px;line-height:1.4;margin-top:4px">Each timeframe is analysed on its own candles; this chart shows its own timeframe's levels and closes. Up to 2 months (3 weeks on 15m entries). Hover a candle for its closes and setups; replay hides everything after the replay candle.</div>
   </div>`);
-  bindOptions(m, o, k => { if (k === 'on') load(); else push(); sync(); }, () => load());
+  bindOptions(m, o, k => { if (k === 'on') load(); else push(); sync(); renderChips(); }, () => load());
   m.querySelector('#dmLoad').onclick = () => { o.on = true; W.save(); load(); };
   m.querySelector('#dmMtf').onclick = () => import('./mtf.js').then(x => x.openMtf());
   popover(anchor, m);
@@ -129,5 +148,5 @@ export function mountDuomo() {
   W.on('tab', () => { if (O().on) setTimeout(load, 800); });
   let lastTf = null;
   setInterval(() => { const t = W.tab(); const k = t.symbol + '|' + t.tf; if (k !== lastTf) { const first = lastTf == null; lastTf = k; if (!first && O().on) setTimeout(load, 800); } }, 1000);   // a new timeframe: run again on its dates
-  sync(); if (O().on) setTimeout(load, 1500);
+  sync(); renderChips(); if (O().on) setTimeout(load, 1500);
 }

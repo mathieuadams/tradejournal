@@ -496,8 +496,23 @@ export class Chart {
       else { g.strokeStyle = c + (thin ? '88' : ''); g.lineWidth = thin ? 1 : 1.5; g.setLineDash(thin ? [2, 3] : []); g.beginPath(); g.moveTo(x0, Math.round(P(L.lo)) + 0.5); g.lineTo(x1, Math.round(P(L.lo)) + 0.5); g.stroke(); g.setLineDash([]); }
       if (o.labels && x1 - x0 > 40) { g.fillStyle = c; g.textAlign = 'right'; g.fillText(`${L.tf} ${L.name}`, Math.min(x1, W) - 3, P(L.hi) - 6); }
     };
-    if (o.higher) for (const L of v.extra || []) levels(L, true);                    // higher-timeframe levels, faint (reference only)
-    for (const L of v.levels) levels(L, false);
+    // only the levels in force at the right edge of the view (or the replay candle), the nearest N each side of price,
+    // near-duplicates merged (o.near = 0: every level over time)
+    const pick = list => {
+      if (!o.near) return list;
+      const iR = Math.min(n - 1, Math.max(0, Math.floor(this.view.b))), bR = D[iR]; if (!bR) return [];
+      const tR = Math.min(bR.t, cut - 1), px = bR.c, atr = (v.events.find(e => e.t >= tR) || v.events.at(-1) || {}).atr || Math.abs(bR.h - bR.l) || px * 0.001;
+      const live = list.filter(L => o.fam[L.fam] && L.t0 <= tR && L.t1 >= tR);
+      const mid = L => (L.lo + L.hi) / 2, out = [];
+      for (const side of [1, -1]) {
+        const xs = live.filter(L => (mid(L) - px) * side >= 0).sort((a, b) => Math.abs(mid(a) - px) - Math.abs(mid(b) - px)), kept = [];
+        for (const L of xs) { if (kept.some(K => Math.abs(mid(K) - mid(L)) < 0.15 * atr && K.hi === K.lo && L.hi === L.lo)) continue; kept.push(L); if (kept.length >= o.near) break; }
+        out.push(...kept);
+      }
+      return out;
+    };
+    if (o.higher) for (const L of pick(v.extra || [])) levels(L, true);             // higher-timeframe levels, faint (reference only)
+    for (const L of pick(v.levels)) levels(L, false);
     if (o.fam.ema && v.ema && v.ema.length) {
       g.strokeStyle = col.ema; g.lineWidth = 1.2; g.beginPath(); let on = false;
       for (const [t, val] of v.ema) { if (t >= cut) break; const x = this.idxToX(this.tToIdx(t)); if (x < -20 || x > W + 20) { on = false; continue; } if (on) g.lineTo(x, P(val)); else { g.moveTo(x, P(val)); on = true; } }
