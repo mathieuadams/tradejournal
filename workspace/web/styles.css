@@ -548,3 +548,9 @@ table.op-pos tr.on td { background: rgba(41, 98, 255, .16); }
 .dchip.on { color: var(--text, #ddd); border-color: #5b8cff88; background: rgba(41, 98, 255, .12); } .dchip.on i { opacity: 1; }
 .dchips .dsep { width: 1px; height: 16px; background: var(--line, #2a2e39); margin: 0 6px; }
 .dchips:empty { display: none; }
+
+.op-conn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.op-conn i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.op-conn.ok { color: #26a69a; } .op-conn.ok i { background: #26a69a; box-shadow: 0 0 6px #26a69a; }
+.op-conn.bad { color: #f23645; } .op-conn.bad i { background: #f23645; }
+.op-btns { display: flex; gap: 6px; margin-top: 8px; } .op-btns .btn { flex: 1; min-width: 0; }

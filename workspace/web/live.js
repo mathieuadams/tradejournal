@@ -25,7 +25,7 @@ async function loadAccounts(fresh) {
   try {
     const j = await api('live' + (fresh ? '?fresh=1' : ''));
     L.configured = j.configured; L.err = j.error || ''; L.fake = !!j.fake;
-    L.accounts = j.accounts || [];
+    L.accounts = j.accounts || []; if (L.accounts.length && !L.err) L.okAt = Date.now();
     if (L.accounts.length && !L.accounts.some(a => a.id === S().liveAcct)) { W.state.liveAcct = L.accounts[0].id; W.save(); }
   } catch (e) { L.err = e.message; }
   renderPill(); W.emit('live');

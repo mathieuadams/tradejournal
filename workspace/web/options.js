@@ -162,7 +162,13 @@ function heldQty(sym) {                               // what the ticket's desti
   return ((POS && POS.positions) || []).filter(p => p.symbol === sym).reduce((t, p) => t + p.qty, 0);
 }
 // where the ticket sends: your choice for this ticket, else Schwab whenever your Schwab account is connected
-function dest() { if (!liveAcct()) return 'paper'; return (O.sel && O.sel.dest) || W.state.opDest || 'schwab'; }
+function dest() { return 'schwab'; }                 // tickets always go to Charles Schwab
+// Schwab connection: green while the account loads fine (last refresh time), red with the reason otherwise
+function connLine() {
+  const la = liveAcct(), L = W.live || {}, ok = la && !L.err && L.okAt, ago = ok ? Math.round((Date.now() - L.okAt) / 1000) : 0;
+  if (ok) return `<span class="op-conn ok"><i></i>Charles Schwab ${esc(la.label)} · connected · updated ${ago < 60 ? ago + ' s' : Math.round(ago / 60) + ' min'} ago</span>`;
+  return `<span class="op-conn bad"><i></i>Charles Schwab ${la ? esc(la.label) + ' · ' : ''}not connected${L.err ? ' · ' + esc(L.err) : ''}</span>`;
+}
 function ticket() {
   if (!O.sel) return '';
   const l = O.sel.leg, buy = O.sel.side === 'buy', t = O.sel.type || 'LIMIT', held = heldQty(l.symbol), sch = dest() === 'schwab', la = liveAcct();
@@ -170,7 +176,7 @@ function ticket() {
   const mid = l.bid > 0 && l.ask > 0 ? (l.bid + l.ask) / 2 : l.last;
   return `<div class="op-ticket"><div class="op-thd"><b>${esc(O.sym)} ${expLabel(O.exp)} ${l.strike % 1 ? l.strike.toFixed(2) : l.strike} ${l.call ? 'Call' : 'Put'}</b><span class="dim mono">${esc(l.symbol)}</span><span class="grow"></span><button class="icon-btn" data-a="unsel">✕</button></div>
     <div class="op-q dim">Bid <b>${f2(l.bid)}</b> · Mid <b>${f2(mid)}</b> · Ask <b>${f2(l.ask)}</b> · Last ${f2(l.last)} · IV ${pct(l.iv)} · Δ ${dl(l.delta)} · Θ ${f2(l.theta)}/day${held ? ` · <b class="${held > 0 ? 'up' : 'dn'}">you hold <span class="pv">${held > 0 ? '+' : ''}${held}</span></b>` : ''}</div>
-    <div class="op-dest"><span class="dim">Send to</span><div class="seg">${la ? `<button class="${sch ? 'on live' : ''}" data-a="dest" data-v="schwab">Schwab ${esc(la.label)} · LIVE</button>` : ''}<button class="${sch ? '' : 'on'}" data-a="dest" data-v="paper">Alpaca paper</button></div></div>
+    <div class="op-dest"><span class="dim">Account</span>${connLine()}</div>
     <div class="seg" style="margin:8px 0"><button class="${buy ? 'on buy' : ''}" data-a="side" data-v="buy">Buy to ${held < 0 ? 'close' : 'open'}</button><button class="${buy ? '' : 'on sell'}" data-a="side" data-v="sell">Sell to ${held > 0 ? 'close' : 'open'}</button></div>
     <div class="seg op-otype" style="margin:0 0 8px">${OT.map(([k, lab]) => `<button class="${t === k ? 'on' : ''}" data-a="otype" data-v="${k}">${lab}</button>`).join('')}</div>
     <div class="row"><label class="field"><span>Contracts</span><input id="opQty" type="number" min="1" step="1" value="${O.sel.qty}"></label>
@@ -179,9 +185,8 @@ function ticket() {
       ${t === 'MARKET' ? '<div class="field dim" style="align-self:end;font-size:11.5px">Fills at the best price available (options can have wide spreads).</div>' : ''}</div>
     <div class="seg op-dur" style="margin:6px 0 0">${[['DAY', 'Day'], ['GOOD_TILL_CANCEL', 'GTC']].map(([k, lab]) => `<button class="${(O.sel.dur || 'DAY') === k ? 'on' : ''}" data-a="dur" data-v="${k}">${lab}</button>`).join('')}</div>
     <div class="op-math" id="opMath"></div>
-    <button class="btn ${buy ? 'buy' : 'sell'} wide" data-a="place"></button>
-    ${held ? `<button class="btn wide" data-a="flatten" style="margin-top:6px">Flatten: ${held > 0 ? 'sell' : 'buy'} <span class="pv">${Math.abs(held)}</span> at market</button>` : ''}
-    <div class="note" style="text-align:center">${sch ? '<b style="color:#f23645">Charles Schwab · real money</b> · confirmed before sending · open / close picked from your position · status followed live' : 'Alpaca paper account (limit and market only).'}</div></div>`;
+    <div class="op-btns"><button class="btn ${buy ? 'buy' : 'sell'}" data-a="place" ${la ? '' : 'disabled'}></button>
+    ${held ? `<button class="btn" data-a="flatten" ${la ? '' : 'disabled'}>Flatten: ${held > 0 ? 'sell' : 'buy'} <span class="pv">${Math.abs(held)}</span> at market</button>` : ''}</div></div>`;
 }
 
 function ticketMath() {
