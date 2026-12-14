@@ -1721,7 +1721,7 @@ def today_list(sub, day, prog=None, deadline=None):
     start = (D - timedelta(days=420)).isoformat()
     bench = alpaca.daily_range(sub, bench_sym, start)
     bmap, bopen = {b[0]: b[4] for b in bench}, {b[0]: b[1] for b in bench}
-    mctx = market_ctx(bench[-300:])
+    mctx = market_ctx([b for b in bench if b[0] <= day][-300:])     # the context as of `day`, not today
     pdays = [d for d in sorted(mctx) if d < day]
     market = {**mctx[pdays[-1]], "asOf": pdays[-1], "regime": regime_of(mctx[pdays[-1]])} if pdays else None
     c_alp = alpaca.creds(sub)
