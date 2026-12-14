@@ -509,6 +509,7 @@ export class Chart {
         for (const L of xs) { if (kept.some(K => Math.abs(mid(K) - mid(L)) < 0.15 * atr && K.hi === K.lo && L.hi === L.lo)) continue; kept.push(L); if (kept.length >= o.near) break; }
         out.push(...kept);
       }
+      for (const L of live) if (L.key && !out.includes(L)) out.push(L);        // unbroken significant swings: always shown
       return out;
     };
     if (o.higher) for (const L of pick(v.extra || [])) levels(L, true);             // higher-timeframe levels, faint (reference only)

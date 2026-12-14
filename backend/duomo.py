@@ -450,6 +450,21 @@ class Levels:
             for q in self.piv[k + 1:k + 200]:
                 if abs(q["lvl"] - p["lvl"]) <= P["tol"] * (A[q["c"]] or 1e-9):
                     self.rev.setdefault(p["id"], []).append(q["c"])
+        # unbroken majors: a significant swing stays in force until a close through it (spec: an active level stays on)
+        self.brk = {}
+        n = len(b)
+        for p in self.piv:
+            if p["size"] < self.major:
+                continue
+            j = p["c"]
+            if p["t"] == "H":
+                while j < n and b[j][4] <= p["lvl"] + P["tol"] * (A[j] or 0):
+                    j += 1
+            else:
+                while j < n and b[j][4] >= p["lvl"] - P["tol"] * (A[j] or 0):
+                    j += 1
+            self.brk[p["id"]] = j
+        self.lasting = [p for p in self.piv if self.brk.get(p["id"], 0) - p["i"] > P["majorLife"]]
         self.by_c = {}
         prev_same = {}
         for p in self.piv:
@@ -475,9 +490,12 @@ class Levels:
                 last = max([p["i"]] + revs)               # a later pivot at it revives it
                 if i - last <= P["majorLife"]:
                     majors.append(p)
-            for p in majors + keep:
+            have = {p["id"] for p in majors + keep}
+            unb = [p for p in self.lasting if p["c"] < i <= self.brk[p["id"]] and p["id"] not in have]
+            for p in majors + keep + unb:
+                tag = " unbroken" if self.brk.get(p["id"], 0) >= i and p["size"] >= self.major else ""
                 out.append({"fam": "swing", "kind": "line", "lo": p["lvl"], "hi": p["lvl"], "src": frozenset([("p", p["id"]), ("c", p["i"])]),
-                            "strength": p["size"], "name": f"swing {p['t']} {p['lvl']:.5g}"})
+                            "strength": p["size"], "name": f"swing {p['t']} {p['lvl']:.5g}{tag}"})
         if self.boxes:
             k = bisect.bisect_left(self.box_end, i - 1)
             for bx in self.boxes[max(0, k - 1):k + 1]:
@@ -1228,8 +1246,19 @@ def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
                     sp["seg"].append([k, k])
                 else:
                     spans[key] = {"fam": fam, "lo": lo, "hi": hi, "name": nm, "k1": k, "seg": [[k, k]]}
-        lv = [{"tf": name, "fam": sp["fam"], "lo": round(sp["lo"], 6), "hi": round(sp["hi"], 6), "name": sp["name"], "t0": X.b[a_][0], "t1": X.end[z_]}
-              for sp in spans.values() for a_, z_ in sp["seg"]]
+        pv_at = {}
+        for p_ in X.L.piv:
+            pv_at[(p_["t"], round(p_["lvl"], 6))] = p_["i"]
+        lv = []
+        for sp in spans.values():
+            for n_, (a_, z_) in enumerate(sp["seg"]):
+                t0_ = X.b[a_][0]
+                if sp["fam"] == "swing" and n_ == 0:
+                    pi_ = pv_at.get((sp["name"].split()[1], round(sp["lo"], 6)))
+                    if pi_ is not None and pi_ < a_:
+                        t0_ = X.b[pi_][0]
+                lv.append({"tf": name, "fam": sp["fam"], "lo": round(sp["lo"], 6), "hi": round(sp["hi"], 6), "name": sp["name"], "t0": t0_,
+                           "t1": X.end[z_], "key": "unbroken" in sp["name"]})
         piv = [{"tf": name, "t": X.b[p_["i"]][0], "tc": X.end[p_["c"]], "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
                for p_ in X.L.piv if X.b[p_["i"]][0] >= t0 - 40 * X.sec and X.b[p_["i"]][0] < t1]
         struct_ = [[X.b[k][0], X.st[k]] for k in range(max(0, k0 - 2), min(len(X.b), k1 + 1))]
