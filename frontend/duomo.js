@@ -85,7 +85,7 @@ function dmChart(x) {
   let lo = Math.min(...C.map(c => c[3])), hi = Math.max(...C.map(c => c[2]));
   const pad = (hi - lo) * 0.15; lo -= pad; hi += pad;
   const sy = y => H - (y - lo) / (hi - lo) * H;
-  const col = { swing: '#4c8bf5', darvas: '#b07cf0', sd: '#e0a030', rz: '#e05a5a', ema: '#3aa76d' };
+  const col = { swing: '#4c8bf5', darvas: '#b07cf0', sd: '#e0a030', rz: '#e05a5a', ema: '#3aa76d', fib: '#e040fb' };
   let g = '';
   for (const l of x.levels) {
     if (l.hi < lo || l.lo > hi) continue;

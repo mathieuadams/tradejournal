@@ -5,7 +5,7 @@ import { W } from './ctx.js';
 import { h, esc, toast, journalApi, popover } from './util.js';
 
 export const FX = ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD'];
-export const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a']];
+export const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a'], ['fib', 'Fib ABCD (127.2 / 161.8)', '#e040fb']];
 const ENG = { '15m': 'M15', '1h': 'H1', '4h': 'H4', '1D': 'D1', '1W': 'W1' };
 export const engTf = tf => ENG[tf] || null;
 const ORDER = ['W1', 'D1', 'H4', 'H1', 'M15'];
@@ -18,6 +18,7 @@ export const O = () => {
   for (const [k, x] of Object.entries(def)) o[k] ??= x;
   for (const [k] of FAMS) o.fam[k] ??= first ? k === 'swing' : true;
   if (!o.v2) { o.v2 = true; for (const [k] of FAMS) o.fam[k] = k === 'swing'; o.pivots = false; o.near = 3; }   // once: the lighter default
+  if (!o.v3) { o.v3 = true; o.fam.fib = true; }
   return o;
 };
 const day = t => new Date(t * 1000).toISOString().slice(0, 10);
@@ -77,7 +78,7 @@ export async function load() {
 }
 
 // the layer list under the top bar (Duomo page): click a chip to show / hide that layer
-const CHIPS = [['fam.swing', 'Support / resistance', '#2962ff'], ['fam.darvas', 'Darvas boxes', '#9c27b0'], ['fam.sd', 'Supply / demand', '#ff9800'], ['fam.rz', 'Reversal zones', '#f23645'],
+const CHIPS = [['fam.swing', 'Support / resistance', '#2962ff'], ['fam.darvas', 'Darvas boxes', '#9c27b0'], ['fam.sd', 'Supply / demand', '#ff9800'], ['fam.rz', 'Reversal zones', '#f23645'], ['fam.fib', 'Fib ABCD', '#e040fb'],
   ['fam.ema', '13 EMA', '#26a69a'], ['higher', 'Higher-TF levels', '#888'], ['pivots', 'Pivots', '#f5a623'], ['struct', 'Structure strip', '#089981'],
   ['trades', 'Trades', '#2962ff'], ['skipped', 'Skipped setups', '#888'], ['conf', 'Every close (1/2/3)', '#089981'], ['labels', 'Level names', '#888']];
 export function renderChips() {

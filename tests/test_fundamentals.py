@@ -2144,6 +2144,23 @@ def test_ivstudy():
 def test_duomo():
     import duomo as D, random as _r, lzma as _lz, struct as _st, urllib.request as _ur
     from datetime import datetime as _dt, timezone as _tz
+    # ABCD: A 1.32 -> B 1.30 -> C 1.31 -> 127.2 / 161.8 extensions below B, one way (longs only); one-way levels ignore the
+    # other side
+    _r.seed(3)
+    def _leg(px, to, n):
+        out = []
+        for k in range(n):
+            px = px + (to - px) / (n - k) + _r.gauss(0, 0.0002); out.append(px)
+        return out
+    seq = [1.30] * 50 + _leg(1.30, 1.32, 60) + _leg(1.32, 1.30, 60) + _leg(1.30, 1.31, 40) + _leg(1.31, 1.2876, 80) + _leg(1.2876, 1.30, 60)
+    fb, px_ = [], seq[0]
+    for k, v in enumerate(seq):
+        c_ = v + _r.gauss(0, 0.0003); fb.append([k * 3600, px_, max(px_, c_) + 0.0002, min(px_, c_) - 0.0002, c_, 0]); px_ = c_
+    FL = D.Levels(fb, D.atr(fb), D.clean({}), {"swing", "fib"})
+    assert [f["r"] for f in FL.fibs] == [1.272, 1.618] and all(f["dir"] == 1 and 1.28 < f["lvl"] < 1.30 for f in FL.fibs), FL.fibs
+    one = {"lo": 1.30, "hi": 1.30, "dir": 1}
+    up = [[0, 1.29, 1.291, 1.289, 1.29, 0], [1, 1.29, 1.291, 1.289, 1.29, 0], [2, 1.29, 1.3, 1.289, 1.2995, 0]]
+    assert not D.confirmations(up, 2, [one], 0.0002) and D.confirmations(up, 2, [dict(one, dir=None)], 0.0002)
     # Dukascopy .bi5 decoding (month offset, price divisor, empty hours dropped)
     raw = _st.pack(">iiiiif", 3600, 110000, 110050, 109980, 110080, 12.5) + _st.pack(">iiiiif", 7200, 1, 1, 1, 1, 0.0)
     real_open = _ur.urlopen

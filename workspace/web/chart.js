@@ -492,7 +492,7 @@ export class Chart {
     const W = this.L.plotW, n = this.count(), bw = this.barW(), D = this.data();
     const cut = this.replay != null && D[this.replay] ? D[this.replay].t + this.tfSec : Infinity;
     const bar = t => Math.floor(this.tToIdx(t) + 1e-6), X = t => this.idxToX(this.tToIdx(t) - 0.5);
-    const col = { swing: '#2962ff', darvas: '#9c27b0', sd: '#ff9800', rz: '#f23645', ema: '#26a69a' };
+    const col = { swing: '#2962ff', darvas: '#9c27b0', sd: '#ff9800', rz: '#f23645', ema: '#26a69a', fib: '#e040fb' };
     const P = val => this.pY(pane, val), dig = this.prec;
     g.save(); g.font = '600 10px Inter, sans-serif'; g.textBaseline = 'middle';
     if (o.struct) for (let k = 0; k < v.struct.length; k++) {                       // structure strip

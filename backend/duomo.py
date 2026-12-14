@@ -16,6 +16,9 @@ Levels (each with a family, the waves it's built from, a strength):
              one line (else a swing explains it); kept only if the candles in it are more erratic (wick share) than the
              norm by rzErr; retired after `rzLife` bars without a new pivot in it
   ema        the 13 EMA (of the previous candle)
+  fib        ABCD (spec 4.x): A -> B a zig zag leg (>= the median wave), C a retracement of 30-90% of it; once C is confirmed
+             the 127.2 and 161.8 extensions of A -> B (D) are levels, one way only (toward D: a bearish A -> B gives longs at
+             D), until two closes in a row through them, a close back beyond A, or `fibLife` bars
 Confirmations at each closed candle (spec 2.1; tol = tol x ATR):
   Type 1  wick reaches the level, closes back on the approach side      Type 2  pierces, closes ON the level
   Type 3  the previous candle closed past the level, this one closes back across
@@ -50,7 +53,7 @@ DEFAULT = {"pairs": ",".join(PAIRS), "start": "2016-01-01", "split": "2022-01-01
            "macro": "with", "herd": 3.0, "buf": 0.1, "minRR": 1.0, "slip": 0.3, "swingKeep": 8, "majorLife": 1500,
            "sdMove": 2.5, "sdMax": 1.2, "sdLife": 600, "rzMax": 0.6, "rzErr": 1.1, "rzLife": 800, "noRzSwing": True,
            "maxHold": 240, "families": "swing,darvas,sd,rz,ema", "tfs": "W1,D1,H4,H1", "work": "H1", "structTf": "H4",
-           "veto": True, "tgtHigher": True}
+           "veto": True, "tgtHigher": True, "fib": True, "fibLife": 400}
 
 
 def pip(pair):
@@ -427,6 +430,37 @@ def rev_zones(b, A, piv, P):
     return out
 
 
+def fib_levels(b, A, piv, min_size, P):
+    """ABCD: the 127.2 / 161.8 extensions of each A -> B leg whose C retraced 30-90% of it (see the module doc)."""
+    out, n = [], len(b)
+    for k in range(2, len(piv)):
+        a, b_, c = piv[k - 2], piv[k - 1], piv[k]
+        ab = b_["px"] - a["px"]
+        if not ab or b_["size"] < min_size:
+            continue
+        retr = (c["px"] - b_["px"]) / -ab
+        if not 0.3 <= retr <= 0.9:
+            continue
+        d = 1 if ab < 0 else -1                              # A high -> B low: D below, longs there
+        for r in (1.272, 1.618):
+            lvl = a["px"] + ab * r
+            j, out_n, end = c["c"] + 1, 0, min(n - 1, c["c"] + int(P["fibLife"]))
+            while j <= end:
+                cl = b[j][4]
+                if (d > 0 and cl > a["px"]) or (d < 0 and cl < a["px"]):
+                    break                                    # back beyond A: the pattern failed
+                tol = P["tol"] * (A[j] or 0)
+                out_n = out_n + 1 if (d > 0 and cl < lvl - tol) or (d < 0 and cl > lvl + tol) else 0
+                if out_n >= 2:
+                    break
+                j += 1
+            out.append({"from": c["c"], "to": j, "lvl": lvl, "r": r, "dir": d, "src": (a["id"], b_["id"], c["id"]), "id": len(out)})
+    out.sort(key=lambda f: f["from"])
+    for x, f in enumerate(out):
+        f["id"] = x
+    return out
+
+
 class Levels:
     """All levels of one timeframe, queryable at a candle."""
 
@@ -450,11 +484,14 @@ class Levels:
             for q in self.piv[k + 1:k + 200]:
                 if abs(q["lvl"] - p["lvl"]) <= P["tol"] * (A[q["c"]] or 1e-9):
                     self.rev.setdefault(p["id"], []).append(q["c"])
+        # a swing is significant if the wave into it or the wave away from it is major (the away wave known from the next
+        # pivot's confirmation on)
+        self.nxt = {p["id"]: q for p, q in zip(self.piv, self.piv[1:])}
         # unbroken majors: a significant swing stays in force until a close through it (spec: an active level stays on)
         self.brk = {}
         n = len(b)
         for p in self.piv:
-            if p["size"] < self.major:
+            if not self.sig(p, n + 1):
                 continue
             j = p["c"]
             if p["t"] == "H":
@@ -465,12 +502,20 @@ class Levels:
                     j += 1
             self.brk[p["id"]] = j
         self.lasting = [p for p in self.piv if self.brk.get(p["id"], 0) - p["i"] > P["majorLife"]]
+        self.fibs = fib_levels(b, A, self.piv, self.major / 2, P) if "fib" in fam else []
+        self.fib_from = [f["from"] for f in self.fibs]
         self.by_c = {}
         prev_same = {}
         for p in self.piv:
             p["prev"] = prev_same.get(p["t"])
             prev_same[p["t"]] = p["px"]
             self.by_c.setdefault(p["c"], []).append(p)
+
+    def sig(self, p, i):
+        if p["size"] >= self.major:
+            return True
+        q = self.nxt.get(p["id"])
+        return bool(q and q["c"] < i and q["size"] >= self.major)
 
     def at(self, i):
         """[{fam, kind 'line'|'zone', lo, hi, src (frozenset), strength, name}] usable at the close of candle i (built from
@@ -484,16 +529,16 @@ class Levels:
             w0 = bisect.bisect_left(self.pc, i - 4 * P["majorLife"])
             majors = []
             for p in self.piv[w0:max(0, n_known - kk)]:
-                if p["size"] < self.major:
+                if not self.sig(p, i):
                     continue
                 revs = [c for c in self.rev.get(p["id"], []) if c < i]
                 last = max([p["i"]] + revs)               # a later pivot at it revives it
                 if i - last <= P["majorLife"]:
                     majors.append(p)
             have = {p["id"] for p in majors + keep}
-            unb = [p for p in self.lasting if p["c"] < i <= self.brk[p["id"]] and p["id"] not in have]
+            unb = [p for p in self.lasting if p["c"] < i <= self.brk[p["id"]] and p["id"] not in have and self.sig(p, i)]
             for p in majors + keep + unb:
-                tag = " unbroken" if self.brk.get(p["id"], 0) >= i and p["size"] >= self.major else ""
+                tag = " unbroken" if self.brk.get(p["id"], 0) >= i and self.sig(p, i) else ""
                 out.append({"fam": "swing", "kind": "line", "lo": p["lvl"], "hi": p["lvl"], "src": frozenset([("p", p["id"]), ("c", p["i"])]),
                             "strength": p["size"], "name": f"swing {p['t']} {p['lvl']:.5g}{tag}"})
         if self.boxes:
@@ -514,6 +559,11 @@ class Levels:
             if z["from"] <= i <= z["to"]:
                 out.append({"fam": "rz", "kind": "zone", "lo": z["lo"], "hi": z["hi"], "src": frozenset([("p", x) for x in z["src"]] + [("c", self.piv[x]["i"]) for x in z["src"]]),
                             "strength": z["n"], "name": f"reversal zone {z['lo']:.5g}-{z['hi']:.5g}"})
+        for f in self.fibs[bisect.bisect_left(self.fib_from, i - P["fibLife"] - 1):bisect.bisect_left(self.fib_from, i)]:
+            if f["from"] < i <= f["to"]:
+                out.append({"fam": "fib", "kind": "line", "lo": f["lvl"], "hi": f["lvl"], "dir": f["dir"],
+                            "src": frozenset([("p", x) for x in f["src"]] + [("f", f["id"])]), "strength": f["r"],
+                            "name": f"fib {f['r']} {'long' if f['dir'] > 0 else 'short'} {f['lvl']:.5g}"})
         if self.ema and i > 0:
             e = self.ema[i - 1]
             out.append({"fam": "ema", "kind": "line", "lo": e, "hi": e, "src": frozenset([("e", 0)]), "strength": 1.0, "name": f"ema13 {e:.5g}"})
@@ -534,8 +584,9 @@ def confirmations(b, i, levels, tol):
     out = []
     for L in levels:
         lo, hi = L["lo"], L["hi"]
+        dl = L.get("dir")                                      # one-way levels (Fibonacci extensions): only toward D
         # long: approached from above (support)
-        if pc > hi + tol or (pc < lo - tol and ppc > hi + tol):
+        if dl != -1 and (pc > hi + tol or (pc < lo - tol and ppc > hi + tol)):
             if pc > hi + tol:
                 if lo - tol <= l <= hi + tol and c > hi + tol:
                     out.append((1, 1, L, abs(l - hi) <= tol or abs(l - lo) <= tol))
@@ -544,7 +595,7 @@ def confirmations(b, i, levels, tol):
             elif c > hi + tol and l <= hi + tol:               # previous candle closed below, this one trades back across it
                 out.append((1, 3, L, True))
         # short: approached from below (resistance)
-        if pc < lo - tol or (pc > hi + tol and ppc < lo - tol):
+        if dl != 1 and (pc < lo - tol or (pc > hi + tol and ppc < lo - tol)):
             if pc < lo - tol:
                 if lo - tol <= h <= hi + tol and c < lo - tol:
                     out.append((-1, 1, L, abs(h - lo) <= tol or abs(h - hi) <= tol))
@@ -627,6 +678,8 @@ def build(P, h1, m15=None, short_from=None):
     tfs, work, higher = ladder(P)
     h1s = [r for r in h1 if r[0] >= short_from] if short_from else h1
     fam = set(x.strip() for x in str(P["families"]).split(",") if x.strip())
+    if P.get("fib"):
+        fam.add("fib")
     out = {}
     for name in higher + [work]:
         if name == "M15":
@@ -1258,7 +1311,7 @@ def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
                     if pi_ is not None and pi_ < a_:
                         t0_ = X.b[pi_][0]
                 lv.append({"tf": name, "fam": sp["fam"], "lo": round(sp["lo"], 6), "hi": round(sp["hi"], 6), "name": sp["name"], "t0": t0_,
-                           "t1": X.end[z_], "key": "unbroken" in sp["name"]})
+                           "t1": X.end[z_], "key": "unbroken" in sp["name"] or sp["fam"] == "fib"})
         piv = [{"tf": name, "t": X.b[p_["i"]][0], "tc": X.end[p_["c"]], "type": p_["t"], "px": p_["px"], "lvl": p_["lvl"], "size": p_["size"]}
                for p_ in X.L.piv if X.b[p_["i"]][0] >= t0 - 40 * X.sec and X.b[p_["i"]][0] < t1]
         struct_ = [[X.b[k][0], X.st[k]] for k in range(max(0, k0 - 2), min(len(X.b), k1 + 1))]
