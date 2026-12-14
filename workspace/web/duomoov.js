@@ -64,10 +64,13 @@ export async function load() {
   busy = true; lastErr = ''; sync('Running the engine…');
   try {
     cur = await inspect(sym, r[0], r[1], tfs, o.work, o.mode, m => { sync(m); const d = document.getElementById('dMsg'); if (d) d.textContent = m; });
-    const d = document.getElementById('dMsg'); if (d) d.textContent = `${sym} · engine ready`;
+    const d = document.getElementById('dMsg'); if (d) { d.textContent = `${sym} · engine ready · ${cur.events.length} candles with closes, ${cur.trades.length} trades`; d.style.color = ''; }
     const tk = cur.trades.filter(t => t.te >= Date.parse(r[0]) / 1000);
     o.summary = `${sym} ${r[0]} → ${r[1]} · ladder ${cur.higher.join(' › ')} › ${cur.work} · ${tk.length} trades (${tk.reduce((s, t) => s + t.R, 0).toFixed(1)} R) · ${o.mode} exits`;
-  } catch (e) { cur = null; lastErr = e.message; toast('Duomo: ' + e.message, 'err'); }
+  } catch (e) {
+    cur = null; lastErr = e.message; toast('Duomo: ' + e.message, 'err'); console.error('Duomo overlay', e);
+    const d = document.getElementById('dMsg'); if (d) { d.textContent = 'Overlay: ' + e.message; d.style.color = '#ff6b76'; }
+  }
   finally { busy = false; push(); sync(); }
 }
 

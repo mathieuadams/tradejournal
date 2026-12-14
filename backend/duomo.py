@@ -45,6 +45,7 @@ PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "NZDUSD"]
 SPREAD = {"EURUSD": 0.8, "GBPUSD": 1.2, "USDJPY": 0.9, "AUDUSD": 1.0, "USDCAD": 1.5, "USDCHF": 1.5, "NZDUSD": 1.6}
 FROM = "2016-01"
 FETCH = None                                   # tests: function(pair, y, m) -> [[t, o, h, l, c, v]]
+LAST_ERR = ""                                  # why the last Dukascopy download failed
 DEFAULT = {"pairs": ",".join(PAIRS), "start": "2016-01-01", "split": "2022-01-01", "zz": 2.0, "tol": 0.1, "single": False,
            "macro": "with", "herd": 3.0, "buf": 0.1, "minRR": 1.0, "slip": 0.3, "swingKeep": 8, "majorLife": 1500,
            "sdMove": 2.5, "sdMax": 1.2, "sdLife": 600, "rzMax": 0.6, "rzErr": 1.1, "rzLife": 800, "noRzSwing": True,
@@ -62,16 +63,19 @@ def _fetch(pair, y, m):
     """[[t (unix s), o, h, l, c, v]] of one month of H1 BID candles; [] for none; None on failure."""
     if FETCH:
         return FETCH(pair, y, m)
+    global LAST_ERR
     u = f"https://datafeed.dukascopy.com/datafeed/{pair}/{y}/{m - 1:02d}/BID_candles_hour_1.bi5"
     for k in range(4):
         try:
-            b = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=40).read()
+            b = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "*/*"}), timeout=40).read()
             break
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return []
+            LAST_ERR = f"HTTP {e.code}"
             time.sleep(1 + 2 * k)
-        except Exception:
+        except Exception as e:
+            LAST_ERR = f"{type(e).__name__}: {str(e)[:80]}"
             time.sleep(1 + 2 * k)
     else:
         return None
@@ -599,9 +603,11 @@ def ladder(P):
     return tfs, work, higher
 
 
-def build(P, h1, m15=None):
-    """The ladder's TF objects. Hourly and up from H1 rows (long history), M15 from its own rows."""
+def build(P, h1, m15=None, short_from=None):
+    """The ladder's TF objects. Hourly and up from H1 rows (long history), M15 from its own rows. `short_from`: H4 / H1
+    built only from then (their levels don't need years; the daily / weekly ones do)."""
     tfs, work, higher = ladder(P)
+    h1s = [r for r in h1 if r[0] >= short_from] if short_from else h1
     fam = set(x.strip() for x in str(P["families"]).split(",") if x.strip())
     out = {}
     for name in higher + [work]:
@@ -609,7 +615,9 @@ def build(P, h1, m15=None):
             rows = m15 or []
             ends = [r[0] + 900 for r in rows]
         elif name == "H1":
-            rows, ends = [list(r) for r in h1], [r[0] + 3600 for r in h1]
+            rows, ends = [list(r) for r in h1s], [r[0] + 3600 for r in h1s]
+        elif name == "H4":
+            rows, ends = agg(h1s, name, 3600)
         else:
             rows, ends = agg(h1, name, 3600)
         out[name] = TF(name, rows, ends, P, fam)
@@ -637,11 +645,11 @@ def _update_pending(items, c, h, l, e_end):
     return [x for x in items if x["state"] == "pending"]
 
 
-def run_pair(pair, h1, P, m15=None, prog=lambda m: None):
+def run_pair(pair, h1, P, m15=None, prog=lambda m: None, short_from=None):
     """The Duomo engine on one pair through the timeframe ladder. Entries on the working timeframe's closes; higher
     timeframes close in their own time and dominate: a pending higher confirmation the other way vetoes (0.8), a pending
     one the same way can be a setup's second leg (1.9) and counts toward harmonisation."""
-    T_, work, higher = build(P, h1, m15)
+    T_, work, higher = build(P, h1, m15, short_from)
     W_ = T_[work]
     b, A, L1 = W_.b, W_.A, W_.L
     pp = pip(pair)
@@ -1097,6 +1105,8 @@ def _ensure_or_queue(sub, pair, months, m15=None):
             update15(pair, m15, lambda m: None, time.time() + 18)
         return
     st = jobs.status(sub, "duomodl")
+    if st.get("status") == "error" and str(st.get("msg", "")).startswith("Dukascopy") and st.get("at", "") > iso(now_ny() - timedelta(minutes=10)):
+        raise BadRequest(st["msg"])                         # it failed a moment ago: say so instead of starting again
     if st.get("status") != "running":
         store.put_json(_k(sub, "dl"), {"pair": pair, "months": months, "m15": m15 or []})
         jobs.start(sub, "duomodl", "duomodl", {})
@@ -1110,19 +1120,30 @@ def dl_job(sub, prog, deadline):
     if not pair:
         return True
     miss = _missing(pair, months)
-    for k in range(0, len(miss), 6):
+    total, fails = len(miss), q.get("fails", 0)
+    for k in range(0, len(miss), 4):
         if time.time() > deadline:
+            q["fails"] = fails
+            store.put_json(_k(sub, "dl"), q)
             return False
-        part = miss[k:k + 6]
-        prog(f"{pair}: hourly {len(miss) - k} months left…")
-        with ThreadPoolExecutor(3) as ex:
+        part = miss[k:k + 4]
+        with ThreadPoolExecutor(2) as ex:
             got = list(ex.map(lambda ym: (ym, _fetch(pair, int(ym[:4]), int(ym[5:7]))), part))
         ok = [ym for ym, rows in got if rows is not None]
         for ym, rows in got:
             if rows is not None:
                 store.put_json(f"duomo/h1/{pair}/{ym}", rows)
-        have = set(store.get_json(f"duomo/h1/{pair}/_have") or [])
-        store.put_json(f"duomo/h1/{pair}/_have", sorted(have | set(ok)))
+        if ok:
+            have = set(store.get_json(f"duomo/h1/{pair}/_have") or [])
+            store.put_json(f"duomo/h1/{pair}/_have", sorted(have | set(ok)))
+            fails = 0
+        else:
+            fails += 1
+            if fails >= 3:                                   # Dukascopy refuses: stop and say why
+                store.put_json(_k(sub, "dl"), {})
+                raise RuntimeError(f"Dukascopy refused the {pair} download ({LAST_ERR or 'no answer'}). Try again later.")
+        prog(f"{pair}: {max(0, total - k - len(part))} of {total} months left…")
+        time.sleep(0.3)
     if m15 and not update15(pair, m15, lambda m: prog(f"{pair}: 15-minute {m}"), deadline):
         return False
     prog(f"{pair}: history ready.")
@@ -1175,13 +1196,16 @@ def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
         m15 = [r for r in bars15(pair, ms) if r[0] < t_tail]
     t0 = int(datetime(d0.year, d0.month, d0.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(d1.year, d1.month, d1.day, tzinfo=timezone.utc).timestamp()) + 86400
-    wb = m15 if P["work"] == "M15" else (h1 if P["work"] == "H1" else agg(h1, P["work"], 3600)[0])
+    short = int(datetime(warm_w.year, warm_w.month, warm_w.day, tzinfo=timezone.utc).timestamp()) - 40 * 86400
+    h1s = [r for r in h1 if r[0] >= short]
+    wb = m15 if P["work"] == "M15" else (h1s if P["work"] == "H1" else agg(h1s, P["work"], 3600)[0])
     ts = [r[0] for r in wb]
     i0, i1 = bisect.bisect_left(ts, t0), bisect.bisect_left(ts, t1) - 1
     if i1 < i0 or i0 < 100:
         raise BadRequest(f"Not enough {pair} candles around {start} (data starts {FROM}).")
     T = {"i0": i0, "i1": i1, "ev": {}, "lv": {}, "hev": [], "tw0": 0, "tw1": t1}       # every higher close since the warm-up start
-    trades, T_, wk, higher = run_pair(pair, h1, dict(P, _mode=mode if mode in ("fixed", "context") else "context", _trace=T, start=warm_w.isoformat()), m15)
+    trades, T_, wk, higher = run_pair(pair, h1, dict(P, _mode=mode if mode in ("fixed", "context") else "context", _trace=T, start=warm_w.isoformat()), m15,
+                                      short_from=short)
     out_tf = {}
     show0 = {name: (t0 if name == wk else t0 - max(8 * 86400, 30 * X.sec)) for name, X in T_.items()}   # higher charts: some context before
     for name, X in T_.items():
