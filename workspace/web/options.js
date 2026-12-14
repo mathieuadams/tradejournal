@@ -9,6 +9,7 @@ const O = { sym: null, exps: [], exp: null, chain: null, n: 12, cols: 'basic', s
 let root = null, timer = null;
 
 const f2 = v => v == null || !Number.isFinite(+v) ? '—' : (+v).toFixed(2);
+const KIND = { M: 'Monthly', W: 'Weekly', Q: 'Quarterly', EOM: 'End of month' }, KTAG = { M: 'M', W: 'W', Q: 'Q', EOM: 'EOM' };
 const pct = v => v == null || !Number.isFinite(+v) ? '—' : (v * 100).toFixed(1) + '%';
 const dl = v => v == null || !Number.isFinite(+v) ? '—' : (+v).toFixed(2);
 const int = v => v == null ? '—' : (+v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v));
@@ -61,7 +62,7 @@ async function load(force) {
     try {
       const r = await api(`options/expirations?symbol=${encodeURIComponent(sym)}`);
       if (id !== loadId) return;
-      O.exps = r.expirations || []; O.source = r.source;
+      O.exps = r.expirations || []; O.kinds = r.kinds || {}; O.source = r.source;
       if (!O.exps.length) { O.err = `No listed options for ${sym}.`; render(); return; }
       O.exp = O.want && O.exps.includes(O.want.exp) ? O.want.exp : O.exps[0];
     } catch (e) { O.err = e.message; render(); return; }
@@ -106,9 +107,9 @@ function renderBody(el, quiet) {
   const src = root.querySelector('#opSrc'); if (src) { src.textContent = so === 'schwab' ? 'Charles Schwab · live quotes' : so === 'alpaca' ? 'Alpaca · indicative quotes' : so === 'simulated' ? 'SIMULATED prices (Black-Scholes)' : ''; src.style.color = so === 'simulated' ? '#f5a623' : ''; }
   const C = O.chain, keepScroll = quiet && el.querySelector('.op-wrap') ? el.querySelector('.op-wrap').scrollTop : null;
   const hx = heldExps();
-  const exps = O.exps.length ? `<div class="op-exps">${O.exps.slice(0, 40).map(e => `<button class="${e === O.exp ? 'on' : ''}${hx[e] ? ' has' : ''}" data-exp="${e}" title="${hx[e] ? esc(hx[e]) : ''}"><b>${expLabel(e)}${hx[e] ? ' ●' : ''}</b><span>${dte(e)}</span></button>`).join('')}</div>` : '';
+  const exps = O.exps.length ? `<div class="op-exps">${O.exps.slice(0, 40).map(e => `<button class="${e === O.exp ? 'on' : ''}${hx[e] ? ' has' : ''} k-${(O.kinds || {})[e] || 'W'}" data-exp="${e}" title="${KIND[(O.kinds || {})[e] || 'W']}${hx[e] ? ' · ' + esc(hx[e]) : ''}"><b>${expLabel(e)}${hx[e] ? ' ●' : ''}</b><span>${dte(e)} <i class="ek">${KTAG[(O.kinds || {})[e] || 'W']}</i></span></button>`).join('')}</div>` : '';
   const fold = !!W.state.opFold;
-  const head = `<div class="op-head"><button class="btn sm" data-a="fold" title="${fold ? 'Show' : 'Hide'} the option chain">${fold ? '▸ Show chain' : '▾ Hide chain'}</button><div><b class="op-sym">${esc(O.sym || '')}</b> ${C ? `<span class="mono">${f2(C.spot)}</span>` : ''}${O.exp ? ` <span class="dim">· ${expLabel(O.exp)}</span>` : ''}</div><span class="grow"></span>
+  const head = `<div class="op-head"><button class="btn sm" data-a="fold" title="${fold ? 'Show' : 'Hide'} the option chain">${fold ? '▸ Show chain' : '▾ Hide chain'}</button><div><b class="op-sym">${esc(O.sym || '')}</b> ${C ? `<span class="mono">${f2(C.spot)}</span>` : ''}${O.exp ? ` <span class="dim">· ${expLabel(O.exp)} ${KIND[(C && C.kind) || (O.kinds || {})[O.exp] || 'W'].toLowerCase()}</span>` : ''}${C && C.em && C.em.em ? ` <span class="op-em" title="Expected move to ${expLabel(O.exp)}: 1 standard deviation from the at-the-money IV (${pct(C.em.iv)}), spot × IV × √time, as in thinkorswim — about a 68% chance of closing inside. At-the-money ${C.em.strike} straddle: ${f2(C.em.straddle)}.">EM <b>±${f2(C.em.em)}</b> (${(C.em.em / C.spot * 100).toFixed(1)}%) · <span class="mono">${f2(C.em.lo)} – ${f2(C.em.hi)}</span>${C.em.straddle ? ` · straddle ${f2(C.em.straddle)}` : ''}</span>` : ''}</div><span class="grow"></span>
     <label class="op-mini">Strikes <select id="opN">${[8, 12, 20, 40, 999].map(n => `<option value="${n}" ${O.n === n ? 'selected' : ''}>${n === 999 ? 'All' : '±' + n}</option>`).join('')}</select></label>
     <label class="op-mini">Columns <select id="opCols"><option value="basic" ${O.cols === 'basic' ? 'selected' : ''}>Price · IV · Δ</option><option value="greeks" ${O.cols === 'greeks' ? 'selected' : ''}>Greeks</option></select></label></div>`;
   const top = '<div id="opPos"></div>', bottom = '<div id="opCamp"></div>';

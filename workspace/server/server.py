@@ -432,7 +432,8 @@ class Handler(BaseHTTPRequestHandler):
         """Option chains (Alpaca, or Black-Scholes on simulated data) and option orders on the Alpaca paper account."""
         sym = re.sub(r"[^A-Z.]", "", (q.get("symbol") or "").upper())[:10]
         if what == "expirations" and m == "GET":
-            return self._json({"symbol": sym, "expirations": OPTIONS.expirations(sym), "source": OPTIONS.source(),
+            xs = OPTIONS.expirations(sym)
+            return self._json({"symbol": sym, "expirations": xs, "kinds": OPTIONS.kinds(sym, xs), "source": OPTIONS.source(),
                                "spot": MKT.last(sym)})
         if what == "chain" and m == "GET":
             exp = q.get("exp") or ""

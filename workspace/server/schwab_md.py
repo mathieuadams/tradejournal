@@ -184,7 +184,7 @@ class Schwab:
                         out.append({"symbol": sym, "exp": e, "k": float(ks), "call": call, "bid": num(c.get("bid")) or 0.0, "ask": num(c.get("ask")) or 0.0,
                                     "last": num(c.get("last")), "vol": int(c.get("totalVolume") or 0), "oi": int(c.get("openInterest") or 0),
                                     "iv": iv / 100 if iv and iv > 0 else None, "delta": num(c.get("delta")), "gamma": num(c.get("gamma")),
-                                    "theta": num(c.get("theta")), "vega": num(c.get("vega"))})
+                                    "theta": num(c.get("theta")), "vega": num(c.get("vega")), "etype": c.get("expirationType") or ""})
         return out
 
     def history(self, sym, start, end, freq):

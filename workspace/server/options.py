@@ -130,7 +130,9 @@ class Options:
         today = now.date().isoformat()
         if self.schwab_ok():
             try:
-                xs = self._cached(("sexp", und), 1800, lambda: sorted({c["exp"] for c in self.sch.chain(und)}))
+                em = self._cached(("sexpk", und), 1800, lambda: {c["exp"]: c.get("etype") or "" for c in self.sch.chain(und)})
+                self.etypes = getattr(self, "etypes", {}); self.etypes[und] = em
+                xs = sorted(em)
                 return [e for e in xs if e > today or (e == today and now.hour < 16)]
             except Exception as e:
                 if not self.live():                  # never invent expirations when a real broker is connected
@@ -138,7 +140,17 @@ class Options:
         xs = fake_expirations(und) if not self.live() else sorted({c["exp"] for c in self.contracts(und)})
         return [e for e in xs if e > today or (e == today and now.hour < 16)]       # today's expire at 16:00
 
+    def kinds(self, und, exps):
+        et = getattr(self, "etypes", {}).get(und, {})
+        return {e: exp_kind(e, et.get(e, "")) for e in exps}
+
     def chain(self, und, exp):
+        c = self._chain(und, exp)
+        out = dict(c, kind=self.kinds(und, [exp])[exp])
+        out["em"] = expected_move(c["rows"], c["spot"], c["T"])
+        return out
+
+    def _chain(self, und, exp):
         spot = self.last(und) if self.last else None
         if not spot:
             raise ValueError(f"No price for {und}")
@@ -233,6 +245,39 @@ def _fill(leg, spot, k, T, call):
 
 def strike_step(spot):
     return 0.5 if spot < 25 else 1.0 if spot < 200 else 1.0 if spot < 1000 else 5.0
+
+
+def exp_kind(exp, etype=""):
+    """'M' monthly (the standard third-Friday expiration), 'Q' quarterly, 'EOM' end of month, 'W' weekly / daily.
+    Schwab's expirationType when given (S / Q / M / W), else the third-Friday rule (Thursday when that Friday is a holiday)."""
+    t = (etype or "").upper()
+    if t in ("S", "R"):
+        return "M"
+    if t == "Q":
+        return "Q"
+    if t == "M":
+        return "EOM"
+    if t == "W":
+        return "W"
+    d = date(int(exp[:4]), int(exp[5:7]), int(exp[8:10]))
+    f = date(d.year, d.month, 15)
+    f += timedelta(days=(4 - f.weekday()) % 7)
+    return "M" if d == f or d == f - timedelta(days=1) and d.weekday() == 3 else "W"
+
+
+def expected_move(rows, spot, T):
+    """The market's expected move to expiry: 1 standard deviation from the at-the-money IV (spot x IV x sqrt(T), the
+    thinkorswim figure) and the at-the-money straddle's mid price."""
+    best = min((r for r in rows if r.get("call") and r.get("put")), key=lambda r: abs(r["strike"] - spot), default=None)
+    if not best or not spot:
+        return None
+    c, p = best["call"], best["put"]
+    mid = lambda x: (x["bid"] + x["ask"]) / 2 if x["bid"] > 0 and x["ask"] > 0 else (x.get("last") or 0)
+    ivs = [x["iv"] for x in (c, p) if x.get("iv")]
+    iv = sum(ivs) / len(ivs) if ivs else None
+    em = spot * iv * math.sqrt(max(T, 1e-6)) if iv else None
+    st = mid(c) + mid(p) or None
+    return {"strike": best["strike"], "iv": iv, "em": em, "straddle": st, "lo": spot - em if em else None, "hi": spot + em if em else None}
 
 
 def fake_expirations(und, today=None):
