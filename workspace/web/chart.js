@@ -422,6 +422,19 @@ export class Chart {
         const x = Math.min(x1, x2), y = Math.min(P[0].y, P[1].y), w = Math.abs(x2 - x1), h = Math.abs(P[1].y - P[0].y);
         g.fillStyle = withAlpha(col, d.type === 'zone' ? 0.16 : 0.12); g.fillRect(x, y, w, h); g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, w, h);
         if (d.text) { g.setLineDash([]); g.fillStyle = col; g.font = '600 11px Inter, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(d.text, x + 6, y + 4); }
+      } else if (d.type === 'fib' && P.length === 2) {
+        // Fibonacci retracement: point 1 = 0 (start of the move), point 2 = 1 (end); levels extend to the right
+        g.setLineDash([]); const p1 = d.points[0].p, p2 = d.points[1].p, x0 = Math.min(P[0].x, P[1].x), xr = d.extend === false ? Math.max(P[0].x, P[1].x) : W;
+        const FIBS = [[0, '#787b86'], [0.236, '#f23645'], [0.382, '#ff9800'], [0.5, '#4caf50'], [0.618, '#089981'], [0.786, '#00bcd4'], [1, '#787b86'], [1.272, '#2962ff'], [1.618, '#9c27b0']];
+        let prevY = null;
+        g.font = '600 10px Inter, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'bottom';
+        for (const [r, c] of FIBS) {
+          const price = p2 + (p1 - p2) * r, y = Math.round(this.pY(pane, price)) + 0.5;
+          if (prevY !== null && r <= 1) { g.fillStyle = withAlpha(c, 0.07); g.fillRect(x0, Math.min(prevY, y), xr - x0, Math.abs(y - prevY)); }
+          prevY = y; g.strokeStyle = c; g.lineWidth = sel ? 1.5 : 1; g.beginPath(); g.moveTo(x0, y); g.lineTo(xr, y); g.stroke();
+          g.fillStyle = c; g.fillText(`${r} (${fmtPrice(price, this.prec)})`, x0 + 4, y - 2);
+        }
+        g.strokeStyle = withAlpha(col, 0.6); g.setLineDash([4, 4]); g.beginPath(); g.moveTo(P[0].x, P[0].y); g.lineTo(P[1].x, P[1].y); g.stroke();
       } else if (d.type === 'text') { g.setLineDash([]); g.font = `600 ${d.size || 13}px Inter, sans-serif`; g.textAlign = 'left'; g.textBaseline = 'middle'; g.fillText(d.text || 'Text', P[0].x, P[0].y); }
       else if (d.type === 'measure' && P.length === 2) {
         const [a, b] = P, up = d.points[1].p >= d.points[0].p, c2 = up ? 'rgba(41,98,255,' : 'rgba(242,54,69,';
@@ -898,6 +911,7 @@ export class Chart {
       if (d.type === 'vline' && Math.abs(P[0].x - x) < 5) return { d, handle: -1 };
       if (d.type === 'trend' && P.length === 2 && dist2seg(x, y, P[0].x, P[0].y, P[1].x, P[1].y) < 5) return { d, handle: -1 };
       if ((d.type === 'rect' || d.type === 'zone') && P.length === 2) { const x2 = d.type === 'zone' ? this.L.plotW : P[1].x; if (x >= Math.min(P[0].x, x2) && x <= Math.max(P[0].x, x2) && y >= Math.min(P[0].y, P[1].y) && y <= Math.max(P[0].y, P[1].y)) return { d, handle: -1 }; }
+      if (d.type === 'fib' && P.length === 2) { const x0 = Math.min(P[0].x, P[1].x); if (x >= x0 && (d.extend === false ? x <= Math.max(P[0].x, P[1].x) : true) && [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618].some(r => Math.abs(this.pY(pane, d.points[1].p + (d.points[0].p - d.points[1].p) * r) - y) < 5)) return { d, handle: -1 }; }
       if (d.type === 'text' && x >= P[0].x - 2 && x <= P[0].x + 120 && Math.abs(y - P[0].y) < 9) return { d, handle: -1 };
     }
     return null;

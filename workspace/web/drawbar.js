@@ -10,6 +10,7 @@ const TOOLS = [
   ['hray', 'Horizontal ray', '<path d="M8 12h13"/><circle cx="7" cy="12" r="1.8"/>'],
   ['vline', 'Vertical line', '<path d="M12 3v18"/>'],
   ['rect', 'Rectangle', '<rect x="4" y="6" width="16" height="12" rx="1"/>'],
+  ['fib', 'Fib retracement (click the start of the move, then its end)', '<path d="M3 5h18M3 9h18M3 13h18M3 19h18" stroke-dasharray="0"/><path d="M5 19L19 5" stroke-dasharray="2 2"/>'],
   ['text', 'Text', '<path d="M5 6h14M12 6v13"/>'],
   ['measure', 'Measure (price / % / bars)', '<path d="M4 20L20 4M7 17l2 2M10 14l2 2M13 11l2 2M16 8l2 2"/>'],
 ];
