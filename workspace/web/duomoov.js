@@ -30,8 +30,16 @@ export function viewFor(d, tf) {
 }
 
 // The engine over [from, to] (dates), for the ladder `tfs` with entries on `work`.
-export async function inspect(sym, from, to, tfs, work, mode) {
-  return journalApi(`/duomo/inspect?pair=${sym}&from=${from}&to=${to}&mode=${mode}&tfs=${encodeURIComponent(tfs)}&work=${work}`);
+// (the first time for a pair, the journal downloads its history in the background: we wait, showing the progress)
+export async function inspect(sym, from, to, tfs, work, mode, onWait = () => {}) {
+  const t0 = Date.now();
+  for (;;) {
+    const r = await journalApi(`/duomo/inspect?pair=${sym}&from=${from}&to=${to}&mode=${mode}&tfs=${encodeURIComponent(tfs)}&work=${work}`);
+    if (!r.pending) return r;
+    if (Date.now() - t0 > 15 * 60000) throw new Error('The history download is taking too long: try again in a few minutes.');
+    onWait(r.msg);
+    await new Promise(res => setTimeout(res, 5000));
+  }
 }
 
 export function rangeOf(chart, maxDays) {
@@ -55,7 +63,8 @@ export async function load() {
   const r = rangeOf(W.chart, o.work === 'M15' ? 21 : 62); if (!r || busy) return;
   busy = true; lastErr = ''; sync('Running the engine…');
   try {
-    cur = await inspect(sym, r[0], r[1], tfs, o.work, o.mode);
+    cur = await inspect(sym, r[0], r[1], tfs, o.work, o.mode, m => { sync(m); const d = document.getElementById('dMsg'); if (d) d.textContent = m; });
+    const d = document.getElementById('dMsg'); if (d) d.textContent = `${sym} · engine ready`;
     const tk = cur.trades.filter(t => t.te >= Date.parse(r[0]) / 1000);
     o.summary = `${sym} ${r[0]} → ${r[1]} · ladder ${cur.higher.join(' › ')} › ${cur.work} · ${tk.length} trades (${tk.reduce((s, t) => s + t.R, 0).toFixed(1)} R) · ${o.mode} exits`;
   } catch (e) { cur = null; lastErr = e.message; toast('Duomo: ' + e.message, 'err'); }

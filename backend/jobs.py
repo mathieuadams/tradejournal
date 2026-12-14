@@ -203,6 +203,12 @@ def handler(event, ctx=None):
                 _invoke(event)
                 return {"continued": True}
             set_status(sub, name, status="done", msg="IVR vs price: done.")
+        elif job == "duomodl":                          # the inspector's history download (Workspace overlay)
+            import duomo
+            if not duomo.dl_job(sub, prog, dl):
+                _invoke(event)
+                return {"continued": True}
+            set_status(sub, name, status="done", msg="History ready.")
         elif job == "duomorun":                         # Duomo Method v1 on the forex majors
             import duomo
             if not duomo.run_job(sub, prog, dl):

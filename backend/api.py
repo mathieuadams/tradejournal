@@ -953,8 +953,11 @@ def duomo_levels(sub, claims, body, q):
 def duomo_inspect(sub, claims, body, q):
     import duomo
     q = q or {}
-    return duomo.inspect(sub, str(q.get("pair") or ""), str(q.get("from") or ""), str(q.get("to") or ""), str(q.get("mode") or "context"),
-                         q.get("tfs") or None, q.get("work") or None)
+    try:
+        return duomo.inspect(sub, str(q.get("pair") or ""), str(q.get("from") or ""), str(q.get("to") or ""), str(q.get("mode") or "context"),
+                             q.get("tfs") or None, q.get("work") or None)
+    except duomo.Pending as e:
+        return {"pending": True, "msg": str(e)}
 
 
 @route("GET", "/duomo/lab")

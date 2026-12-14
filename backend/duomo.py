@@ -1074,6 +1074,61 @@ def _ensure(pair, months):
         store.put_json(f"duomo/h1/{pair}/_have", sorted(have | set(done)))
 
 
+class Pending(Exception):
+    """History still downloading in the background (the inspector answers with progress, the page asks again)."""
+
+
+def _missing(pair, months):
+    have = set(store.get_json(f"duomo/h1/{pair}/_have") or [])
+    today = now_ny().date()
+    cur = f"{today.year:04d}-{today.month:02d}"
+    return [m for m in months if m not in have and FROM <= m < cur]      # (no data before FROM: nothing to wait for)
+
+
+def _ensure_or_queue(sub, pair, months, m15=None):
+    """Small gaps: downloaded now. Big ones: a background job downloads them (the web request has ~25 s)."""
+    import jobs
+    miss = _missing(pair, months)
+    h15 = set(store.get_json(f"duomo/m15/{pair}/_have") or [])
+    miss15 = [m for m in (m15 or []) if m not in h15 and FROM <= m]
+    if len(miss) <= 4 and len(miss15) <= 1:
+        _ensure(pair, months)
+        if m15:
+            update15(pair, m15, lambda m: None, time.time() + 18)
+        return
+    st = jobs.status(sub, "duomodl")
+    if st.get("status") != "running":
+        store.put_json(_k(sub, "dl"), {"pair": pair, "months": months, "m15": m15 or []})
+        jobs.start(sub, "duomodl", "duomodl", {})
+        st = jobs.status(sub, "duomodl")
+    raise Pending(f"Downloading {pair} history for the engine ({len(miss)} months hourly{f', {len(miss15)} months 15-minute' if miss15 else ''}) — first time only. {st.get('msg') or ''}".strip())
+
+
+def dl_job(sub, prog, deadline):
+    q = store.get_json(_k(sub, "dl")) or {}
+    pair, months, m15 = q.get("pair"), q.get("months") or [], q.get("m15") or []
+    if not pair:
+        return True
+    miss = _missing(pair, months)
+    for k in range(0, len(miss), 6):
+        if time.time() > deadline:
+            return False
+        part = miss[k:k + 6]
+        prog(f"{pair}: hourly {len(miss) - k} months left…")
+        with ThreadPoolExecutor(3) as ex:
+            got = list(ex.map(lambda ym: (ym, _fetch(pair, int(ym[:4]), int(ym[5:7]))), part))
+        ok = [ym for ym, rows in got if rows is not None]
+        for ym, rows in got:
+            if rows is not None:
+                store.put_json(f"duomo/h1/{pair}/{ym}", rows)
+        have = set(store.get_json(f"duomo/h1/{pair}/_have") or [])
+        store.put_json(f"duomo/h1/{pair}/_have", sorted(have | set(ok)))
+    if m15 and not update15(pair, m15, lambda m: prog(f"{pair}: 15-minute {m}"), deadline):
+        return False
+    prog(f"{pair}: history ready.")
+    return True
+
+
 def _mlist(a, b):
     y, m = int(a[:4]), int(a[5:7])
     out = []
@@ -1109,7 +1164,7 @@ def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
     warm_w = d0 - timedelta(days=40 if P["work"] == "M15" else 270)
     tail = d1 + timedelta(days=10)
     hm = _mlist(warm_h.isoformat(), tail.isoformat())
-    _ensure(pair, hm)
+    _ensure_or_queue(sub, pair, hm, _mlist(warm_w.isoformat(), tail.isoformat()) if P["work"] == "M15" else None)
     with ThreadPoolExecutor(8) as ex:
         parts = list(ex.map(lambda k: store.get_json(f"duomo/h1/{pair}/{k}") or [], hm))
     t_tail = int(datetime(tail.year, tail.month, tail.day, tzinfo=timezone.utc).timestamp())
@@ -1117,7 +1172,6 @@ def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
     m15 = None
     if P["work"] == "M15":
         ms = _mlist(warm_w.isoformat(), tail.isoformat())
-        update15(pair, ms, lambda m: None, time.time() + 22)
         m15 = [r for r in bars15(pair, ms) if r[0] < t_tail]
     t0 = int(datetime(d0.year, d0.month, d0.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(d1.year, d1.month, d1.day, tzinfo=timezone.utc).timestamp()) + 86400

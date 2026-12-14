@@ -163,7 +163,7 @@ async function runEngine(around) {
   if (!r || M.busy) return;
   M.busy = true; msg(`Running the engine (${tfs.join(' › ')}, entries on ${work})…`);
   try {
-    M.d = await inspect(M.sym, r[0], r[1], tfs.join(','), work, o.mode);
+    M.d = await inspect(M.sym, r[0], r[1], tfs.join(','), work, o.mode, msg);
     const tk = M.d.trades.filter(t => t.te >= Date.parse(r[0]) / 1000);
     msg(`${M.sym} ${r[0]} → ${r[1]} · ${M.d.higher.join(' › ')} › ${M.d.work} · ${tk.length} trades (${tk.reduce((s, t) => s + t.R, 0).toFixed(1)} R)`);
   } catch (e) { M.d = null; msg(e.message); toast('Duomo: ' + e.message, 'err'); }

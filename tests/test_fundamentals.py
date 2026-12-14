@@ -2232,9 +2232,18 @@ def test_duomo():
                 assert not any(c2["name"] == c["name"] and c2["side"] != c["side"] for c2 in e["conf"]), e["conf"]
         assert all(t["tx"] >= t["te"] for t in x["trades"])
         assert call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-01-01", "to": "2025-06-20"})[0] == 400
+        # a pair never downloaded: the inspector answers "pending" and a background job fetches its history
+        st_, x = call("GET", "/duomo/inspect", q={"pair": "USDCHF", "from": "2025-06-02", "to": "2025-06-20"})
+        if x.get("pending"):
+            assert "Downloading USDCHF" in x["msg"], x
+            st_, x = call("GET", "/duomo/inspect", q={"pair": "USDCHF", "from": "2025-06-02", "to": "2025-06-20"})
+        assert st_ == 200 and not x.get("pending") and x["work"] == "H1", x
         # 15-minute working timeframe, from the minute files
         D.FETCH1 = fake_m1
-        st_, x = call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-06-09", "to": "2025-06-13", "work": "M15", "tfs": "D1,H4,H1,M15"})
+        for _ in range(3):                                 # the minute history downloads in the background first
+            st_, x = call("GET", "/duomo/inspect", q={"pair": "EURUSD", "from": "2025-06-09", "to": "2025-06-13", "work": "M15", "tfs": "D1,H4,H1,M15"})
+            if not x.get("pending"):
+                break
         assert st_ == 200 and x["work"] == "M15" and x["higher"] == ["D1", "H4", "H1"], x.get("error")
         assert any(e["tf"] == "M15" and e["dec"] for e in x["events"]) and x["tfs"]["M15"]["levels"]
         t15 = [e["t"] for e in x["events"] if e["tf"] == "M15"]
