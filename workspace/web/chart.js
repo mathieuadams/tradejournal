@@ -414,17 +414,24 @@ export class Chart {
         const txt = d.text || ''; if (txt) { g.font = '600 11px Inter, sans-serif'; g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillText(txt, W - 8, y - 3); }
       } else if (d.type === 'vline') { const x = Math.round(P[0].x) + 0.5; g.beginPath(); g.moveTo(x, pane.y); g.lineTo(x, pane.y + pane.h); g.stroke(); }
       else if (d.type === 'trend' && P.length === 2) {
-        let [a, b] = P; if (d.extend) { const dx = b.x - a.x, dy = b.y - a.y; if (dx) { const t = (W - a.x) / dx; b = { x: a.x + dx * t, y: a.y + dy * t }; } }
+        let [a, b] = P; const dx = b.x - a.x, dy = b.y - a.y;
+        if (dx) {                                                     // extend right / left: the line laser-projected past its points
+          const at = x => ({ x, y: P[0].y + dy * (x - P[0].x) / dx }), r = P[0].x <= P[1].x;
+          if (d.extend) { if (r) b = at(W); else a = at(W); }
+          if (d.extendL) { if (r) a = at(0); else b = at(0); }
+        }
         g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
         if (d.text) { g.setLineDash([]); g.font = '600 11px Inter, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'bottom'; g.fillText(d.text, P[1].x + 4, P[1].y - 2); }
       } else if ((d.type === 'rect' || d.type === 'zone') && P.length === 2) {
-        const x1 = d.type === 'zone' && !d.points[0].t ? 0 : P[0].x, x2 = d.type === 'zone' && d.extend !== false ? W : P[1].x;
+        let x1 = d.type === 'zone' && !d.points[0].t ? 0 : P[0].x, x2 = (d.type === 'zone' ? d.extend !== false : !!d.extend) ? W : P[1].x;
+        if (d.extendL) { if (x1 <= x2) x1 = 0; else x2 = 0; }
+        if (d.type === 'rect' && d.extend && x1 > x2) { x1 = W; x2 = P[1].x; }
         const x = Math.min(x1, x2), y = Math.min(P[0].y, P[1].y), w = Math.abs(x2 - x1), h = Math.abs(P[1].y - P[0].y);
         g.fillStyle = withAlpha(col, d.type === 'zone' ? 0.16 : 0.12); g.fillRect(x, y, w, h); g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, w, h);
         if (d.text) { g.setLineDash([]); g.fillStyle = col; g.font = '600 11px Inter, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(d.text, x + 6, y + 4); }
       } else if (d.type === 'fib' && P.length === 2) {
         // Fibonacci retracement: point 1 = 0 (start of the move), point 2 = 1 (end); levels extend to the right
-        g.setLineDash([]); const p1 = d.points[0].p, p2 = d.points[1].p, x0 = Math.min(P[0].x, P[1].x), xr = d.extend === false ? Math.max(P[0].x, P[1].x) : W;
+        g.setLineDash([]); const p1 = d.points[0].p, p2 = d.points[1].p, x0 = d.extendL ? 0 : Math.min(P[0].x, P[1].x), xr = d.extend === false ? Math.max(P[0].x, P[1].x) : W;
         const FIBS = [[0, '#787b86'], [0.236, '#f23645'], [0.382, '#ff9800'], [0.5, '#4caf50'], [0.618, '#089981'], [0.786, '#00bcd4'], [1, '#787b86'], [1.272, '#2962ff'], [1.618, '#9c27b0']];
         let prevY = null;
         g.font = '600 10px Inter, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'bottom';
@@ -935,7 +942,11 @@ export class Chart {
       for (let h = 0; h < P.length; h++) { const hx = d.type === 'hline' ? this.L.plotW / 2 : P[h].x; if (Math.hypot(hx - x, P[h].y - y) < 7) return { d, handle: h }; }
       if ((d.type === 'hline' && Math.abs(P[0].y - y) < 5) || (d.type === 'hray' && x >= P[0].x && Math.abs(P[0].y - y) < 5)) return { d, handle: -1 };
       if (d.type === 'vline' && Math.abs(P[0].x - x) < 5) return { d, handle: -1 };
-      if (d.type === 'trend' && P.length === 2 && dist2seg(x, y, P[0].x, P[0].y, P[1].x, P[1].y) < 5) return { d, handle: -1 };
+      if (d.type === 'trend' && P.length === 2) {
+        const dx = P[1].x - P[0].x, W_ = this.L.plotW, at = xx => P[0].y + (P[1].y - P[0].y) * (xx - P[0].x) / (dx || 1), r = P[0].x <= P[1].x;
+        let ax = P[0].x, bx = P[1].x; if (dx && d.extend) { if (r) bx = W_; else ax = W_; } if (dx && d.extendL) { if (r) ax = 0; else bx = 0; }
+        if (dist2seg(x, y, ax, dx ? at(ax) : P[0].y, bx, dx ? at(bx) : P[1].y) < 5) return { d, handle: -1 };
+      }
       if ((d.type === 'rect' || d.type === 'zone') && P.length === 2) { const x2 = d.type === 'zone' ? this.L.plotW : P[1].x; if (x >= Math.min(P[0].x, x2) && x <= Math.max(P[0].x, x2) && y >= Math.min(P[0].y, P[1].y) && y <= Math.max(P[0].y, P[1].y)) return { d, handle: -1 }; }
       if (d.type === 'fib' && P.length === 2) { const x0 = Math.min(P[0].x, P[1].x); if (x >= x0 && (d.extend === false ? x <= Math.max(P[0].x, P[1].x) : true) && [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.272, 1.618].some(r => Math.abs(this.pY(pane, d.points[1].p + (d.points[0].p - d.points[1].p) * r) - y) < 5)) return { d, handle: -1 }; }
       if (d.type === 'text' && x >= P[0].x - 2 && x <= P[0].x + 120 && Math.abs(y - P[0].y) < 9) return { d, handle: -1 };

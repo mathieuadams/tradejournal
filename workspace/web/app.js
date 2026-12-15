@@ -2,6 +2,7 @@
 import { mountFlow } from './flowov.js';
 import { mountDuomo } from './duomoov.js';
 import { mountDrawbar, setDrawTool, syncDrawTools } from './drawbar.js';
+import { editDrawing } from './drawedit.js';
 import { mountLive, isLive, placeStockLive, liveLines, cancelLive, setBroker, acct as liveAcct } from './live.js';
 import { Chart, newId, nyParts, fmtPrice } from './chart.js';
 import { compile, run, tfSeconds, securityRequests } from './pine.js';
@@ -470,27 +471,6 @@ function chartContext(info) {
     if (a.dataset.a === 'reset') W.chart.fit();
   };
   popAt(info.x, info.y, m);
-}
-function editDrawing(d) {
-  const colors = ['#2962ff', '#f5a623', '#089981', '#f23645', '#e040fb', '#00bcd4', '#d1d4dc'];
-  const el = h(`<div class="dialog"><div class="ph"><h3>Edit ${esc(d.type)}</h3></div><div class="pbody">
-    <label class="field"><span>Label</span><input name="text" value="${esc(d.text || '')}"></label>
-    <div class="field"><span>Color</span><div class="row" style="justify-content:flex-start;gap:6px">${colors.map(c => `<button data-c="${c}" style="flex:none;width:24px;height:24px;border-radius:5px;background:${c};${(d.color || '') === c ? 'outline:2px solid #fff' : ''}"></button>`).join('')}</div></div>
-    <label class="field"><span>Style</span><select name="style"><option value="solid">Solid</option><option value="dashed">Dashed</option><option value="dotted">Dotted</option></select></label>
-    ${d.type === 'trend' ? '<label class="toggle">Extend right <span class="sw" data-sw="extend"></span></label>' : ''}
-    ${d.type === 'hline' || d.type === 'hray' ? `<label class="field"><span>Price</span><input name="price" type="number" step="any" value="${d.points[0].p}"></label>` : ''}
-  </div><div class="foot"><button class="btn ghost" data-a="del">Delete</button><span class="grow"></span><button class="btn ghost" data-a="no">Cancel</button><button class="btn primary" data-a="ok">Save</button></div></div>`);
-  el.querySelector('[name=style]').value = d.style || 'solid';
-  let color = d.color, ext = !!d.extend; const sw = el.querySelector('[data-sw]'); if (sw) sw.classList.toggle('on', ext);
-  el.onclick = e => {
-    const c = e.target.closest('[data-c]'); if (c) { color = c.dataset.c; el.querySelectorAll('[data-c]').forEach(x => { x.style.outline = x === c ? '2px solid #fff' : ''; }); return; }
-    if (e.target.closest('[data-sw]')) { ext = !ext; sw.classList.toggle('on', ext); return; }
-    const a = e.target.closest('[data-a]'); if (!a) return;
-    if (a.dataset.a === 'ok') { W.pushUndo(); d.text = el.querySelector('[name=text]').value; d.color = color; d.style = el.querySelector('[name=style]').value; d.extend = ext; const pr = el.querySelector('[name=price]'); if (pr && pr.value) d.points[0].p = +pr.value; W.setDrawings(W.drawings()); }
-    if (a.dataset.a === 'del') { W.pushUndo(); W.setDrawings(W.drawings().filter(x => x !== d)); }
-    closeModal();
-  };
-  modal(el);
 }
 
 // ------------------------------------------------------------------------------------------------ misc ui
