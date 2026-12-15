@@ -38,7 +38,7 @@ import struct
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 
 import store
@@ -62,15 +62,15 @@ def pip(pair):
 
 # ---------------------------------------------------------------- data
 
-def _fetch(pair, y, m):
+def _fetch(pair, y, m, tries=4, timeout=40):
     """[[t (unix s), o, h, l, c, v]] of one month of H1 BID candles; [] for none; None on failure."""
     if FETCH:
         return FETCH(pair, y, m)
     global LAST_ERR
     u = f"https://datafeed.dukascopy.com/datafeed/{pair}/{y}/{m - 1:02d}/BID_candles_hour_1.bi5"
-    for k in range(4):
+    for k in range(tries):
         try:
-            b = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "*/*"}), timeout=40).read()
+            b = urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Accept": "*/*"}), timeout=timeout).read()
             break
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -509,9 +509,17 @@ class Levels:
             for q in self.piv[k + 1:k + 200]:
                 if abs(q["lvl"] - p["lvl"]) <= P["tol"] * (A[q["c"]] or 1e-9):
                     self.rev.setdefault(p["id"], []).append(q["c"])
+        for v in self.rev.values():
+            v.sort()
+        # after this candle a pivot can no longer be a live major by age (its last revival + majorLife)
+        self.dead = {p["id"]: max([p["i"]] + self.rev.get(p["id"], [])) + P["majorLife"] for p in self.piv}
         # a swing is significant if the wave into it or the wave away from it is major (the away wave known from the next
         # pivot's confirmation on)
         self.nxt = {p["id"]: q for p, q in zip(self.piv, self.piv[1:])}
+        self.sig_from = {}
+        for p in self.piv:
+            q = self.nxt.get(p["id"])
+            self.sig_from[p["id"]] = 0 if p["size"] >= self.major else (q["c"] + 1 if q and q["size"] >= self.major else 1 << 60)
         # unbroken majors: a significant swing stays in force until a close through it (spec: an active level stays on)
         self.brk = {}
         n = len(b)
@@ -526,7 +534,9 @@ class Levels:
                 while j < n and b[j][4] >= p["lvl"] - P["tol"] * (A[j] or 0):
                     j += 1
             self.brk[p["id"]] = j
-        self.lasting = [p for p in self.piv if self.brk.get(p["id"], 0) - p["i"] > P["majorLife"]]
+        self.lasting = sorted((p for p in self.piv if self.brk.get(p["id"], 0) - p["i"] > P["majorLife"]), key=lambda p: p["c"])
+        self.lasting_c = [p["c"] for p in self.lasting]
+        self._swc = {}
         self.fibs = fib_levels(b, A, self.piv, self.major / 2, P) if "fib" in fam else []
         self.fib_from = [f["from"] for f in self.fibs]
         self.by_c = {}
@@ -537,10 +547,7 @@ class Levels:
             self.by_c.setdefault(p["c"], []).append(p)
 
     def sig(self, p, i):
-        if p["size"] >= self.major:
-            return True
-        q = self.nxt.get(p["id"])
-        return bool(q and q["c"] < i and q["size"] >= self.major)
+        return i >= self.sig_from[p["id"]]
 
     def at(self, i):
         """[{fam, kind 'line'|'zone', lo, hi, src (frozenset), strength, name}] usable at the close of candle i (built from
@@ -553,19 +560,30 @@ class Levels:
             keep = self.piv[max(0, n_known - kk):n_known]
             w0 = bisect.bisect_left(self.pc, i - 4 * P["majorLife"])
             majors = []
+            sf = self.sig_from
+            dead = self.dead
             for p in self.piv[w0:max(0, n_known - kk)]:
-                if not self.sig(p, i):
+                if i < sf[p["id"]] or i > dead[p["id"]]:
                     continue
-                revs = [c for c in self.rev.get(p["id"], []) if c < i]
-                last = max([p["i"]] + revs)               # a later pivot at it revives it
+                rv = self.rev.get(p["id"])
+                last = p["i"]                              # a later pivot at it revives it
+                if rv:
+                    k_ = bisect.bisect_left(rv, i)
+                    if k_:
+                        last = max(last, rv[k_ - 1])
                 if i - last <= P["majorLife"]:
                     majors.append(p)
             have = {p["id"] for p in majors + keep}
-            unb = [p for p in self.lasting if p["c"] < i <= self.brk[p["id"]] and p["id"] not in have and self.sig(p, i)]
+            unb = [p for p in self.lasting[:bisect.bisect_left(self.lasting_c, i)] if i <= self.brk[p["id"]] and p["id"] not in have and i >= self.sig_from[p["id"]]]
+            cache = self._swc
             for p in majors + keep + unb:
-                tag = " unbroken" if self.brk.get(p["id"], 0) >= i and self.sig(p, i) else ""
-                out.append({"fam": "swing", "kind": "line", "lo": p["lvl"], "hi": p["lvl"], "src": frozenset([("p", p["id"]), ("c", p["i"])]),
-                            "strength": p["size"], "name": f"swing {p['t']} {p['lvl']:.5g}{tag}"})
+                ub = self.brk.get(p["id"], 0) >= i and i >= self.sig_from[p["id"]]
+                t_ = cache.get((p["id"], ub))
+                if t_ is None:
+                    t_ = cache[(p["id"], ub)] = {"fam": "swing", "kind": "line", "lo": p["lvl"], "hi": p["lvl"], "tf": self.tag,
+                                                 "src": frozenset([(self.tag, "p", p["id"]), (self.tag, "c", p["i"])]), "strength": p["size"],
+                                                 "name": f"swing {p['t']} {p['lvl']:.5g}{' unbroken' if ub else ''}", "_t": 1}
+                out.append(dict(t_))
         if self.boxes:
             k = bisect.bisect_left(self.box_end, i - 1)
             for bx in self.boxes[max(0, k - 1):k + 1]:
@@ -593,6 +611,8 @@ class Levels:
             e = self.ema[i - 1]
             out.append({"fam": "ema", "kind": "line", "lo": e, "hi": e, "src": frozenset([("e", 0)]), "strength": 1.0, "name": f"ema13 {e:.5g}"})
         for L in out:
+            if L.pop("_t", None):
+                continue
             L["src"] = frozenset((self.tag,) + x for x in L["src"])
             L["tf"] = self.tag
         return out
@@ -1162,11 +1182,25 @@ def _ensure(pair, months):
     have = set(store.get_json(f"duomo/h1/{pair}/_have") or [])
     today = now_ny().date()
     cur = f"{today.year:04d}-{today.month:02d}"
-    need = [m for m in months if m not in have and m <= cur]
+    tried = store.get_json(f"duomo/h1/{pair}/_tried") or {}
+    now_ = time.time()
+    # a web request: one quick try per month, the current month at most every 2 hours, never more than ~10 s in all
+    # (a slow or refusing Dukascopy used to hold the request past API Gateway's 29 s: 500 on every overlay)
+    need = [m for m in months if m not in have and m <= cur and now_ - tried.get(m, 0) > (7200 if m == cur else 600)]
     if not need:
         return
-    with ThreadPoolExecutor(8) as ex:
-        got = list(ex.map(lambda k: (k, _fetch(pair, int(k[:4]), int(k[5:7]))), need))
+    for m in need:
+        tried[m] = now_
+    store.put_json(f"duomo/h1/{pair}/_tried", tried)
+    ex = ThreadPoolExecutor(8)
+    futs = {ex.submit(_fetch, pair, int(k[:4]), int(k[5:7]), 1, 8): k for k in need}
+    got = []
+    try:
+        for f in as_completed(futs, timeout=10):
+            got.append((futs[f], f.result()))
+    except Exception as e:
+        print("duomo inline fetch cut short", pair, e)
+    ex.shutdown(wait=False, cancel_futures=True)
     done = []
     for k, rows in got:
         if rows is None:
