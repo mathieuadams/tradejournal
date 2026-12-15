@@ -72,34 +72,15 @@ def _line_ok(b, A, i1, p1, i2, p2, d, tol_k, upto):
 
 
 def trend_lines(b, A, P):
-    """Rising lines under troughs (support) and falling lines over peaks (resistance), anchored on two zig zag pivots of
-    the same wave scale (body edges, wick for a doji / long wick); valid when no body closes through the line between the
-    first anchor and the second pivot's confirmation. Baseline = macro waves (zzMacro), micro = the working waves (zz).
-    Among valid anchors: the one with the most kissing points, then the longest."""
+    """The engine's trend lines (duomo.trend_lines: baseline / standard / micro, body-first anchors, 3 anchors = confirmed)."""
+    P2 = dict(D.clean({}), **{k: v for k, v in P.items() if k in ("zz", "zzMacro", "tol", "far")})
+    piv = D.zigzag(b, A, P2["zz"])
     out = []
-    for tag, k in (("baseline", P["zzMacro"]), ("micro", P["zz"])):
-        piv = D.zigzag(b, A, k)
-        for n, p in enumerate(piv):
-            d = 1 if p["t"] == "L" else -1
-            prev = [q for q in piv[:n] if q["t"] == p["t"]][-5:]
-            best = None
-            for q in prev:
-                if (p["lvl"] - q["lvl"]) * d <= 0:           # rising lows / falling highs only
-                    continue
-                t = _line_ok(b, A, q["i"], q["lvl"], p["i"], p["lvl"], d, P["tol"], p["c"])
-                if t is None:
-                    continue
-                score = (t, p["i"] - q["i"])
-                if best is None or score > best[0]:
-                    best = (score, q)
-            if not best:
-                continue
-            q = best[1]
-            dup = any(o["tag"] == tag and o["d"] == d and o["i2"] == p["i"] for o in out)
-            if dup:
-                continue
-            out.append({"kind": "trend", "tag": tag, "d": d, "born": p["c"], "i1": q["i"], "p1": q["lvl"], "i2": p["i"], "p2": p["lvl"],
-                        "why": f"{tag} {'rising support (troughs)' if d > 0 else 'falling resistance (peaks)'} · {best[0][0]} kissing point(s) between the anchors"})
+    for L in D.trend_lines(b, A, P2, piv, D.zigzag(b, A, P2["zzMacro"]), D.zigzag(b, A, max(1.0, P2["zz"] / 2))):
+        out.append({"kind": "trend", "tag": L["typ"], "d": L["d"], "born": L["born"], "i1": L["i1"], "p1": L["v1"], "i2": L["i2"],
+                    "p2": L["v1"] + L["s"] * (L["i2"] - L["i1"]),
+                    "why": f"{L['typ']} {'support (under the lows)' if L['d'] > 0 else 'resistance (over the highs)'} · anchors {L['how'][0]}/{L['how'][1]} (b body, w wick)"
+                           f" · {L['na']} anchors{' (confirmed)' if L['conf'] is not None else ' (unconfirmed)'} · reversals {'/'.join(map(str, L['rev']))} ATR"})
     return out
 
 

@@ -492,7 +492,7 @@ export class Chart {
     const W = this.L.plotW, n = this.count(), bw = this.barW(), D = this.data();
     const cut = this.replay != null && D[this.replay] ? D[this.replay].t + this.tfSec : Infinity;
     const bar = t => Math.floor(this.tToIdx(t) + 1e-6), X = t => this.idxToX(this.tToIdx(t) - 0.5);
-    const col = { swing: '#2962ff', darvas: '#9c27b0', sd: '#ff9800', rz: '#f23645', ema: '#26a69a', fib: '#e040fb' };
+    const col = { swing: '#2962ff', darvas: '#9c27b0', sd: '#ff9800', rz: '#f23645', ema: '#26a69a', fib: '#e040fb', trend: '#00bcd4' };
     const P = val => this.pY(pane, val), dig = this.prec;
     g.save(); g.font = '600 10px Inter, sans-serif'; g.textBaseline = 'middle';
     if (o.struct) for (let k = 0; k < v.struct.length; k++) {                       // structure strip
@@ -525,6 +525,31 @@ export class Chart {
       for (const L of live) if (L.key && !out.includes(L)) out.push(L);        // unbroken significant swings: always shown
       return out;
     };
+    // trend lines: baseline thick, standard, micro thin; dashed while unconfirmed (2 anchors), solid once confirmed; after
+    // a break they carry on from the other side (lighter); only those in force at the right edge unless "over time"
+    const tlines = (list, faint) => {
+      if (!o.fam.trend) return;
+      const iR = Math.min(n - 1, Math.max(0, Math.floor(this.view.b))), tR = D[iR] ? Math.min(D[iR].t, cut - 1) : 0;
+      for (const L of list) {
+        if (L.typ === 'micro' && !o.tlMicro) continue;
+        if (L.t1 >= cut) continue;
+        if (!o.tlAll && !(L.born <= tR && L.t2 >= tR)) continue;
+        const tEnd = Math.min(L.t2, cut), f = (L.p2 - L.p1) / ((L.t2 - L.t1) || 1), yAt = t => P(L.p1 + f * (t - L.t1));
+        const seg = (ta, tb, conf, flip) => {
+          const x0 = X(ta), x1 = X(tb); if (x1 < 0 || x0 > W) return;
+          g.strokeStyle = '#00bcd4' + (faint ? '77' : flip ? 'aa' : ''); g.lineWidth = L.typ === 'baseline' ? 2.5 : L.typ === 'standard' ? 1.5 : 1;
+          g.setLineDash(conf ? [] : [6, 4]); g.beginPath(); g.moveTo(x0, yAt(ta)); g.lineTo(x1, yAt(tb)); g.stroke(); g.setLineDash([]);
+        };
+        const tc = L.conf != null ? L.conf : Infinity, td = L.down != null ? L.down : Infinity;
+        const cuts = [L.t1, Math.min(tc, tEnd), Math.min(td, tEnd), tEnd].sort((a, b) => a - b);
+        for (let k = 0; k + 1 < cuts.length; k++) if (cuts[k + 1] > cuts[k]) seg(cuts[k], cuts[k + 1], cuts[k] >= tc, cuts[k] >= td);
+        g.fillStyle = '#00bcd4';
+        for (const [t, p] of L.anchors || []) { if (t >= cut) continue; const x = X(t); if (x < 0 || x > W) continue; g.beginPath(); g.arc(x + bw / 2, P(p), 2.5, 0, 6.3); g.fill(); }
+        if (o.labels) { const xe = Math.min(X(tEnd), W) - 3; g.textAlign = 'right'; g.fillText(`${L.tf} ${L.typ}${L.conf != null && L.conf <= tR ? '' : ' (unconfirmed)'} · ${L.na} anchors · reversals ${(L.rev || []).join('/')} ATR`, xe, yAt(tEnd) - 8); }
+      }
+    };
+    if (o.higher) tlines(v.tlExtra || [], true);
+    tlines(v.tl || [], false);
     if (o.higher) for (const L of pick(v.extra || [])) levels(L, true);             // higher-timeframe levels, faint (reference only)
     for (const L of pick(v.levels)) levels(L, false);
     if (o.fam.ema && v.ema && v.ema.length) {
@@ -569,7 +594,8 @@ export class Chart {
         if (!x_.side || !x_.setup) continue;
         const taken = x_.why === 'TAKEN'; if (!taken && !o.skipped) continue;
         if (!o.conf) for (const l of x_.setup) if (l.tf === v.work) { const j = bar(l.t), k = j + l.side + l.type + '#'; if (stack.get(k)) continue; stack.set(k, 1); put(j, l.side, String(l.type), taken ? (l.side === 'long' ? '#089981' : '#f23645') : 'rgba(128,128,128,0.75)'); }
-        put(i, x_.side, taken ? (x_.side === 'long' ? '▲ BUY' : '▼ SELL') : '×', taken ? '#2962ff' : 'rgba(128,128,128,0.8)');
+        const probe = x_.setup.some(l => /trend .*unconfirmed/.test(l.name || ''));
+        put(i, x_.side, taken ? (x_.side === 'long' ? '▲ BUY' : '▼ SELL') + (probe ? ' probe' : '') : '×', taken ? (probe ? '#7e57c2' : '#2962ff') : 'rgba(128,128,128,0.8)');
       }
     }
     const h = this.hover;                                                           // hover: what happened on this candle

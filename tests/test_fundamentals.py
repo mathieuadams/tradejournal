@@ -2163,6 +2163,24 @@ def test_duomo():
     one = {"lo": 1.30, "hi": 1.30, "dir": 1}
     up = [[0, 1.29, 1.291, 1.289, 1.29, 0], [1, 1.29, 1.291, 1.289, 1.29, 0], [2, 1.29, 1.3, 1.289, 1.2995, 0]]
     assert not D.confirmations(up, 2, [one], 0.0002) and D.confirmations(up, 2, [dict(one, dir=None)], 0.0002)
+    # trend lines: three falling peaks on one line -> a confirmed line over the highs; a trend line and a horizontal level
+    # from different waves are independent (a double where they cross)
+    _r.seed(5)
+    seq, top = [], 1.40
+    for k in range(4):
+        seq += _leg(seq[-1] if seq else 1.38, top - 0.004 * k * 2, 30) + _leg(top - 0.004 * k * 2, 1.36 - 0.002 * k, 30)
+    tb, px_ = [], seq[0]
+    for k, v in enumerate(seq):
+        c_ = v + _r.gauss(0, 0.0002); tb.append([k * 3600, px_, max(px_, c_) + 0.0002, min(px_, c_) - 0.0002, c_, 0]); px_ = c_
+    TA = D.atr(tb)
+    TL = D.trend_lines(tb, TA, D.clean({}), D.zigzag(tb, TA, 2), D.zigzag(tb, TA, 5), D.zigzag(tb, TA, 1))
+    over = [x for x in TL if x["d"] == -1 and x["s"] < 0]
+    assert over and max(x["na"] for x in over) >= 3 and any(x["conf"] is not None for x in over), [(x["typ"], x["na"], x["s"]) for x in TL]
+    TLv = D.Levels(tb, TA, D.clean({}), {"swing", "trend"})
+    lv_ = TLv.at(len(tb) - 5)
+    assert any(x["fam"] == "trend" for x in lv_)
+    tr_ = next(x for x in lv_ if x["fam"] == "trend"); sw_ = next((x for x in lv_ if x["fam"] == "swing" and not (x["src"] & tr_["src"])), None)
+    assert sw_ is None or D._independent(tr_, sw_, D.clean({}))
     # Dukascopy .bi5 decoding (month offset, price divisor, empty hours dropped)
     raw = _st.pack(">iiiiif", 3600, 110000, 110050, 109980, 110080, 12.5) + _st.pack(">iiiiif", 7200, 1, 1, 1, 1, 0.0)
     real_open = _ur.urlopen

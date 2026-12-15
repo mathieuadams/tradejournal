@@ -5,7 +5,7 @@ import { W } from './ctx.js';
 import { h, esc, toast, journalApi, popover } from './util.js';
 
 export const FX = ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD'];
-export const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a'], ['fib', 'Fib ABCD (127.2 / 161.8)', '#e040fb']];
+export const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a'], ['fib', 'Fib ABCD (127.2 / 161.8)', '#e040fb'], ['trend', 'Trend lines', '#00bcd4']];
 const ENG = { '15m': 'M15', '1h': 'H1', '4h': 'H4', '1D': 'D1', '1W': 'W1' };
 export const engTf = tf => ENG[tf] || null;
 const ORDER = ['W1', 'D1', 'H4', 'H1', 'M15'];
@@ -18,6 +18,7 @@ export const O = () => {
   for (const [k, x] of Object.entries(def)) o[k] ??= x;
   for (const [k] of FAMS) o.fam[k] ??= first ? k === 'swing' : true;
   if (!o.v2) { o.v2 = true; for (const [k] of FAMS) o.fam[k] = k === 'swing'; o.pivots = false; o.near = 3; }   // once: the lighter default
+  if (!o.v4) { o.v4 = true; o.fam.trend = true; }
   if (!o.v3) { o.v3 = true; o.fam.fib = true; }
   return o;
 };
@@ -29,7 +30,7 @@ export function viewFor(d, tf) {
   const hi = ORDER.slice(0, ORDER.indexOf(tf));
   const gap = ORDER.indexOf(d.work) - ORDER.indexOf(tf);                 // trades on the entry chart and the one above only
   return { tf, work: d.work, levels: x.levels, pivots: x.pivots, struct: x.struct, ema: x.ema, events: d.events.filter(e => e.tf === tf), trades: gap <= 1 ? d.trades : [],
-    extra: hi.flatMap(k => (d.tfs[k] || {}).levels || []) };
+    extra: hi.flatMap(k => (d.tfs[k] || {}).levels || []), tl: x.tl || [], tlExtra: hi.flatMap(k => (d.tfs[k] || {}).tl || []) };
 }
 
 // The engine over [from, to] (dates), for the ladder `tfs` with entries on `work`.
@@ -78,7 +79,7 @@ export async function load() {
 }
 
 // the layer list under the top bar (Duomo page): click a chip to show / hide that layer
-const CHIPS = [['fam.swing', 'Support / resistance', '#2962ff'], ['fam.darvas', 'Darvas boxes', '#9c27b0'], ['fam.sd', 'Supply / demand', '#ff9800'], ['fam.rz', 'Reversal zones', '#f23645'], ['fam.fib', 'Fib ABCD', '#e040fb'],
+const CHIPS = [['fam.swing', 'Support / resistance', '#2962ff'], ['fam.darvas', 'Darvas boxes', '#9c27b0'], ['fam.sd', 'Supply / demand', '#ff9800'], ['fam.rz', 'Reversal zones', '#f23645'], ['fam.fib', 'Fib ABCD', '#e040fb'], ['fam.trend', 'Trend lines', '#00bcd4'], ['tlMicro', 'Micro trend lines', '#00bcd4'], ['tlAll', 'Trend lines over time', '#00bcd4'],
   ['fam.ema', '13 EMA', '#26a69a'], ['higher', 'Higher-TF levels', '#888'], ['pivots', 'Pivots', '#f5a623'], ['struct', 'Structure strip', '#089981'],
   ['trades', 'Trades', '#2962ff'], ['skipped', 'Skipped setups', '#888'], ['conf', 'Every close (1/2/3)', '#089981'], ['labels', 'Level names', '#888']];
 export function renderChips() {
