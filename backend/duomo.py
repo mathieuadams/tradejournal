@@ -33,7 +33,6 @@ a close back -> exit; a lower low (long) / higher high (short) on H1 -> exit all
 Costs: spread + slip (pips) each trade, in R.
 Probe trades: a setup with an unconfirmed trend line (2 anchors) is taken at `probe` x the normal size (its R scaled)."""
 import bisect
-import numpy as np
 import lzma
 import math
 import struct
@@ -507,11 +506,11 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
     n = len(b)
     if n < 10:
         return []
-    o = np.array([x[1] for x in b]); c = np.array([x[4] for x in b])
-    hi = np.array([x[2] for x in b]); lo = np.array([x[3] for x in b])
-    bt, bb = np.maximum(o, c), np.minimum(o, c)
-    At = np.array([a or 0.0 for a in A]) * P["tol"]
-    Aa = np.array([a or 0.0 for a in A])
+    o = [x[1] for x in b]; c = [x[4] for x in b]
+    hi = [x[2] for x in b]; lo = [x[3] for x in b]
+    bt = [max(x, y) for x, y in zip(o, c)]; bb = [min(x, y) for x, y in zip(o, c)]
+    Aa = [a or 0.0 for a in A]
+    At = [a * P["tol"] for a in Aa]
     out = []
 
     def val(p, w):
@@ -537,15 +536,15 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                 for pref, (wq, wp) in enumerate((("b", "b"), ("w", "b"), ("b", "w"), ("w", "w"))):
                     v1, v2 = val(q, wq), val(p, wp)
                     s_ = (v2 - v1) / (p["i"] - q["i"])
-                    j = np.arange(q["i"], p["c"] + 1)
-                    y = v1 + s_ * (j - q["i"])
-                    body = bb[j] if d > 0 else bt[j]
-                    if ((body - y) * d < -At[j]).any():
+                    body, ext = (bb, lo) if d > 0 else (bt, hi)
+                    i1_, bad = q["i"], False
+                    for j in range(i1_, p["c"] + 1):
+                        y = v1 + s_ * (j - i1_)
+                        if (body[j] - y) * d < -At[j] or (typ == "baseline" and (ext[j] - y) * d < -2 * At[j]):
+                            bad = True
+                            break
+                    if bad:
                         continue
-                    if typ == "baseline":
-                        ext = lo[j] if d > 0 else hi[j]
-                        if ((ext - y) * d < -At[j] * 2).any():
-                            continue
                     # anchors between: same-kind pivots of this scale whose extreme comes within tol of the line
                     mid = [r for r in piv[max(0, k_ - 12):k_] if r["t"] == p["t"] and q["i"] < r["i"] < p["i"]]
                     na = 2 + sum(1 for r in mid if abs((r["px"] if d < 0 else r["px"]) - (v1 + s_ * (r["i"] - q["i"]))) <= At[r["i"]] * 1.5
@@ -592,10 +591,9 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                     break
                 j += 1
             for k in line["anchors"]:                        # the reversal each anchor caused: furthest move away within 40 candles
-                w = slice(k, min(n, k + 40))
-                yk = v1 + s_ * (np.arange(k, min(n, k + 40)) - q["i"])
-                mv = (hi[w] - yk).max() if (d > 0) == (line["down"] is None or k < line["down"]) else (yk - lo[w]).max()
-                rev.append(round(float(mv / (Aa[k] or 1e-9)), 1))
+                up = (d > 0) == (line["down"] is None or k < line["down"])
+                mv = max((hi[m] - (v1 + s_ * (m - q["i"]))) if up else ((v1 + s_ * (m - q["i"])) - lo[m]) for m in range(k, min(n, k + 40)))
+                rev.append(round(mv / (Aa[k] or 1e-9), 1))
             line["rev"] = rev
             line["end"] = j
             if line["end"] > line["born"] + 1:
