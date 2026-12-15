@@ -154,7 +154,7 @@ def _order_row(o, acct):
             "underlying": ins.get("underlyingSymbol") or (occ_parse(ins.get("symbol") or "") or [ins.get("symbol")])[0],
             "instruction": leg.get("instruction"), "qty": _num(o.get("quantity")), "filled": _num(o.get("filledQuantity")), "type": o.get("orderType"),
             "price": _num(o.get("price")) or None, "stop": _num(o.get("stopPrice")) or None, "status": o.get("status"), "at": o.get("enteredTime"),
-            "cancelable": bool(o.get("cancelable")), "fillPrice": _fill_px(o), "why": o.get("statusDescription")}
+            "cancelable": bool(o.get("cancelable")), "fillPrice": _fill_px(o), "why": o.get("statusDescription"), "duration": o.get("duration")}
 
 
 class SchwabTrade:
@@ -315,7 +315,7 @@ class SchwabTrade:
             return out
         return self._cached(("fills", acct, days), 30, get)
 
-    def orders(self, acct, days=7):
+    def orders(self, acct, days=60):                       # 60 days: GTC orders placed weeks ago still working
         h = self._hash(acct)
         end = datetime.now(timezone.utc)
         rows, _ = self.call("GET", f"accounts/{h}/orders", {"fromEnteredTime": (end - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z"),

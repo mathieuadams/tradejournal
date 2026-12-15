@@ -2,7 +2,7 @@
 // for the Alpaca paper account, and its option positions.
 import { W } from './ctx.js';
 import { h, esc, api, toast, money } from './util.js';
-import { isLive, placeOptionLive, placeLive, acct as liveAcct } from './live.js';
+import { isLive, placeOptionLive, placeLive, cancelLive, acct as liveAcct } from './live.js';
 import { renderCampaign, setCampaignUnderlying } from './campaign.js';
 
 const O = { sym: null, exps: [], exp: null, chain: null, n: 12, cols: 'basic', sel: null, err: null, source: '', busy: false };
@@ -20,13 +20,14 @@ let hooked = false, pendingSel = null;
 export function mountOptions(el) {
   root = el; el.innerHTML = '';
   if (pendingSel) { const x = pendingSel; pendingSel = null; setTimeout(() => selectPos(x), 50); }
-  if (!hooked) { hooked = true; W.on('live', () => renderPositions()); W.on('broker', () => render(true)); W.on('privacy', () => render(true)); }
+  if (!hooked) { hooked = true; W.on('live', () => { renderPositions(); if (O.sel) render(true); }); W.on('broker', () => render(true)); W.on('privacy', () => render(true)); }
   el.appendChild(h(`<div class="ph"><h3>Option chain</h3><span class="dim" id="opSrc" style="font-size:11.5px"></span><span class="grow"></span><button class="icon-btn" id="opRef" title="Refresh">⟳</button><button class="icon-btn x" title="Close">✕</button></div>`));
   el.appendChild(h(`<div class="pbody op" id="opBody"></div>`));
   el.querySelector('.ph .x').onclick = () => W.openSide('options');
   el.querySelector('#opRef').onclick = () => load(true);
   const body = el.querySelector('#opBody');
   body.onclick = e => {
+    const k = e.target.closest('[data-cancel]'); if (k) { e.stopPropagation(); cancelLive(k.dataset.cancel); return; }
     const x = e.target.closest('[data-exp]'); if (x) { O.exp = x.dataset.exp; O.sel = null; loadChain(); return; }
     const c = e.target.closest('[data-pick]'); if (c) { pick(c.dataset.pick, c.dataset.side); return; }
     const a = e.target.closest('[data-a]');
@@ -75,6 +76,8 @@ async function loadChain(quiet) {
   O.busy = true; if (!quiet) { O.chain = O.chain && O.chain.exp === O.exp ? O.chain : null; render(); }
   try { O.chain = await api(`options/chain?symbol=${encodeURIComponent(O.sym)}&exp=${O.exp}`); O.err = null; }
   catch (e) { O.err = e.message; }
+  const em = O.chain && O.chain.em;                       // the expected range of this expiration, drawn on the chart
+  W.emBand = em && em.em ? { sym: O.sym, exp: O.exp, lo: em.lo, hi: em.hi, em: em.em } : null; W.orderLines && W.orderLines();
   O.busy = false;
   if (O.sel) { const leg = findLeg(O.sel.symbol); if (leg) O.sel.leg = leg; }
   if (O.want && O.want.symbol && findLeg(O.want.symbol)) { const w = O.want; O.want = null; pick(w.symbol, w.qty > 0 ? 'bid' : 'ask', Math.abs(w.qty)); }
@@ -170,6 +173,12 @@ function connLine() {
   if (ok) return `<span class="op-conn ok"><i></i>Charles Schwab ${esc(la.label)} · connected · updated ${ago < 60 ? ago + ' s' : Math.round(ago / 60) + ' min'} ago</span>`;
   return `<span class="op-conn bad"><i></i>Charles Schwab ${la ? esc(la.label) + ' · ' : ''}not connected${L.err ? ' · ' + esc(L.err) : ''}</span>`;
 }
+// working Schwab orders on this contract, inside its ticket
+function tixOrders(sym) {
+  const k = x => String(x || '').replace(/\s+/g, '');
+  const os = ((W.live || {}).orders || []).filter(o => WORKING.test(o.status || '') && k(o.symbol) === k(sym));
+  return os.map(o => `<div class="op-work"><span class="tag">WORKING</span> ${esc((o.instruction || '').replace(/_/g, ' ').toLowerCase())} <span class="pv">${o.filled ? o.filled + '/' : ''}${o.qty}</span> @ ${o.type === 'MARKET' ? 'market' : f2(o.price ?? o.stop)} ${esc(o.type === 'LIMIT' ? 'limit' : (o.type || '').toLowerCase())} · ${esc(o.duration || '')} <button class="btn sm" data-cancel="${esc(o.id)}">Cancel</button></div>`).join('');
+}
 function ticket() {
   if (!O.sel) return '';
   const l = O.sel.leg, buy = O.sel.side === 'buy', t = O.sel.type || 'LIMIT', held = heldQty(l.symbol), sch = dest() === 'schwab', la = liveAcct();
@@ -177,6 +186,7 @@ function ticket() {
   const mid = l.bid > 0 && l.ask > 0 ? (l.bid + l.ask) / 2 : l.last;
   return `<div class="op-ticket"><div class="op-thd"><b>${esc(O.sym)} ${expLabel(O.exp)} ${l.strike % 1 ? l.strike.toFixed(2) : l.strike} ${l.call ? 'Call' : 'Put'}</b><span class="dim mono">${esc(l.symbol)}</span><span class="grow"></span><button class="icon-btn" data-a="unsel">✕</button></div>
     <div class="op-q dim">Bid <b>${f2(l.bid)}</b> · Mid <b>${f2(mid)}</b> · Ask <b>${f2(l.ask)}</b> · Last ${f2(l.last)} · IV ${pct(l.iv)} · Δ ${dl(l.delta)} · Θ ${f2(l.theta)}/day${held ? ` · <b class="${held > 0 ? 'up' : 'dn'}">you hold <span class="pv">${held > 0 ? '+' : ''}${held}</span></b>` : ''}</div>
+    ${tixOrders(l.symbol)}
     <div class="op-dest"><span class="dim">Account</span>${connLine()}</div>
     <div class="seg" style="margin:8px 0"><button class="${buy ? 'on buy' : ''}" data-a="side" data-v="buy">Buy to ${held < 0 ? 'close' : 'open'}</button><button class="${buy ? '' : 'on sell'}" data-a="side" data-v="sell">Sell to ${held > 0 ? 'close' : 'open'}</button></div>
     <div class="seg op-otype" style="margin:0 0 8px">${OT.map(([k, lab]) => `<button class="${t === k ? 'on' : ''}" data-a="otype" data-v="${k}">${lab}</button>`).join('')}</div>
@@ -273,9 +283,22 @@ function renderPositions() {
     if (POS.error) html += `<div class="note warn-box">Alpaca: ${esc(POS.error)}</div>`;
     else if (POS.configured) html += `<div class="tree-sec">Option positions · Alpaca paper</div>${POS.positions.length ? `<table class="tbl rs-res op-pos"><tr><th class="t">Contract</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${POS.positions.map(p => `<tr data-pos="${esc(p.symbol)}" class="${O.posSel === p.symbol ? 'on' : ''}"><td class="t mono">${esc(p.symbol)}</td><td class="${p.qty > 0 ? 'up' : 'dn'}">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.price)}</td><td>${money(p.value, 0)}</td><td class="${p.upl > 0 ? 'up' : p.upl < 0 ? 'dn' : ''}">${money(p.upl)}</td><td><button class="btn sm" data-a="close" data-sym="${esc(p.symbol)}" data-qty="${p.qty}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No paper option positions.</div>'}`;
   }
+  if (a) html = workingHtml() + html;
   el.innerHTML = html;
+  el.querySelectorAll('[data-ord]').forEach(r => r.onclick = e => { if (e.target.closest('[data-cancel]')) return; const o = (W.live.orders || []).find(x => x.id === r.dataset.ord); if (o && o.asset === 'option') selectPos(o.symbol); });
   if (a) renderCampaign();
 }
+const WORKING = /WORKING|PENDING|QUEUED|ACCEPTED|AWAITING/;
+// Schwab working orders: this underlying first; click one to open its contract, × cancels it
+function workingHtml() {
+  const L = W.live || {};
+  const os = (L.orders || []).filter(o => WORKING.test(o.status || '')).sort((x, y) => (y.underlying === O.sym) - (x.underlying === O.sym) || String(y.at).localeCompare(String(x.at)));
+  if (!os.length && !L.orderErr) return '';
+  const lab = o => { if (o.asset !== 'option') return esc(o.symbol); const q = occParts(o.symbol); return q ? `${esc(q.u)} ${q.exp.slice(5).replace('-', '/')} ${q.k}${q.cp}` : esc(o.symbol); };
+  const px = o => o.type === 'MARKET' ? 'MKT' : `${o.type === 'STOP' ? 'stop ' + f2(o.stop) : f2(o.price)}${o.type === 'STOP_LIMIT' ? ' / stop ' + f2(o.stop) : ''}`;
+  return `<div class="tree-sec">Working orders · Charles Schwab</div>${L.orderErr ? `<div class="note warn-box">Orders: ${esc(L.orderErr)}</div>` : ''}<table class="tbl rs-res op-pos op-ord"><tr><th class="t">Contract</th><th>Side</th><th>Qty</th><th>Price</th><th>TIF</th><th>Placed</th><th></th></tr>${os.map(o => `<tr data-ord="${esc(o.id)}" class="${o.underlying === O.sym ? 'cur' : ''}"><td class="t mono">${lab(o)}</td><td class="${/BUY/.test(o.instruction) ? 'up' : 'dn'}">${esc((o.instruction || '').replace(/_/g, ' ').toLowerCase())}</td><td class="pv">${o.filled ? o.filled + '/' : ''}${o.qty}</td><td>${px(o)}</td><td>${esc(o.duration || '')}</td><td class="dim">${o.at ? new Date(o.at).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}</td><td>${o.cancelable !== false ? `<button class="btn sm" data-cancel="${esc(o.id)}" title="Cancel this order">×</button>` : ''}</td></tr>`).join('')}</table>`;
+}
+function occParts(s) { const m = /^(\w+?)\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(String(s).replace(/\s+/g, ' ').trim().replace(' ', '')); return m ? { u: m[1], exp: `20${m[2]}-${m[3]}-${m[4]}`, cp: m[5], k: +m[6] / 1000 } : null; }
 async function closePos(sym, qty, live) {
   live = live || isLive();
   const leg = findLeg(sym), side = qty > 0 ? 'sell' : 'buy';

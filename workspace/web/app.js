@@ -301,9 +301,14 @@ W.placeOrder = async (req, { confirm } = {}) => {
   catch (e) { toast(e.message, 'err'); throw e; }
 };
 W.paper = async (action, body = {}) => { try { const r = await api('paper/' + action, body); W.account = r.account; W.emit('account', r.account); orderLines(); return r; } catch (e) { toast(e.message, 'err'); throw e; } };
+function emLines() {                                     // the option chain's expected range for the selected expiration
+  const e = W.emBand, sym = W.tab().symbol; if (!e || e.sym !== sym) return [];
+  const d = e.exp ? e.exp.slice(5).replace('-', '/') : '';
+  return [{ id: 'em:hi', kind: 'em', price: e.hi, color: '#f5a623', label: `EM +${e.em.toFixed(2)} · ${d}` }, { id: 'em:lo', kind: 'em', price: e.lo, color: '#f5a623', label: `EM −${e.em.toFixed(2)} · ${d}` }];
+}
 function orderLines() {
-  if (isLive()) { W.chart.setOrderLines(liveLines(W.tab().symbol)); return; }
-  const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines([]); return; }
+  if (isLive()) { W.chart.setOrderLines([...liveLines(W.tab().symbol), ...emLines()]); return; }
+  const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines(emLines()); return; }
   const prec = W.chart.prec;
   for (const p of a.positions.filter(p => p.symbol === sym)) out.push({ id: 'pos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `${p.qty > 0 ? 'LONG' : 'SHORT'} ${W.state.privacy ? '••' : Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
   for (const o of a.orders.filter(o => o.symbol === sym)) {
@@ -311,7 +316,7 @@ function orderLines() {
     if (!o.reduce_only && o.sl) out.push({ id: o.id + ':sl', kind: 'order', price: o.sl, draggable: true, color: '#f23645', label: `SL ${o.qty}` });
     if (!o.reduce_only && o.tp) out.push({ id: o.id + ':tp', kind: 'order', price: o.tp, draggable: true, color: '#089981', label: `TP ${o.qty}` });
   }
-  void prec; W.chart.setOrderLines(out);
+  void prec; W.chart.setOrderLines([...out, ...emLines()]);
 }
 W.orderLines = orderLines;
 

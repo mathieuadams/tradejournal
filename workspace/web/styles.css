@@ -561,3 +561,8 @@ table.op-pos tr.on td { background: rgba(41, 98, 255, .16); }
 .op-exps button.k-EOM .ek { color: #fff; background: #9c27b0; }
 .op-exps button.k-M b, .op-exps button.k-Q b { color: #5b8cff; }
 .op-em { margin-left: 8px; font-size: 12px; color: #f5a623; white-space: nowrap; }
+
+.op-work { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 4px 0; padding: 4px 8px; border: 1px solid #2962ff66; border-radius: 6px; background: #2962ff14; }
+.op-work .tag { background: #2962ff; color: #fff; font-size: 10px; padding: 1px 5px; border-radius: 3px; }
+.op-work .btn { margin-left: auto; }
+.op-ord tr[data-ord] { cursor: pointer; }
