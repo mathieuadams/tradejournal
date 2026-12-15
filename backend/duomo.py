@@ -54,7 +54,7 @@ DEFAULT = {"pairs": ",".join(PAIRS), "start": "2016-01-01", "split": "2022-01-01
            "macro": "with", "herd": 3.0, "buf": 0.1, "minRR": 1.0, "slip": 0.3, "swingKeep": 8, "majorLife": 1500,
            "sdMove": 2.5, "sdMax": 1.2, "sdLife": 600, "rzMax": 0.6, "rzErr": 1.1, "rzLife": 800, "noRzSwing": True,
            "maxHold": 240, "families": "swing,darvas,sd,rz,ema", "tfs": "W1,D1,H4,H1", "work": "H1", "structTf": "H4",
-           "veto": True, "tgtHigher": True, "fib": True, "fibLife": 400, "trend": True, "tlLife": 600, "probe": 0.5, "zzMacro": 5.0, "far": 8.0}
+           "veto": True, "tgtHigher": True, "fib": True, "fibLife": 400, "trend": True, "tlLife": 600, "tlSteep": 0.25, "probe": 0.5, "zzMacro": 5.0, "far": 8.0}
 
 
 def pip(pair):
@@ -501,8 +501,9 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
     never a setup on its own).
     Unconfirmed with 2 anchors; confirmed at the 3rd anchor: a later wave turning at the line, or a setup completion there
     (a touch, then price 1 ATR away before closing through).
-    Life: until 2 closes in a row through it (a baseline is then downgraded to a standard line and lives on until broken
-    again), or `tlLife` candles without a new anchor (a micro: `tlLife` / 4)."""
+    Breaks: 2 closes in a row through flip it (it works from the other side; a baseline is downgraded to standard): a
+    broken line stays significant while its touches keep giving the reaction expected. Ends after 2 touches in a row
+    without a reaction, or `tlLife` candles without a new anchor (a micro: `tlLife` / 4)."""
     n = len(b)
     if n < 10:
         return []
@@ -545,33 +546,49 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                             break
                     if bad:
                         continue
+                    # kissing points: candles between the anchors whose wick or body edge sits on the line (any variation
+                    # of bodies / wicks is fine if it adds kissing points; bodies are favoured on a tie)
+                    kiss, last_k = 0, -99
+                    for j in range(i1_ + 1, p["i"]):
+                        y = v1 + s_ * (j - i1_)
+                        if j - last_k > 2 and (abs(ext[j] - y) <= At[j] * 1.5 or abs(body[j] - y) <= At[j] * 1.5):
+                            kiss, last_k = kiss + 1, j
                     # anchors between: same-kind pivots of this scale whose extreme comes within tol of the line
                     mid = [r for r in piv[max(0, k_ - 12):k_] if r["t"] == p["t"] and q["i"] < r["i"] < p["i"]]
                     na = 2 + sum(1 for r in mid if abs((r["px"] if d < 0 else r["px"]) - (v1 + s_ * (r["i"] - q["i"]))) <= At[r["i"]] * 1.5
                                  or abs(val(r, "b") - (v1 + s_ * (r["i"] - q["i"]))) <= At[r["i"]] * 1.5)
-                    sc = (na, -pref, p["i"] - q["i"])
+                    sc = (na, kiss, -pref, p["i"] - q["i"])
                     if best is None or sc > best[0]:
                         best = (sc, q, v1, s_, na, wq + wp)
-                    break                                    # bodies first: the first valid combination per pair
             if not best:
                 continue
             _, q, v1, s_, na, how = best
             line = {"typ": typ, "d": d, "i1": q["i"], "v1": v1, "s": s_, "i2": p["i"], "born": p["c"], "anchors": [q["i"], p["i"]],
                     "na": na, "conf": p["c"] if na >= 3 else None, "src": [q["id"], p["id"]], "how": how, "down": None}
-            # forward: new anchors (a touch, then 1 ATR away before closing through, clustered: 1 ATR away since the last),
-            # breaks (2 closes in a row through: the first one flips the line - it now works from the other side, a baseline
-            # downgraded to standard; the second ends it), the life limits; reversal size at each anchor (ATR)
+            # forward, candle by candle:
+            #   anchor = a touch (wick to the line from the side price is on), then 1 ATR away before closing through;
+            #     touches around one anchor count once (price must have been 1 ATR away since the last anchor);
+            #   break = 2 closes in a row through: the line flips and works from the other side (a baseline downgraded to
+            #     standard) - a broken line stays significant while its touches keep giving the reaction expected;
+            #   failure = a touch that closes through instead of reacting; 2 failures in a row (no reaction) -> it ends;
+            #   it also ends after `tlLife` candles without an anchor (a micro: `tlLife` / 4)
             life = P["tlLife"] // (4 if typ == "micro" else 1)
             last_a, touch, away_since, outn, j, dd, rev = p["i"], None, True, 0, p["c"] + 1, d, []
+            fails, line["fails"], misses = 0, 0, 0
+            rv_at = {r["c"]: r for r in piv[k_ + 1:k_ + 60]}          # later reversals of this scale, known at their confirmation
             while j < n:
                 y = v1 + s_ * (j - q["i"])
                 a = Aa[j] or 1e-9
                 if (c[j] - y) * dd < -At[j]:
                     outn += 1
                     if outn >= 2:
+                        if touch is not None:
+                            fails += 1
+                            line["fails"] += 1
                         if line["down"] is None:
-                            line["down"], dd, outn, touch, away_since = j, -dd, 0, None, False
-                        else:
+                            line["down"] = j
+                        dd, outn, touch, away_since = -dd, 0, None, False
+                        if fails >= 2:
                             break
                 else:
                     outn = 0
@@ -584,14 +601,26 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                     line["na"] += 1
                     if line["na"] >= 3 and line["conf"] is None:
                         line["conf"] = j
-                    last_a, touch, away_since = touch, None, False
+                    last_a, touch, away_since, fails, misses = touch, None, False, 0, 0
                 if not away_since and (lo[j] - y if dd > 0 else y - hi[j]) >= a:
                     away_since = True
+                r_ = rv_at.get(j)
+                if r_ is not None and (r_["t"] == "L") == (dd > 0):
+                    # a reversal of this scale on the line's side: at the line (an anchor, counted above) or near it but not at
+                    # it - no attraction; 2 near-misses in a row and the line is no longer relevant
+                    gap = (r_["px"] - (v1 + s_ * (r_["i"] - q["i"]))) * dd
+                    if At[r_["i"]] * 1.5 < gap <= 1.5 * (Aa[r_["i"]] or 1e-9):
+                        misses += 1
+                        if misses >= 2:
+                            break
+                    elif gap <= At[r_["i"]] * 1.5:
+                        misses = 0
                 if j - last_a > life:
                     break
                 j += 1
             for k in line["anchors"]:                        # the reversal each anchor caused: furthest move away within 40 candles
-                up = (d > 0) == (line["down"] is None or k < line["down"])
+                yk0 = v1 + s_ * (k - q["i"])
+                up = c[k] >= yk0
                 mv = max((hi[m] - (v1 + s_ * (m - q["i"]))) if up else ((v1 + s_ * (m - q["i"])) - lo[m]) for m in range(k, min(n, k + 40)))
                 rev.append(round(mv / (Aa[k] or 1e-9), 1))
             line["rev"] = rev
@@ -608,6 +637,17 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
         cur = [x for x in act.get(key, []) if x["end"] > L["born"]]
         if any(x["anchors"][:2] == L["anchors"][:2] for x in cur):
             continue
+        # several lines in the same area on the same waves (a shared anchor pivot, within 0.5 ATR now): keep the one with
+        # the most kissing points, then the tighter (body) one
+        k0 = L["born"]
+        same = [x for x in cur if set(x["src"]) & set(L["src"]) and abs((x["v1"] + x["s"] * (k0 - x["i1"])) - (L["v1"] + L["s"] * (k0 - L["i1"]))) <= 0.5 * (Aa[k0] or 1e-9)]
+        if same:
+            rank = lambda x: (x["na"], x["how"].count("b"))
+            if all(rank(L) <= rank(x) for x in same):
+                continue
+            for x in same:
+                x["end"] = min(x["end"], k0)
+                cur.remove(x)
         cur.append(L)
         while len(cur) > 2:
             w = min(cur[:-1], key=lambda x: (x["conf"] is not None and x["conf"] <= L["born"], x["na"], x["born"]))
@@ -626,9 +666,12 @@ def tl_strength(t, typ, cf, i):
     """Trend line strength: the type (baseline > standard > micro), the size of the reversals it caused (ATR), the anchors
     (dependability: 2 = unconfirmed, least dependable, though still strong after big reversals)."""
     revs = [r for k, r in zip(t["anchors"], t["rev"]) if k < i - 1]
-    big = sum(revs) / len(revs) if revs else 0
+    # the reversals it caused, the recent ones weighing more (shrinking reversals = weakening)
+    big = (sum(revs) + sum(revs[-2:])) / (len(revs) + len(revs[-2:])) if revs else 0
     na = sum(1 for k in t["anchors"] if k < i)
-    return round({"baseline": 3, "standard": 2, "micro": 1}[typ] + min(big, 10) / 5 + min(na - 2, 3) * 0.5 + (0.5 if cf else 0), 2)
+    span = (i - t["i1"]) / 200.0                               # the time horizon of the waves it maps
+    return round({"baseline": 3, "standard": 2, "micro": 1}[typ] + min(big, 10) / 5 + min(na - 2, 3) * 0.5 - 0.5 * t.get("fails", 0)
+                 + (0.5 if cf else 0) + min(span, 1.0), 2)
 
 
 class Levels:
@@ -764,7 +807,10 @@ class Levels:
                 fl = t_["down"] is not None and i > t_["down"]
                 typ = "standard" if fl and t_["typ"] == "baseline" else t_["typ"]
                 cf = t_["conf"] is not None and t_["conf"] < i
-                out.append({"fam": "trend", "kind": "line", "lo": y, "hi": y, "tl": t_["id"], "solo": cf and typ != "micro",
+                steep = abs(t_["s"]) > P["tlSteep"] * (self.A[i] or 1e9)
+                # a steep line: with the trend only (shorts under a steep falling line, longs above a steep rising one)
+                dl = (1 if t_["s"] > 0 else -1) if steep else None
+                out.append({"fam": "trend", "kind": "line", "lo": y, "hi": y, "tl": t_["id"], "solo": cf and typ != "micro", "dir": dl,
                             "src": frozenset([("p", x) for x in t_["src"]] + [("t", t_["id"])]), "strength": tl_strength(t_, typ, cf, i),
                             "name": f"trend {typ} {'confirmed' if cf else 'unconfirmed'}{' flipped' if fl else ''} #{t_['id']}"})
         if self.ema and i > 0:
@@ -1550,7 +1596,7 @@ def inspect(sub, pair, start, end, mode="context", tfs=None, work=None):
             yv = lambda k: round(L_["v1"] + L_["s"] * (k - L_["i1"]), 6)
             tls.append({"tf": name, "id": L_["id"], "typ": L_["typ"], "d": L_["d"], "t1": X.b[L_["i1"]][0], "p1": yv(L_["i1"]),
                         "t2": X.end[e_], "p2": yv(e_ + 1), "born": X.end[L_["born"]], "conf": X.end[L_["conf"]] if L_["conf"] is not None else None,
-                        "down": X.end[L_["down"]] if L_["down"] is not None else None, "na": L_["na"], "how": L_["how"], "rev": L_["rev"],
+                        "down": X.end[L_["down"]] if L_["down"] is not None else None, "na": L_["na"], "how": L_["how"], "rev": L_["rev"], "fails": L_.get("fails", 0),
                         "anchors": [[X.b[k][0], yv(k)] for k in L_["anchors"]]})
         out_tf[name] = {"levels": lv, "pivots": piv, "struct": struct_, "ema": ema_, "sec": X.sec, "tl": tls}
     ev = []
