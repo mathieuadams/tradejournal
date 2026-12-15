@@ -521,7 +521,9 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
     never a setup on its own).
     Unconfirmed with 2 anchors; confirmed at the 3rd anchor: a later wave turning at the line, or a setup completion there
     (a touch, then price 1 ATR away before closing through).
-    Breaks: 2 closes in a row through flip it (it works from the other side; a baseline is downgraded to standard): a
+    Anchors: the pivot candle's wick, or the most extreme body end among the candles around the pivot (±2). A line that is
+    practically flat over its anchors (≤ 0.3 ATR apart) is left to the horizontal tools. Breaks: 2 closes in a row through
+    flip it; crossed again with no reaction from the flipped side -> it ends (no reference left). (it works from the other side; a baseline is downgraded to standard): a
     broken line stays significant while its touches keep giving the reaction expected. Ends after 2 touches in a row
     without a reaction, or `tlLife` candles without a new anchor (a micro: `tlLife` / 4)."""
     n = len(b)
@@ -534,10 +536,20 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
     At = [a * P["tol"] for a in Aa]
     out = []
 
-    def val(p, w):
+    def anc(p, w):
+        """(candle, price) of a pivot's anchor: the wick of the pivot candle, or the most extreme BODY end among the candles
+        around it (the top of a wave is often a candle body next to the longest wick)."""
         if w == "w":
-            return p["px"]
-        return max(o[p["i"]], c[p["i"]]) if p["t"] == "H" else min(o[p["i"]], c[p["i"]])
+            return p["i"], p["px"]
+        ks = range(max(0, p["i"] - 2), min(n, p["i"] + 3))
+        if p["t"] == "H":
+            k = max(ks, key=lambda k: (bt[k], -abs(k - p["i"])))
+            return k, bt[k]
+        k = min(ks, key=lambda k: (bb[k], abs(k - p["i"])))
+        return k, bb[k]
+
+    def val(p, w):
+        return anc(p, w)[1]
 
     for typ, piv in (("baseline", piv_macro), ("standard", piv_std), ("micro", piv_micro)):
         if typ == "micro":
@@ -555,10 +567,15 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                 if p["i"] - q["i"] < 3:
                     continue
                 for pref, (wq, wp) in enumerate((("b", "b"), ("w", "b"), ("b", "w"), ("w", "w"))):
-                    v1, v2 = val(q, wq), val(p, wp)
-                    s_ = (v2 - v1) / (p["i"] - q["i"])
+                    (i1_, v1), (i2_, v2) = anc(q, wq), anc(p, wp)
+                    if i2_ - i1_ < 3:
+                        continue
+                    s_ = (v2 - v1) / (i2_ - i1_)
+                    # a line that is practically flat over its anchors is a horizontal level (the swing tool), not a trend line
+                    if abs(v2 - v1) <= 0.3 * (Aa[i2_] or 1e-9):
+                        continue
                     body, ext = (bb, lo) if d > 0 else (bt, hi)
-                    i1_, bad = q["i"], False
+                    bad = False
                     for j in range(i1_, p["c"] + 1):
                         y = v1 + s_ * (j - i1_)
                         if (body[j] - y) * d < -At[j] or (typ == "baseline" and (ext[j] - y) * d < -2 * At[j]):
@@ -569,21 +586,29 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                     # kissing points: candles between the anchors whose wick or body edge sits on the line (any variation
                     # of bodies / wicks is fine if it adds kissing points; bodies are favoured on a tie)
                     kiss, last_k = 0, -99
-                    for j in range(i1_ + 1, p["i"]):
+                    for j in range(i1_ + 1, i2_):
                         y = v1 + s_ * (j - i1_)
                         if j - last_k > 2 and (abs(ext[j] - y) <= At[j] * 1.5 or abs(body[j] - y) <= At[j] * 1.5):
                             kiss, last_k = kiss + 1, j
                     # anchors between: same-kind pivots of this scale whose extreme comes within tol of the line
                     mid = [r for r in piv[max(0, k_ - 12):k_] if r["t"] == p["t"] and q["i"] < r["i"] < p["i"]]
-                    na = 2 + sum(1 for r in mid if abs((r["px"] if d < 0 else r["px"]) - (v1 + s_ * (r["i"] - q["i"]))) <= At[r["i"]] * 1.5
-                                 or abs(val(r, "b") - (v1 + s_ * (r["i"] - q["i"]))) <= At[r["i"]] * 1.5)
-                    sc = (na, kiss, -pref, p["i"] - q["i"])
+                    # anchors between (a 3rd kissing point confirms): same-kind pivots of this scale whose wick or nearby body
+                    # end sits on the line
+                    def on_(r):
+                        for w_ in ("w", "b"):
+                            k_r, v_r = anc(r, w_)
+                            if abs(v_r - (v1 + s_ * (k_r - i1_))) <= At[k_r] * 1.5:
+                                return k_r
+                        return None
+                    mids = [k_r for k_r in (on_(r) for r in mid) if k_r is not None]
+                    na = 2 + len(mids)
+                    sc = (na, kiss, -pref, i2_ - i1_)
                     if best is None or sc > best[0]:
-                        best = (sc, q, v1, s_, na, wq + wp)
+                        best = (sc, q, v1, s_, na, wq + wp, i1_, i2_, mids)
             if not best:
                 continue
-            _, q, v1, s_, na, how = best
-            line = {"typ": typ, "d": d, "i1": q["i"], "v1": v1, "s": s_, "i2": p["i"], "born": p["c"], "anchors": [q["i"], p["i"]],
+            _, q, v1, s_, na, how, I1, I2, mids = best
+            line = {"typ": typ, "d": d, "i1": I1, "v1": v1, "s": s_, "i2": I2, "born": p["c"], "anchors": sorted([I1] + mids + [I2]),
                     "na": na, "conf": p["c"] if na >= 3 else None, "src": [q["id"], p["id"]], "how": how, "down": None}
             # forward, candle by candle:
             #   anchor = a touch (wick to the line from the side price is on), then 1 ATR away before closing through;
@@ -593,11 +618,11 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
             #   failure = a touch that closes through instead of reacting; 2 failures in a row (no reaction) -> it ends;
             #   it also ends after `tlLife` candles without an anchor (a micro: `tlLife` / 4)
             life = P["tlLife"] // (4 if typ == "micro" else 1)
-            last_a, touch, away_since, outn, j, dd, rev = p["i"], None, True, 0, p["c"] + 1, d, []
-            fails, line["fails"], misses = 0, 0, 0
+            last_a, touch, away_since, outn, j, dd, rev = I2, None, True, 0, p["c"] + 1, d, []
+            fails, line["fails"], misses, flip_at = 0, 0, 0, -1
             rv_at = {r["c"]: r for r in piv[k_ + 1:k_ + 60]}          # later reversals of this scale, known at their confirmation
             while j < n:
-                y = v1 + s_ * (j - q["i"])
+                y = v1 + s_ * (j - I1)
                 a = Aa[j] or 1e-9
                 if (c[j] - y) * dd < -At[j]:
                     outn += 1
@@ -605,6 +630,10 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                         if touch is not None:
                             fails += 1
                             line["fails"] += 1
+                        # crossed again with no reaction from the side it flipped to: no reference left -> it ends
+                        if line["down"] is not None and last_a < flip_at:
+                            break
+                        flip_at = j
                         if line["down"] is None:
                             line["down"] = j
                         dd, outn, touch, away_since = -dd, 0, None, False
@@ -628,7 +657,7 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                 if r_ is not None and (r_["t"] == "L") == (dd > 0):
                     # a reversal of this scale on the line's side: at the line (an anchor, counted above) or near it but not at
                     # it - no attraction; 2 near-misses in a row and the line is no longer relevant
-                    gap = (r_["px"] - (v1 + s_ * (r_["i"] - q["i"]))) * dd
+                    gap = (r_["px"] - (v1 + s_ * (r_["i"] - I1))) * dd
                     if At[r_["i"]] * 1.5 < gap <= 1.5 * (Aa[r_["i"]] or 1e-9):
                         misses += 1
                         if misses >= 2:
@@ -639,9 +668,9 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                     break
                 j += 1
             for k in line["anchors"]:                        # the reversal each anchor caused: furthest move away within 40 candles
-                yk0 = v1 + s_ * (k - q["i"])
+                yk0 = v1 + s_ * (k - I1)
                 up = c[k] >= yk0
-                mv = max((hi[m] - (v1 + s_ * (m - q["i"]))) if up else ((v1 + s_ * (m - q["i"])) - lo[m]) for m in range(k, min(n, k + 40)))
+                mv = max((hi[m] - (v1 + s_ * (m - I1))) if up else ((v1 + s_ * (m - I1)) - lo[m]) for m in range(k, min(n, k + 40)))
                 rev.append(round(mv / (Aa[k] or 1e-9), 1))
             line["rev"] = rev
             line["end"] = j
