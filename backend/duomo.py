@@ -31,7 +31,10 @@ Target: the next significant level on the clear side (>= 0.5 ATR away, reward >=
 Management: fixed (stop / target) and context (at the target: a close beyond it -> stop to it, next level becomes the target;
 a close back -> exit; a lower low (long) / higher high (short) on H1 -> exit all; the opposite confirmation -> exit).
 Costs: spread + slip (pips) each trade, in R.
-Probe trades: a setup with an unconfirmed trend line (2 anchors) is taken at `probe` x the normal size (its R scaled)."""
+Probe trades (`probe` x the normal size, its R scaled): an unconfirmed trend line in the setup, against / weak structure
+(`macro` = probe; with = skip those, any = ignore the structure), or a major level (higher timeframe or an unbroken significant
+swing) within 1 ATR against the entry. Minimum reward 2 R to the trade move potential (`minRR`: the risk module's starting rule; the FAQ's rule of thumb is 3).
+Stats: drawdown in R and in % of the account at 1 % risk a full trade; the longest losing streak and its odds."""
 import bisect
 import lzma
 import math
@@ -51,14 +54,31 @@ FROM = "2016-01"
 FETCH = None                                   # tests: function(pair, y, m) -> [[t, o, h, l, c, v]]
 LAST_ERR = ""                                  # why the last Dukascopy download failed
 DEFAULT = {"pairs": ",".join(PAIRS), "start": "2016-01-01", "split": "2022-01-01", "zz": 2.0, "tol": 0.1, "single": False,
-           "macro": "with", "herd": 3.0, "buf": 0.1, "minRR": 1.0, "slip": 0.3, "swingKeep": 8, "majorLife": 1500,
+           "macro": "probe", "herd": 3.0, "buf": 0.1, "minRR": 2.0, "slip": 0.3, "swingKeep": 8, "majorLife": 1500,
            "sdMove": 2.5, "sdMax": 1.2, "sdLife": 600, "rzMax": 0.6, "rzErr": 1.1, "rzLife": 800, "noRzSwing": True,
            "maxHold": 240, "families": "swing,darvas,sd,rz,ema", "tfs": "W1,D1,H4,H1", "work": "H1", "structTf": "H4",
-           "veto": True, "tgtHigher": True, "fib": True, "fibLife": 400, "trend": True, "tlLife": 600, "tlSteep": 0.25, "probe": 0.5, "zzMacro": 5.0, "far": 8.0}
+           "veto": True, "tgtHigher": True, "fib": True, "fibLife": 400, "trend": True, "tlLife": 600, "tlSteep": 0.25, "probe": 0.5, "stopMode": "setup", "acct": 10000.0, "riskPct": 1.0, "zzMacro": 5.0, "far": 8.0}
 
 
 def pip(pair):
     return 0.01 if pair.endswith("JPY") else 0.0001
+
+
+def pip_value(pair, rate):
+    """USD per pip for one standard lot (100,000 of the base): quote USD -> pip x 100,000 ($10); base USD -> pip / rate x
+    100,000 (USDJPY at 136.06: $7.35); crosses: approximated as quote-currency value / rate (no cross rate fetched)."""
+    p_ = pip(pair)
+    if pair.endswith("USD"):
+        return p_ * 100000
+    return p_ / rate * 100000 if rate else None
+
+
+def lots(pair, rate, stop_pips, acct, risk_pct):
+    """Position size (standard lots) = money at risk / stop pips / USD per pip per lot (the hard stop's distance)."""
+    pv = pip_value(pair, rate)
+    if not pv or stop_pips <= 0:
+        return None
+    return round(acct * risk_pct / 100 / stop_pips / pv, 2)
 
 
 # ---------------------------------------------------------------- data
@@ -1080,9 +1100,13 @@ def run_pair(pair, h1, P, m15=None, prog=lambda m: None, short_from=None):
             S = T_[struct_tf]
             ks = (S.nxt - 1) if struct_tf != work else i
             st = S.st[ks] if 0 <= ks < len(S.st) else "mixed"
-            if P["macro"] == "with" and st != ("bull" if d > 0 else "bear"):
-                no(f"{struct_tf} structure is {st}", setup=sj)
-                continue
+            probe_why = []
+            if st != ("bull" if d > 0 else "bear"):
+                if P["macro"] == "with":
+                    no(f"{struct_tf} structure is {st}", setup=sj)
+                    continue
+                if P["macro"] == "probe":                  # against / weak structure -> a probe trade
+                    probe_why.append(f"{struct_tf} structure {st}")
             if max(b[j][2] - b[j][3] for j in range(i - 2, i + 1)) > P["herd"] * a:
                 no("herd candle in the last 3", setup=sj)
                 continue
@@ -1090,6 +1114,23 @@ def run_pair(pair, h1, P, m15=None, prog=lambda m: None, short_from=None):
             highs = [x["hi"] for x in setup if x["tf"] == work] + [h_]
             stop = (min(lows) - P["buf"] * a) if d > 0 else (max(highs) + P["buf"] * a)
             entry = b[i + 1][1]
+            # dynamic stop, past the trade's tipping point (`stopMode`): setup = past the setup break; structure = past the
+            # last swing of the working timeframe on the stop side; level = the setup stop, but a significant level just
+            # beyond it (within 1 ATR) that may attract price is taken inside the stop
+            if P["stopMode"] == "structure":
+                sw = [p_ for p_ in W_.L.piv[:bisect.bisect_left(W_.L.pc, i + 1)] if p_["t"] == ("L" if d > 0 else "H")][-1:]
+                if sw and (sw[0]["px"] - stop) * d < 0:
+                    stop = sw[0]["px"] - d * P["buf"] * a
+            elif P["stopMode"] == "soft":
+                # soft stop: exit at the close once a candle closes through the setup level; the hard stop (the risk, R)
+                # sits past the last swing of the working timeframe so price can fluctuate around the level
+                sw = [p_ for p_ in W_.L.piv[:bisect.bisect_left(W_.L.pc, i + 1)] if p_["t"] == ("L" if d > 0 else "H")][-1:]
+                if sw and (sw[0]["px"] - stop) * d < 0:
+                    stop = sw[0]["px"] - d * P["buf"] * a
+            elif P["stopMode"] == "level":
+                beyond = [(L["lo"] if d > 0 else L["hi"]) for L in lv if 0 < (stop - (L["lo"] if d > 0 else L["hi"])) * d <= a]
+                if beyond:
+                    stop = (min(beyond) - P["buf"] * a) if d > 0 else (max(beyond) + P["buf"] * a)
             risk = (entry - stop) * d
             if risk <= 0.2 * a:
                 no("stop too close (< 0.2 ATR)", setup=sj, stop=stop, entry=entry)
@@ -1103,10 +1144,24 @@ def run_pair(pair, h1, P, m15=None, prog=lambda m: None, short_from=None):
                 no("no target" if tgt is None else f"reward {((tgt - entry) * d / risk):.2f} R < {P['minRR']}", setup=sj, stop=stop, entry=entry, tgt=tgt)
                 continue
             harm = sorted({x["tf"] for x in live_h if x["d"] == d}, key=TF_ORDER.index)
-            best = {"d": d, "setup": setup, "stop": stop, "entry": entry, "risk": risk, "tgt": tgt, "st": st, "harm": harm, "tgt_tf": tgt_tf}
+            if any(x["L"]["fam"] == "trend" and "unconfirmed" in x["L"]["name"] for x in setup):
+                probe_why.append("unconfirmed trend line")
+            # a major level just against the entry (a higher-timeframe level or an unbroken significant swing within 1 ATR
+            # on the stop side) may drag price to it before the reversal -> a probe trade
+            own = {id(x["L"]) for x in setup}
+            def major_(L):
+                nm = L.get("name", "")
+                return ("unbroken" in nm or "baseline" in nm
+                        or (L.get("tf") in ("W1", "D1") and L["fam"] in ("swing", "rz", "darvas", "sd")))
+            near = [L for L in tl if id(L) not in own and major_(L) and 0 < (entry - (L["hi"] if d > 0 else L["lo"])) * d <= a]
+            if near:
+                probe_why.append(f"major level near the entry ({near[0].get('tf', '')} {near[0]['name']})")
+            best = {"d": d, "setup": setup, "stop": stop, "entry": entry, "risk": risk, "tgt": tgt, "st": st, "harm": harm, "tgt_tf": tgt_tf,
+                    "probe": probe_why,
+                    "soft": (min(x["L"]["lo"] for x in setup) if d > 0 else max(x["L"]["hi"] for x in setup)) if P["stopMode"] == "soft" else None}
             if tr is not None:
                 tr["dec"].append({"side": side, "why": "TAKEN", "setup": sj, "stop": stop, "entry": entry, "tgt": tgt, "st": f"{struct_tf} {st}",
-                                  "harm": harm, "tgtTf": tgt_tf})
+                                  "harm": harm, "tgtTf": tgt_tf, "probe": probe_why})
             break
         pend += mine_now
         if best:
@@ -1119,8 +1174,12 @@ def run_pair(pair, h1, P, m15=None, prog=lambda m: None, short_from=None):
                    "harm": len(best["harm"]), "harmTfs": ",".join(best["harm"]), "tgtTf": best["tgt_tf"],
                    "edge": all(x["edge"] for x in setup), "st": best["st"], "levels": [f"{x['tf']} {x['L']['name']}" for x in setup],
                    "mode": P.get("_mode", "fixed"), "scaled": 0.0, "work": work,
-                   # an unconfirmed trend line in the setup -> a probe trade (reduced size), single or double
-                   "size": P["probe"] if any(x["L"]["fam"] == "trend" and "unconfirmed" in x["L"]["name"] for x in setup) else 1.0}
+                   # probe trade (reduced size): an unconfirmed trend line, against / weak structure, a major level near the entry
+                   "size": P["probe"] if best["probe"] else 1.0, "probeWhy": best["probe"], "soft": best["soft"]}
+            # position size for `acct` at `riskPct` (x the probe size), on the hard stop's distance in pips
+            sp = best["risk"] / pp
+            pos["pips"] = round(sp, 1)
+            pos["lots"] = lots(pair, best["entry"], sp, P["acct"], P["riskPct"] * pos["size"])
     if pos:
         r = (b[-1][4] - pos["entry"]) * pos["d"] / pos["risk"]
         trades.append(_close(pos, b, len(b) - 1, b[-1][4], "open", r))
@@ -1161,7 +1220,8 @@ def _close(pos, b, i, px, why, r=None):
             "exit": datetime.fromtimestamp(b[i][0], timezone.utc).strftime("%Y-%m-%d %H:%M"), "px": round(pos["entry"], 5), "xp": round(px, 5),
             "stop": round(pos["stop0"], 5), "tgt": round(pos["tgt0"], 5), "R": round(r_total, 3), "why": why, "bars": i - pos["i"],
             "fams": pos["fams"], "types": pos["types"], "legs": pos["legs"], "harm": pos["harm"], "harmTfs": pos["harmTfs"], "tgtTf": pos["tgtTf"],
-            "edge": pos["edge"], "st": pos["st"], "levels": pos["levels"], "work": pos["work"], "probe": pos.get("size", 1.0) < 1}
+            "edge": pos["edge"], "st": pos["st"], "levels": pos["levels"], "work": pos["work"], "probe": pos.get("size", 1.0) < 1,
+            "probeWhy": pos.get("probeWhy", []), "pips": pos.get("pips"), "lots": pos.get("lots")}
 
 
 def _manage(pos, b, i, lv, conf, L1, tol, P, max_hold):
@@ -1172,6 +1232,8 @@ def _manage(pos, b, i, lv, conf, L1, tol, P, max_hold):
     if (d > 0 and l <= pos["stop"]) or (d < 0 and h >= pos["stop"]):          # stop first (conservative)
         px = min(o, pos["stop"]) if d > 0 else max(o, pos["stop"])
         return _close(pos, b, i, px, "stop")
+    if pos.get("soft") is not None and i > pos["i"] and (c - pos["soft"]) * d < -tol:
+        return _close(pos, b, i, c, "soft stop (closed through the setup level)")
     if pos["mode"] == "fixed":
         if (d > 0 and h >= pos["tgt"]) or (d < 0 and l <= pos["tgt"]):
             return _close(pos, b, i, pos["tgt"], "target")
@@ -1217,8 +1279,43 @@ def stats(ts):
     pos_, neg = sum(r for r in R if r > 0), -sum(r for r in R if r < 0)
     m = sum(R) / len(R)
     sd = math.sqrt(sum((r - m) ** 2 for r in R) / (len(R) - 1)) if len(R) > 1 else 0
+    # drawdown as % of the account at 1 % risk a full trade, compounded (peak to trough; the method's line: 10 %, 15 % at
+    # tricky times), the longest losing streak and how likely a streak that long is over this many trades
+    bal = pkb = 1.0
+    ddp = 0.0
+    run = streak = 0
+    for r in R:
+        bal *= 1 + 0.01 * r
+        pkb = max(pkb, bal)
+        ddp = max(ddp, (pkb - bal) / pkb)
+        run = run + 1 if r < 0 else 0
+        streak = max(streak, run)
+    q = sum(1 for r in R if r < 0) / len(R)
     return {"n": len(R), "win": round(sum(1 for r in R if r > 0) / len(R), 3), "avgR": round(m, 3), "sumR": round(sum(R), 1),
-            "pf": round(pos_ / neg, 2) if neg else None, "ddR": round(dd, 1), "t": round(m / sd * math.sqrt(len(R)), 2) if sd else None}
+            "pf": round(pos_ / neg, 2) if neg else None, "ddR": round(dd, 1), "t": round(m / sd * math.sqrt(len(R)), 2) if sd else None,
+            "ddPct": round(ddp * 100, 1), "streak": streak, "streakP": round(_streak_p(len(R), streak, q), 3) if streak else None,
+            "probes": sum(1 for t in ts if t.get("probe"))}
+
+
+def _streak_p(n, k, q):
+    """P(at least one run of k losses in n trades, each lost with probability q)."""
+    if k <= 0:
+        return 1.0
+    st = [0.0] * k                                          # st[j]: no run of k yet, current run j
+    st[0] = 1.0
+    hit = 0.0
+    for _ in range(n):
+        nx = [0.0] * k
+        for j, v in enumerate(st):
+            if not v:
+                continue
+            nx[0] += v * (1 - q)
+            if j + 1 == k:
+                hit += v * q
+            else:
+                nx[j + 1] += v * q
+        st = nx
+    return hit
 
 
 def group(ts, key):
@@ -1236,7 +1333,8 @@ def summarize(ts, split):
             "legs": group(closed, lambda t: t.get("legs", "")),
             "harm": group(closed, lambda t: f"{t.get('harm', 0)} higher timeframe(s) the same way" + (f" ({t['harmTfs']})" if t.get("harmTfs") else "")),
             "tgtTf": group(closed, lambda t: f"target on {t.get('tgtTf') or '?'}"),
-            "edge": group(closed, lambda t: "at the edge" if t["edge"] else "inside a zone")}
+            "edge": group(closed, lambda t: "at the edge" if t["edge"] else "inside a zone"),
+            "probe": group(closed, lambda t: "probe: " + ", ".join(w.split(" (")[0] for w in t.get("probeWhy", [])) if t.get("probe") else "full size")}
 
 
 # ---------------------------------------------------------------- job + API
@@ -1259,8 +1357,10 @@ def clean(cfg):
     if not pairs or any(len(x) != 6 or not x.isalpha() for x in pairs):
         raise BadRequest("Pairs: comma-separated, e.g. EURUSD,GBPUSD.")
     P["pairs"] = ",".join(pairs)
-    if P["macro"] not in ("with", "any"):
-        P["macro"] = "with"
+    if P["stopMode"] not in ("setup", "structure", "level", "soft"):
+        P["stopMode"] = "setup"
+    if P["macro"] not in ("with", "any", "probe"):
+        P["macro"] = "probe"
     tfs, work, higher = ladder(P)
     P["tfs"], P["work"] = ",".join(tfs), work
     if P["structTf"] not in higher + [work]:
