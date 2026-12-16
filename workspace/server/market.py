@@ -418,6 +418,24 @@ class AlpacaMarket(Market):
     def bars(self, sym, tf, limit=1500, before=None, feed=None, rth=False):
         """feed='sip' (research): every exchange, complete pre / post market; on the free plan SIP stops 15 minutes ago."""
         n, unit = parse_tf(tf)
+        if feed is None and self.feed == "iex" and not is_crypto(sym):
+            # history from SIP (every exchange, so the volume is the real consolidated volume — IEX alone is ~2-3 % of
+            # it: NVDA showed ~6M a day instead of ~200M); the free plan's SIP stops 15 minutes ago, so the last minutes
+            # come from IEX (prices), and Schwab, when connected, replaces the recent bars anyway
+            try:
+                old, more = self.bars(sym, tf, limit, min(before or 1e18, int(time.time()) - 16 * 60), feed="sip", rth=rth)
+            except Exception:
+                old, more = None, False
+            if old is not None:
+                if before and before <= int(time.time()) - 16 * 60:
+                    return old, more
+                sec_ = n * UNIT_SEC[unit]
+                recent, _ = self.bars(sym, tf, max(4, int(20 * 60 / sec_) + 2) if sec_ < 86400 else 2, before, feed="iex", rth=rth)
+                last = old[-1][0] if old else 0
+                if unit in ("D", "W", "M") and recent and old and recent[-1][0] == last:
+                    o = old[-1]; r = recent[-1]; o[2] = max(o[2], r[2]); o[3] = min(o[3], r[3]); o[4] = r[4]   # keep SIP's volume
+                    recent = []
+                return (old + [b for b in recent if b[0] > last])[-limit:], more
         tfa, agg = self._plan(n, unit)
         feed = feed if feed in ("iex", "sip") else self.feed
         if feed == "sip" and not before:
