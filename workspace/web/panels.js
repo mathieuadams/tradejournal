@@ -20,7 +20,24 @@ export function initPanels() {
   W.on('quote', q => { if (current === 'watchlist') updateWlRow(q.s, q.prev); if (current === 'order' && q.s === W.tab().symbol) updateOrderPrice(); });
   W.on('quotes', () => { if (current === 'watchlist') refreshWatchlist($('#sidebody')); });
   W.on('watchlist', () => { if (current === 'watchlist') renderWatchlist($('#sidebody')); });
-  W.on('tab', () => { if (current === 'order' || current === 'tree' || current === 'watchlist') RENDER[current]($('#sidebody')); });
+  W.on('tab', () => {
+    if (current === 'watchlist' && $('#wlList')) {    // the selected row only: no rebuild, the list keeps its scroll
+      const sym = W.tab().symbol; wlSel = sym; $$('#wlList .wl-row').forEach(r => r.classList.toggle('on', r.dataset.s === sym));
+      const on = $('#wlList .wl-row.on'); if (on) on.scrollIntoView({ block: 'nearest' }); renderDetail(); return;
+    }
+    if (current === 'order' || current === 'tree' || current === 'watchlist') RENDER[current]($('#sidebody'));
+  });
+  // ↑ / ↓ move through the watchlist after clicking in it (until you click somewhere else)
+  document.addEventListener('pointerdown', e => { wlKeys = !!e.target.closest('#wlList'); }, true);
+  document.addEventListener('keydown', e => {
+    if (!wlKeys || current !== 'watchlist' || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
+    const rows = $$('#wlList .wl-row'); if (!rows.length) return;
+    const i = rows.findIndex(r => r.dataset.s === (wlSel || W.tab().symbol)), j = Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1))));
+    e.preventDefault(); e.stopPropagation();
+    if (j === i) return;
+    wlSel = rows[j].dataset.s; rows.forEach(x => x.classList.toggle('on', x === rows[j])); W.setSymbol(wlSel); rows[j].scrollIntoView({ block: 'nearest' });
+  }, true);
   W.on('indicators', () => { if (current === 'tree') renderTree($('#sidebody')); });
   W.on('drawings', () => { if (current === 'tree') renderTree($('#sidebody')); });
   W.on('qty', () => { if (current === 'order') { const q = $('#opQty'); if (q) { q.value = W.state.qty; updateOrderButton(); } } });
@@ -43,7 +60,9 @@ W.currentSide = () => current;
 
 // ------------------------------------------------------------------------------------------------ watchlist
 let wlSel = null;
+let wlKeys = false;
 function renderWatchlist(el) {
+  const keepTop = $('#wlList') ? $('#wlList').scrollTop : 0;
   el.innerHTML = '';
   el.appendChild(h(`<div class="ph"><h3>Watchlist</h3><span class="grow"></span><button class="icon-btn" data-a="add" title="Add symbol">＋</button><button class="icon-btn x" data-a="close" title="Close">✕</button></div>`));
   const so = W.state.wlSort || {}, ar = k => so.k === k ? (so.dir > 0 ? ' ▲' : ' ▼') : '';
@@ -63,6 +82,7 @@ function renderWatchlist(el) {
   el.appendChild(head);
   const list = h('<div id="wlList" style="flex:1;overflow:auto"></div>'); el.appendChild(list);
   for (const s of wlOrder()) list.appendChild(wlRow(s));
+  list.scrollTop = keepTop;
   const det = h('<div class="detail" id="wlDetail"></div>'); el.appendChild(det); renderDetail();
   el.querySelector('[data-a=add]').onclick = () => openSymbolSearch('', { onPick: sym => { if (!W.state.watchlist.includes(sym)) { W.state.watchlist.push(sym); W.save(); W.resubscribe(); W.refreshQuotes(); renderWatchlist(el); } } });
   el.querySelector('[data-a=close]').onclick = () => openSide('watchlist');
@@ -95,7 +115,7 @@ function wlRow(s) {
     <span class="num pc ${chp >= 0 ? 'up' : 'dn'}">${chp != null ? pct(chp) : ''}</span>${sdCell(s)}<button class="del" title="Remove">✕</button></div>`);
   r.onclick = e => {
     if (e.target.closest('.del')) { e.stopPropagation(); W.state.watchlist = W.state.watchlist.filter(x => x !== s); W.save(); r.remove(); W.resubscribe(); return; }
-    wlSel = s; W.setSymbol(s); renderDetail();
+    wlSel = s; $$('#wlList .wl-row').forEach(x => x.classList.toggle('on', x === r)); W.setSymbol(s); renderDetail();
   };
   return r;
 }
