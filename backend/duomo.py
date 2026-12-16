@@ -522,7 +522,7 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
     Unconfirmed with 2 anchors; confirmed at the 3rd anchor: a later wave turning at the line, or a setup completion there
     (a touch, then price 1 ATR away before closing through).
     Anchors: the pivot candle's wick, or the most extreme body end among the candles around the pivot (±2). A line that is
-    practically flat over its anchors (≤ 0.3 ATR apart) is left to the horizontal tools. Breaks: 2 closes in a row through
+    practically flat over its anchors (within the touch tolerance, 0.15 ATR) is left to the horizontal tools. Breaks: 2 closes in a row through
     flip it; crossed again with no reaction from the flipped side -> it ends (no reference left). (it works from the other side; a baseline is downgraded to standard): a
     broken line stays significant while its touches keep giving the reaction expected. Ends after 2 touches in a row
     without a reaction, or `tlLife` candles without a new anchor (a micro: `tlLife` / 4)."""
@@ -572,7 +572,7 @@ def trend_lines(b, A, P, piv_std, piv_macro, piv_micro):
                         continue
                     s_ = (v2 - v1) / (i2_ - i1_)
                     # a line that is practically flat over its anchors is a horizontal level (the swing tool), not a trend line
-                    if abs(v2 - v1) <= 0.3 * (Aa[i2_] or 1e-9):
+                    if abs(v2 - v1) <= 1.5 * At[i2_]:
                         continue
                     body, ext = (bb, lo) if d > 0 else (bt, hi)
                     bad = False
