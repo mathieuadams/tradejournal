@@ -534,29 +534,54 @@ export class Chart {
     };
     // trend lines: baseline thick, standard, micro thin; dashed while unconfirmed (2 anchors), solid once confirmed; after
     // a break they carry on from the other side (lighter); only those in force at the right edge unless "over time"
-    const tlines = (list, faint) => {
-      if (!o.fam.trend) return;
+    // trend lines (Duomo): from the timeframes picked (none picked: this one and the higher ones; a lower one, e.g. 15m on the
+    // 1h, when picked), only those in force at the right edge (or "over time"), not expired (candles of their own timeframe
+    // since the last touch), the strongest N. Baseline thick, standard, micro thin; dashed until confirmed; lighter after a
+    // break (it works from the other side); other timeframes tagged at the right end
+    const TFS = { M15: 900, H1: 3600, H4: 14400, D1: 86400, W1: 604800 }, RANK = { M15: 0, H1: 1, H4: 2, D1: 3, W1: 4 };
+    if (o.fam.trend && v.tlBy) {
       const iR = Math.min(n - 1, Math.max(0, Math.floor(this.view.b))), tR = D[iR] ? Math.min(D[iR].t, cut - 1) : 0;
-      for (const L of list) {
+      const srcs = (o.tlSrc && o.tlSrc.length) ? o.tlSrc : [v.tf];   // none picked: this chart's own timeframe
+      const strength = (L, tf) => {                        // as the engine's tl_strength, with what was known at the right edge
+        const an = (L.anchors || []).map((a_, k) => [a_[0], (L.rev || [])[k] || 0]).filter(([t]) => t < tR);
+        const rv = an.map(x => x[1]), big = rv.length ? (rv.reduce((a_, b_) => a_ + b_, 0) + rv.slice(-2).reduce((a_, b_) => a_ + b_, 0)) / (rv.length + rv.slice(-2).length) : 0;
+        return ({ baseline: 3, standard: 2, micro: 1 })[L.typ] + Math.min(big, 10) / 5 + Math.min(an.length - 2, 3) * 0.5 - 0.5 * (L.fails || 0)
+          + (L.conf != null && L.conf <= tR ? 0.5 : 0) + Math.min((tR - L.t1) / (200 * TFS[tf]), 1) + RANK[tf] * 0.3;
+      };
+      let cand = [];
+      for (const tf of srcs) for (const L of v.tlBy[tf] || []) {
         if (L.typ === 'micro' && !o.tlMicro) continue;
-        if (L.t1 >= cut) continue;
-        if (!o.tlAll && !(L.born <= tR && L.t2 >= tR)) continue;
-        const tEnd = Math.min(L.t2, cut), f = (L.p2 - L.p1) / ((L.t2 - L.t1) || 1), yAt = t => P(L.p1 + f * (t - L.t1));
+        if (L.t1 >= cut || L.born > tR) continue;
+        if (!o.tlAll && L.t2 < tR) continue;
+        const lastA = Math.max(L.born, ...(L.anchors || []).map(a_ => a_[0]).filter(t => t <= tR));
+        if (o.tlExp && (tR - lastA) / TFS[tf] > o.tlExp) continue;
+        // only lines that are on the screen at the right edge compete for the N slots
+        const yR = P(L.p1 + (L.p2 - L.p1) / ((L.t2 - L.t1) || 1) * (Math.min(tR, L.t2) - L.t1));
+        if (!o.tlAll && (yR < pane.y || yR > pane.y + pane.h)) continue;
+        cand.push([strength(L, tf), tf, L]);
+      }
+      cand.sort((x, y) => y[0] - x[0]);
+      if (!o.tlAll && (o.tlN ?? 3)) {                     // the strongest N of each timeframe shown
+        const cnt = {}; cand = cand.filter(([, tf]) => (cnt[tf] = (cnt[tf] || 0) + 1) <= (o.tlN ?? 3));
+      }
+      for (const [, tf, L] of cand) {
+        const other = tf !== v.tf, tEnd = Math.min(L.t2, cut), f = (L.p2 - L.p1) / ((L.t2 - L.t1) || 1), yAt = t => P(L.p1 + f * (t - L.t1));
         const seg = (ta, tb, conf, flip) => {
           const x0 = X(ta), x1 = X(tb); if (x1 < 0 || x0 > W) return;
-          g.strokeStyle = '#00bcd4' + (faint ? '77' : flip ? 'aa' : ''); g.lineWidth = L.typ === 'baseline' ? 2.5 : L.typ === 'standard' ? 1.5 : 1;
+          g.strokeStyle = (RANK[tf] > RANK[v.tf] ? '#26c6da' : RANK[tf] < RANK[v.tf] ? '#4dd0e1' : '#00bcd4') + (flip ? '99' : other ? 'cc' : '');
+          g.lineWidth = (L.typ === 'baseline' ? 2.5 : L.typ === 'standard' ? 1.6 : 1) * (RANK[tf] < RANK[v.tf] ? 0.7 : 1);
           g.setLineDash(conf ? [] : [6, 4]); g.beginPath(); g.moveTo(x0, yAt(ta)); g.lineTo(x1, yAt(tb)); g.stroke(); g.setLineDash([]);
         };
         const tc = L.conf != null ? L.conf : Infinity, td = L.down != null ? L.down : Infinity;
-        const cuts = [L.t1, Math.min(tc, tEnd), Math.min(td, tEnd), tEnd].sort((a, b) => a - b);
+        const cuts = [L.t1, Math.min(tc, tEnd), Math.min(td, tEnd), tEnd].sort((a_, b_) => a_ - b_);
         for (let k = 0; k + 1 < cuts.length; k++) if (cuts[k + 1] > cuts[k]) seg(cuts[k], cuts[k + 1], cuts[k] >= tc, cuts[k] >= td);
         g.fillStyle = '#00bcd4';
-        for (const [t, p] of L.anchors || []) { if (t >= cut) continue; const x = X(t); if (x < 0 || x > W) continue; g.beginPath(); g.arc(x + bw / 2, P(p), 2.5, 0, 6.3); g.fill(); }
-        if (o.labels) { const xe = Math.min(X(tEnd), W) - 3; g.textAlign = 'right'; g.fillText(`${L.tf} ${L.typ}${L.conf != null && L.conf <= tR ? '' : ' (unconfirmed)'} · ${L.na} anchors · reversals ${(L.rev || []).join('/')} ATR`, xe, yAt(tEnd) - 8); }
+        if (!other) for (const [t, p] of L.anchors || []) { if (t >= cut) continue; const x = X(t); if (x < 0 || x > W) continue; g.beginPath(); g.arc(x + bw / 2, P(p), 2.5, 0, 6.3); g.fill(); }
+        const xe = Math.min(X(tEnd), W) - 3; g.textAlign = 'right'; g.font = '600 10px Inter, sans-serif';
+        if (o.labels) g.fillText(`${tf} ${L.typ}${L.conf != null && L.conf <= tR ? '' : ' (unconfirmed)'} · ${L.na} anchors · reversals ${(L.rev || []).join('/')} ATR`, xe, yAt(tEnd) - 8);
+        else if (other) g.fillText(tf, xe, yAt(tEnd) - 5);
       }
-    };
-    if (o.higher) tlines(v.tlExtra || [], true);
-    tlines(v.tl || [], false);
+    }
     if (o.higher) for (const L of pick(v.extra || [])) levels(L, true);             // higher-timeframe levels, faint (reference only)
     for (const L of pick(v.levels)) levels(L, false);
     if (o.fam.ema && v.ema && v.ema.length) {

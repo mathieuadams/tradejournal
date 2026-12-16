@@ -30,7 +30,8 @@ export function viewFor(d, tf) {
   const hi = ORDER.slice(0, ORDER.indexOf(tf));
   const gap = ORDER.indexOf(d.work) - ORDER.indexOf(tf);                 // trades on the entry chart and the one above only
   return { tf, work: d.work, levels: x.levels, pivots: x.pivots, struct: x.struct, ema: x.ema, events: d.events.filter(e => e.tf === tf), trades: gap <= 1 ? d.trades : [],
-    extra: hi.flatMap(k => (d.tfs[k] || {}).levels || []), tl: x.tl || [], tlExtra: hi.flatMap(k => (d.tfs[k] || {}).tl || []) };
+    extra: hi.flatMap(k => (d.tfs[k] || {}).levels || []), tl: x.tl || [], tlExtra: hi.flatMap(k => (d.tfs[k] || {}).tl || []),
+    tlBy: Object.fromEntries(ORDER.filter(k => d.tfs[k]).map(k => [k, d.tfs[k].tl || []])) };
 }
 
 // The engine over [from, to] (dates), for the ladder `tfs` with entries on `work`.
@@ -86,10 +87,16 @@ export function renderChips() {
   const el = document.getElementById('dChips'); if (!el) return;
   const o = O(), get = k => k.startsWith('fam.') ? o.fam[k.slice(4)] : o[k];
   el.innerHTML = `<span class="dim">Show</span>${CHIPS.map(([k, lab, c]) => `<button class="dchip${get(k) ? ' on' : ''}" data-chip="${k}"><i style="background:${c}"></i>${lab}</button>`).join('')}
-    <span class="dsep"></span><span class="dim">Levels</span>${[[3, '3 each side'], [6, '6 each side'], [0, 'all']].map(([n, lab]) => `<button class="dchip${(o.near ?? 3) === n ? ' on' : ''}" data-near="${n}">${lab}</button>`).join('')}`;
+    <span class="dsep"></span><span class="dim">Levels</span>${[[3, '3 each side'], [6, '6 each side'], [0, 'all']].map(([n, lab]) => `<button class="dchip${(o.near ?? 3) === n ? ' on' : ''}" data-near="${n}">${lab}</button>`).join('')}
+    ${o.fam.trend ? `<span class="dsep"></span><span class="dim">Trend lines</span>${[[1, '1'], [3, '3'], [5, '5'], [0, 'all']].map(([n, lab]) => `<button class="dchip${(o.tlN ?? 3) === n ? ' on' : ''}" data-tln="${n}" title="The strongest lines of each timeframe, in force at the right edge and on screen">${lab}</button>`).join('')}
+      <span class="dim">from</span>${ORDER.slice().map(k => `<button class="dchip${(o.tlSrc || []).includes(k) ? ' on' : ''}" data-tlsrc="${k}" title="Show this timeframe's trend lines on every chart (none picked: each chart shows its own)">${k}</button>`).join('')}
+      <span class="dim">expire after</span>${[[50, '50'], [150, '150'], [400, '400'], [0, 'never']].map(([n, lab]) => `<button class="dchip${(o.tlExp ?? 0) === n ? ' on' : ''}" data-tlexp="${n}" title="Candles of the line's own timeframe since its last touch">${lab}${n ? ' candles' : ''}</button>`).join('')}` : ''}`;
   el.onclick = e => {
-    const b = e.target.closest('[data-chip],[data-near]'); if (!b) return;
-    if (b.dataset.near != null) o.near = +b.dataset.near;
+    const b = e.target.closest('[data-chip],[data-near],[data-tln],[data-tlsrc],[data-tlexp]'); if (!b) return;
+    if (b.dataset.tln != null) o.tlN = +b.dataset.tln;
+    else if (b.dataset.tlexp != null) o.tlExp = +b.dataset.tlexp;
+    else if (b.dataset.tlsrc != null) { const k = b.dataset.tlsrc, a = new Set(o.tlSrc || []); a.has(k) ? a.delete(k) : a.add(k); o.tlSrc = [...a]; }
+    else if (b.dataset.near != null) o.near = +b.dataset.near;
     else { const k = b.dataset.chip; if (k.startsWith('fam.')) o.fam[k.slice(4)] = !o.fam[k.slice(4)]; else o[k] = !o[k]; }
     W.save(); renderChips(); push();
   };
