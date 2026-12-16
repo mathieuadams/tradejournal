@@ -605,3 +605,12 @@ i.k-exp { border-color: #2962ff !important; } i.k-mid { border-top: 2px dashed #
 .an-legtbl .tag { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: #f5a62333; color: #f5a623; }
 .an-legtbl .tag.wi { background: #2962ff33; color: #5b8cff; }
 .an-qty { width: 54px; background: transparent; border: 1px solid var(--line, #2a2e39); color: inherit; border-radius: 4px; padding: 2px 4px; text-align: right; }
+
+.an-act { white-space: nowrap; } .an-act .btn { margin-left: 4px; }
+.an-ticket { min-width: 480px; }
+.an-seg { display: flex; margin: 6px 0; } .an-seg button { flex: 1; }
+.an-seg button.on.buy { background: #089981; color: #fff; } .an-seg button.on.sell { background: #f23645; color: #fff; }
+.an-tk-row { display: flex; gap: 10px; } .an-tk-row .field { flex: 1; }
+.an-tk-row a { color: #5b8cff; cursor: pointer; margin-left: 6px; font-size: 11px; }
+.an-tk-sum { margin-top: 6px; font-size: 13px; }
+.an-legtbl tr.off td { opacity: 0.45; } .an-legtbl th.l, .an-legtbl td.l { text-align: left; }

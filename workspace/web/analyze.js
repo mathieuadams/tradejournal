@@ -7,7 +7,7 @@
 //   its time value at the short leg's expiry;
 // - max profit / max loss in the range, break-evens, the probability of profit (lognormal, the at-the-money IV), the
 //   position's delta / gamma / theta / vega; a crosshair readout.
-import { esc, api, money, toast } from './util.js';
+import { esc, api, money, toast, h, modal, closeModal } from './util.js';
 
 const qs = new URLSearchParams(location.search);
 const ST = (() => { try { return JSON.parse(localStorage.getItem('an-state') || '{}'); } catch { return {}; } })();
@@ -52,10 +52,18 @@ async function loadAccounts() {
   } catch (e) { A.accounts = []; }
   $('anAcct').innerHTML = A.accounts.length ? A.accounts.map(a => `<option value="${esc(a.id)}" ${a.id === A.acct ? 'selected' : ''}>Schwab ${esc(a.label)}</option>`).join('') : '<option value="">No broker account — what-if only</option>';
 }
+// the fills counted in the trade: the same selection as the Workspace's Trade campaign panel (shared in its saved state)
+const incKey = () => `${A.acct}|${A.sym}`;
+function wsState() { try { return JSON.parse(localStorage.getItem('ws-state') || '{}') || {}; } catch { return {}; } }
+function savedInc() { return ((wsState().camp) || {})[incKey()] || (ST.inc || {})[incKey()] || null; }
+function saveInc(v) {
+  ST.inc = ST.inc || {}; if (v) ST.inc[incKey()] = v; else delete ST.inc[incKey()]; save();
+  const w = wsState(); w.camp = w.camp || {}; if (v) w.camp[incKey()] = v; else delete w.camp[incKey()];
+  try { localStorage.setItem('ws-state', JSON.stringify(w)); } catch { /* full */ }
+}
 async function loadCampaign() {
-  A.camp = null;
-  if (!A.acct) return;
-  try { A.camp = await api('live/campaign', { account: A.acct, underlying: A.sym, include: null, days: 365 }); }
+  if (!A.acct) { A.camp = null; return; }
+  try { A.camp = await api('live/campaign', { account: A.acct, underlying: A.sym, include: savedInc(), days: 365 }); }
   catch (e) { A.camp = { error: e.message }; }
 }
 async function loadChain(exp, force) {
@@ -285,13 +293,110 @@ function renderLegs() {
       <td>${f2(cost)}</td><td>${q ? `${f2(q.bid)} / ${f2(q.ask)}` : f2(mid)}</td><td>${(iv * 100).toFixed(1)}%</td>
       <td>${(x.d * 100 * l.qty).toFixed(0)}</td><td>${(x.t * 100 * l.qty).toFixed(2)}</td><td>${(x.vg * 100 * l.qty).toFixed(2)}</td>
       <td class="${pl >= 0 ? 'up' : 'dn'}">${pl == null ? '—' : sgnMoney(pl)}</td>
-      <td>${l.held ? '' : `<button class="btn sm" data-rm="${esc(l.id)}" title="Remove">×</button>`}</td></tr>`;
+      <td class="an-act">${l.held ? `<button class="btn sm" data-trade="${esc(l.symbol)}" data-side="${l.qty > 0 ? 'sell' : 'buy'}" data-qty="${Math.abs(l.qty)}" title="Close this leg (order ticket)">Close</button><button class="btn sm" data-trade="${esc(l.symbol)}" data-side="${l.qty > 0 ? 'buy' : 'sell'}" data-qty="1" title="Add to this leg">Add</button>`
+        : `<button class="btn sm primary" data-trade="${esc(l.symbol)}" data-side="${l.qty > 0 ? 'buy' : 'sell'}" data-qty="${Math.abs(l.qty)}" data-wi="${esc(l.id)}" title="Send this leg to Schwab (order ticket)">Send</button><button class="btn sm" data-rm="${esc(l.id)}" title="Remove">×</button>`}</td></tr>`;
   }).join('');
   el.innerHTML = `<div class="tree-sec" style="display:flex;align-items:center;gap:8px">Legs${A.camp && A.camp.error ? ` <span class="dn" style="font-weight:400">· positions: ${esc(A.camp.error)}</span>` : ''}<span class="grow"></span>
       ${Object.values(A.whatIf).some(w => w.und === A.sym) ? '<button class="btn sm" id="anClear">Clear what-if legs</button>' : ''}
       ${r && r.realized ? `<span class="dim" style="font-weight:400">Realized on closed legs: <b class="${r.realized >= 0 ? 'up' : 'dn'}">${sgnMoney(r.realized)}</b></span>` : ''}</div>
-    <table class="tbl an-legtbl"><tr><th></th><th></th><th>Qty</th><th>Contract</th><th>Cost</th><th>Bid / Ask</th><th>IV</th><th>Δ</th><th>Θ/day</th><th>Vega</th><th>P&L open</th><th></th></tr>${rows || '<tr><td colspan="12" class="dim">No legs yet.</td></tr>'}</table>`;
+    <table class="tbl an-legtbl"><tr><th></th><th></th><th>Qty</th><th>Contract</th><th>Cost</th><th>Bid / Ask</th><th>IV</th><th>Δ</th><th>Θ/day</th><th>Vega</th><th>P&L open</th><th></th></tr>${rows || '<tr><td colspan="12" class="dim">No legs yet.</td></tr>'}</table>
+    ${campHtml()}`;
 }
+
+// the trade campaign: every leg (closed ones with what they made) and the fills counted, ticked like the Workspace panel
+const occLabel = s => { const o = occ(s); return o ? `${o.exp.slice(5, 7)}/${o.exp.slice(8)}/${o.exp.slice(2, 4)} ${o.k}${o.cp}` : s; };
+function campHtml() {
+  const d = A.camp; if (!d || d.error || !d.result) return '';
+  const r = d.result, inc = new Set(d.include || []);
+  const sg = v => (v > 0 ? '+' : '') + money(v, 0);
+  return `<div class="tree-sec" style="display:flex;align-items:center;gap:8px;margin-top:14px">Trade campaign · ${esc(A.sym)}<span class="grow"></span>
+      <span class="dim" style="font-weight:400">Put in ${money(r.paid, 0)} · taken out ${money(r.received, 0)} · ${r.riskFree ? `<b class="up">risk-free, ${money(r.lockedIn, 0)} locked in</b>` : `still at risk <b>${money(r.atRisk, 0)}</b>`} · whole trade now <b class="${r.pnl >= 0 ? 'up' : 'dn'}">${sg(r.pnl)}</b></span>
+      <button class="btn sm" id="anDefFills" title="Back to: every fill since the first open leg was bought">Default fills</button></div>
+    <table class="tbl an-legtbl"><tr><th class="l">Leg</th><th>Status</th><th>Qty</th><th>Cash in / out</th><th>Realized</th><th>Mark</th><th>Value</th><th></th></tr>
+    ${r.legs.map(l => `<tr><td class="l mono">${esc(l.asset === 'option' ? occLabel(l.symbol) : l.symbol)}</td><td>${l.status}</td><td class="${l.qty > 0 ? 'up' : l.qty < 0 ? 'dn' : ''}">${l.qty || '—'}</td>
+      <td class="${l.cash >= 0 ? 'up' : 'dn'}">${sg(l.cash)}</td><td class="${l.realized > 0 ? 'up' : l.realized < 0 ? 'dn' : ''}">${l.realized ? sg(l.realized) : '—'}</td><td>${f2(l.mark)}</td><td>${l.qty ? money(l.value, 0) : '—'}</td>
+      <td class="an-act">${l.asset === 'option' ? (l.status === 'open' ? `<button class="btn sm" data-trade="${esc(l.symbol)}" data-side="${l.qty > 0 ? 'sell' : 'buy'}" data-qty="${Math.abs(l.qty)}">Close</button>` : `<button class="btn sm" data-trade="${esc(l.symbol)}" data-side="sell" data-qty="1" title="Open this contract again">Trade</button>`) : ''}</td></tr>`).join('')}</table>
+    <div class="dim" style="margin:8px 0 3px">Fills — tick the ones that belong to this trade (${inc.size} of ${d.fills.length}) · the same selection as the Workspace</div>
+    <table class="tbl an-legtbl"><tr><th class="l">✓</th><th class="l">Date</th><th class="l">Action</th><th class="l">Contract</th><th>Qty</th><th>Price</th><th>Cash</th></tr>
+    ${d.fills.slice().reverse().map(f => { const opt = f.asset === 'option', buy = f.qty > 0, act = opt ? (buy ? (f.effect === 'closing' ? 'BTC' : 'BTO') : (f.effect === 'closing' ? 'STC' : 'STO')) : (buy ? 'BUY' : 'SELL');
+      return `<tr class="${inc.has(f.id) ? '' : 'off'}"><td class="l"><input type="checkbox" data-f="${esc(f.id)}" ${inc.has(f.id) ? 'checked' : ''}></td><td class="l">${esc((f.t || '').slice(0, 10))}</td><td class="l">${act}</td><td class="l mono">${esc(opt ? occLabel(f.symbol) : f.symbol)}</td><td>${Math.abs(f.qty)}</td><td>${f2(f.price)}</td><td class="${f.cash >= 0 ? 'up' : 'dn'}">${sg(f.cash)}</td></tr>`; }).join('')}</table>`;
+}
+
+// ---- the order ticket (Charles Schwab, real money) ----------------------------------------------------------------------
+function heldQty(sym) {
+  const a = A.accounts.find(x => x.id === A.acct), k = String(sym).replace(/\s+/g, '');
+  const p = a && (a.positions || []).find(x => String(x.symbol).replace(/\s+/g, '') === k);
+  return p ? p.qty : 0;
+}
+function ticket(sym, side, qty, wiId) {
+  if (!A.acct) { toast('No Schwab account connected.', 'err'); return; }
+  const o = occ(sym); if (!o) return;
+  const c = A.chains[o.exp];
+  const q0 = () => (A.chains[o.exp] || { by: {} }).by[String(sym).replace(/\s+/g, '')] || {};
+  const T = { side, qty, type: 'LIMIT', dur: 'DAY', price: null };
+  const mid = q => (q.bid > 0 && q.ask > 0) ? (q.bid + q.ask) / 2 : (q.last || 0);
+  T.price = +((side === 'buy' ? q0().ask : q0().bid) || mid(q0()) || 0).toFixed(2);
+  const el = h(`<div class="dialog an-ticket"><div class="ph"><h3>${esc(A.sym)} ${esc(occLabel(sym))}</h3></div><div class="pbody"></div>
+    <div class="foot"><span class="grow"></span><button class="btn ghost" data-a="no">Cancel</button><button class="btn" data-a="send"></button></div></div>`);
+  const body = el.querySelector('.pbody');
+  const paint = () => {
+    const q = q0(), held = heldQty(sym);
+    const ins = T.side === 'buy' ? (held < 0 ? 'BUY_TO_CLOSE' : 'BUY_TO_OPEN') : (held > 0 ? 'SELL_TO_CLOSE' : 'SELL_TO_OPEN');
+    T.ins = ins;
+    const px = T.type === 'MARKET' ? (T.side === 'buy' ? q.ask : q.bid) : T.price;
+    body.innerHTML = `<div class="dim" style="margin-bottom:6px">Bid <b>${f2(q.bid)}</b> · Mid <b>${f2(mid(q))}</b> · Ask <b>${f2(q.ask)}</b> · IV ${q.iv ? (q.iv * 100).toFixed(1) + '%' : '—'} · Δ ${f2(q.delta)}${held ? ` · <b>you hold ${held > 0 ? '+' : ''}${held}</b>` : ''}</div>
+      <div class="seg an-seg">${[['buy', 'Buy'], ['sell', 'Sell']].map(([k, l]) => `<button data-side="${k}" class="${T.side === k ? 'on ' + k : ''}">${l}${T.side === k ? ' · ' + ins.replace(/_/g, ' ').toLowerCase().replace(/^\w+ /, '') : ''}</button>`).join('')}</div>
+      <div class="seg an-seg">${[['LIMIT', 'Limit'], ['MARKET', 'Market']].map(([k, l]) => `<button data-type="${k}" class="${T.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="an-tk-row"><label class="field"><span>Contracts</span><input type="number" min="1" step="1" id="tkQty" value="${T.qty}"></label>
+        ${T.type === 'LIMIT' ? `<label class="field"><span>Limit <a data-px="bid">bid</a> <a data-px="mid">mid</a> <a data-px="ask">ask</a></span><input type="number" step="0.01" id="tkPx" value="${T.price}"></label>` : ''}</div>
+      <div class="seg an-seg">${[['DAY', 'Day'], ['GTC', 'GTC']].map(([k, l]) => `<button data-dur="${k}" class="${T.dur === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="an-tk-sum">${T.side === 'buy' ? 'Cost' : 'Credit'} about <b>${money((px || 0) * T.qty * 100, 0)}</b> · ${esc(ins.replace(/_/g, ' '))} ${T.qty} ${T.type === 'MARKET' ? 'at market' : '@ ' + f2(T.price)} · ${T.dur}</div>
+      <div class="note" style="color:#f23645;margin-top:6px"><b>Charles Schwab · real money.</b> Sent when you press the button.</div>`;
+    const b = el.querySelector('[data-a=send]'); b.className = 'btn ' + (T.side === 'buy' ? 'buy' : 'sell'); b.textContent = `${T.side === 'buy' ? 'Buy' : 'Sell'} ${T.qty} ${T.type === 'MARKET' ? 'at market' : '@ ' + f2(T.price)}`;
+  };
+  el.oninput = e => {
+    if (e.target.id === 'tkQty') { T.qty = Math.max(1, Math.round(+e.target.value || 1)); }
+    if (e.target.id === 'tkPx') { T.price = +e.target.value; }
+    const sum = el.querySelector('.an-tk-sum'); if (sum) { const keep = document.activeElement.id; paint(); const f = keep && el.querySelector('#' + keep); if (f) { f.focus(); const v = f.value; f.value = ''; f.value = v; } }
+  };
+  el.onclick = async e => {
+    const t = e.target.closest('[data-side],[data-type],[data-dur],[data-px],[data-a]'); if (!t) return;
+    if (t.dataset.side) { T.side = t.dataset.side; const q = q0(); T.price = +((T.side === 'buy' ? q.ask : q.bid) || T.price).toFixed(2); }
+    else if (t.dataset.type) T.type = t.dataset.type;
+    else if (t.dataset.dur) T.dur = t.dataset.dur;
+    else if (t.dataset.px) { const q = q0(); T.price = +(t.dataset.px === 'mid' ? mid(q) : q[t.dataset.px] || 0).toFixed(2); }
+    else if (t.dataset.a === 'no') { closeModal(); return; }
+    else if (t.dataset.a === 'send') { await send(sym, T, wiId); return; }
+    paint();
+  };
+  paint(); modal(el);
+}
+async function send(sym, T, wiId) {
+  if (T.type === 'LIMIT' && !(T.price > 0)) { toast('Set a limit price.', 'err'); return; }
+  const a = A.accounts.find(x => x.id === A.acct);
+  const what = `${T.ins.replace(/_/g, ' ')} ${T.qty} ${A.sym} ${occLabel(sym)} ${T.type === 'MARKET' ? 'at market' : 'limit ' + f2(T.price)} · ${T.dur}`;
+  if (!confirm(`REAL MONEY — send to Charles Schwab (${a ? a.label : ''})?\n\n${what}`)) return;
+  try {
+    const r = await api('live/order', { account: A.acct, symbol: sym, asset: 'option', instruction: T.ins, qty: T.qty, type: T.type, price: T.type === 'LIMIT' ? T.price : undefined, duration: T.dur, confirm: 'LIVE' });
+    closeModal(); toast(`Sent to Schwab: ${what}${r.order && r.order.id ? ' · #' + r.order.id : ''}`, 'ok', 5000);
+    if (wiId) { delete A.whatIf[wiId]; ST.whatIf = A.whatIf; save(); }
+    if (r.order && r.order.id) watch(r.order.id, what); else setTimeout(refreshPos, 1500);
+  } catch (e) { toast('Schwab: ' + e.message, 'err', 8000); }
+}
+// order status every second (every 3 s after 30 s, up to 10 min) until it fills, is canceled, rejected or expires
+function watch(id, what) {
+  const t0 = Date.now(); let last = '';
+  const step = async () => {
+    let o = null; try { o = (await api(`live/order?account=${A.acct}&id=${encodeURIComponent(id)}`)).order; } catch { /* again */ }
+    const st = (o && o.status) || '';
+    if (st && st !== last) { last = st; $('anMsg').textContent = `Order #${id}: ${st.toLowerCase()}`; }
+    if (/FILLED/.test(st) && !/PARTIAL/.test(st)) { toast(`Filled: ${what}${o.fillPrice ? ' @ ' + f2(o.fillPrice) : ''}`, 'ok', 8000); refreshPos(); return; }
+    if (/CANCELED|REJECTED|EXPIRED/.test(st)) { toast(`Order ${st.toLowerCase()}: ${what}${o.why ? ' — ' + o.why : ''}`, 'err', 8000); refreshPos(); return; }
+    if (Date.now() - t0 < 600000) setTimeout(step, Date.now() - t0 < 30000 ? 1000 : 3000);
+  };
+  step();
+}
+async function refreshPos() { await loadAccounts(); await loadCampaign(); render(); }
 
 // ---- events -----------------------------------------------------------------------------------------------------------
 function wire() {
@@ -316,10 +421,14 @@ function wire() {
     if (e.target.id === 'anWhole') { A.campWhole = e.target.checked; ST.campWhole = A.campWhole; save(); draw(); }
   };
   $('anLegs').onclick = e => {
+    const tr = e.target.closest('[data-trade]'); if (tr) { ticket(tr.dataset.trade, tr.dataset.side, +tr.dataset.qty || 1, tr.dataset.wi); return; }
+    if (e.target.id === 'anDefFills') { saveInc(null); loadCampaign().then(render); return; }
     const rm = e.target.closest('[data-rm]'); if (rm) { delete A.whatIf[rm.dataset.rm]; ST.whatIf = A.whatIf; save(); render(); return; }
     if (e.target.id === 'anClear') { for (const [k, w] of Object.entries(A.whatIf)) if (w.und === A.sym) delete A.whatIf[k]; ST.whatIf = A.whatIf; save(); render(); }
   };
   $('anLegs').onchange = e => {
+    const fb = e.target.closest('[data-f]');
+    if (fb) { const st_ = new Set(A.camp.include || []); fb.checked ? st_.add(fb.dataset.f) : st_.delete(fb.dataset.f); saveInc([...st_]); loadCampaign().then(render); return; }
     const on = e.target.closest('[data-on]'); if (on) { on.checked ? A.off.delete(on.dataset.on) : A.off.add(on.dataset.on); ST.off = [...A.off]; save(); renderCtl(); draw(); renderLegs(); return; }
     const q = e.target.closest('[data-qty]'); if (q) { const w = A.whatIf[q.dataset.qty]; const v = Math.round(+q.value); if (w && v) { w.qty = v; ST.whatIf = A.whatIf; save(); draw(); renderLegs(); } }
   };
