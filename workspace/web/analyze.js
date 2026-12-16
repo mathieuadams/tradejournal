@@ -328,56 +328,73 @@ function heldQty(sym) {
   const p = a && (a.positions || []).find(x => String(x.symbol).replace(/\s+/g, '') === k);
   return p ? p.qty : 0;
 }
+// the same ticket as the Workspace's option panel (look, order types, bid / mid / ask, Day / GTC, cost, break-even,
+// max loss / gain, Δ exposure, order + Flatten side by side)
+const OT = [['LIMIT', 'Limit'], ['MARKET', 'Market'], ['STOP', 'Stop'], ['STOP_LIMIT', 'Stop limit']];
 function ticket(sym, side, qty, wiId) {
   if (!A.acct) { toast('No Schwab account connected.', 'err'); return; }
   const o = occ(sym); if (!o) return;
-  const c = A.chains[o.exp];
-  const q0 = () => (A.chains[o.exp] || { by: {} }).by[String(sym).replace(/\s+/g, '')] || {};
-  const T = { side, qty, type: 'LIMIT', dur: 'DAY', price: null };
+  const key = String(sym).replace(/\s+/g, '');
+  const q0 = () => (A.chains[o.exp] || { by: {} }).by[key] || {};
+  if (!A.chains[o.exp]) loadChain(o.exp).then(() => paint()).catch(() => {});
   const mid = q => (q.bid > 0 && q.ask > 0) ? (q.bid + q.ask) / 2 : (q.last || 0);
-  T.price = +((side === 'buy' ? q0().ask : q0().bid) || mid(q0()) || 0).toFixed(2);
-  const el = h(`<div class="dialog an-ticket"><div class="ph"><h3>${esc(A.sym)} ${esc(occLabel(sym))}</h3></div><div class="pbody"></div>
-    <div class="foot"><span class="grow"></span><button class="btn ghost" data-a="no">Cancel</button><button class="btn" data-a="send"></button></div></div>`);
-  const body = el.querySelector('.pbody');
+  const T = { side, qty, type: 'LIMIT', dur: 'DAY', limit: +((side === 'buy' ? q0().ask : q0().bid) || mid(q0()) || 0).toFixed(2), stop: null };
+  const el = h('<div class="op an-ticket"><div class="op-ticket"></div></div>'), box = el.firstElementChild;   // .op: the Workspace panel's styles
+  const call = o.cp === 'C', expL = new Date(o.exp + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
   const paint = () => {
-    const q = q0(), held = heldQty(sym);
-    const ins = T.side === 'buy' ? (held < 0 ? 'BUY_TO_CLOSE' : 'BUY_TO_OPEN') : (held > 0 ? 'SELL_TO_CLOSE' : 'SELL_TO_OPEN');
-    T.ins = ins;
-    const px = T.type === 'MARKET' ? (T.side === 'buy' ? q.ask : q.bid) : T.price;
-    body.innerHTML = `<div class="dim" style="margin-bottom:6px">Bid <b>${f2(q.bid)}</b> · Mid <b>${f2(mid(q))}</b> · Ask <b>${f2(q.ask)}</b> · IV ${q.iv ? (q.iv * 100).toFixed(1) + '%' : '—'} · Δ ${f2(q.delta)}${held ? ` · <b>you hold ${held > 0 ? '+' : ''}${held}</b>` : ''}</div>
-      <div class="seg an-seg">${[['buy', 'Buy'], ['sell', 'Sell']].map(([k, l]) => `<button data-side="${k}" class="${T.side === k ? 'on ' + k : ''}">${l}${T.side === k ? ' · ' + ins.replace(/_/g, ' ').toLowerCase().replace(/^\w+ /, '') : ''}</button>`).join('')}</div>
-      <div class="seg an-seg">${[['LIMIT', 'Limit'], ['MARKET', 'Market']].map(([k, l]) => `<button data-type="${k}" class="${T.type === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="an-tk-row"><label class="field"><span>Contracts</span><input type="number" min="1" step="1" id="tkQty" value="${T.qty}"></label>
-        ${T.type === 'LIMIT' ? `<label class="field"><span>Limit <a data-px="bid">bid</a> <a data-px="mid">mid</a> <a data-px="ask">ask</a></span><input type="number" step="0.01" id="tkPx" value="${T.price}"></label>` : ''}</div>
-      <div class="seg an-seg">${[['DAY', 'Day'], ['GTC', 'GTC']].map(([k, l]) => `<button data-dur="${k}" class="${T.dur === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="an-tk-sum">${T.side === 'buy' ? 'Cost' : 'Credit'} about <b>${money((px || 0) * T.qty * 100, 0)}</b> · ${esc(ins.replace(/_/g, ' '))} ${T.qty} ${T.type === 'MARKET' ? 'at market' : '@ ' + f2(T.price)} · ${T.dur}</div>
-      <div class="note" style="color:#f23645;margin-top:6px"><b>Charles Schwab · real money.</b> Sent when you press the button.</div>`;
-    const b = el.querySelector('[data-a=send]'); b.className = 'btn ' + (T.side === 'buy' ? 'buy' : 'sell'); b.textContent = `${T.side === 'buy' ? 'Buy' : 'Sell'} ${T.qty} ${T.type === 'MARKET' ? 'at market' : '@ ' + f2(T.price)}`;
+    const l = q0(), held = heldQty(sym), buy = T.side === 'buy', t = T.type, lim = t === 'LIMIT' || t === 'STOP_LIMIT', stp = t === 'STOP' || t === 'STOP_LIMIT';
+    const a = A.accounts.find(x => x.id === A.acct);
+    T.ins = buy ? (held < 0 ? 'BUY_TO_CLOSE' : 'BUY_TO_OPEN') : (held > 0 ? 'SELL_TO_CLOSE' : 'SELL_TO_OPEN');
+    const px = t === 'MARKET' ? (buy ? l.ask : l.bid) : t === 'STOP' ? +T.stop || 0 : +T.limit || 0;
+    const cost = (px || 0) * 100 * T.qty, be = call ? o.k + (px || 0) : o.k - (px || 0);
+    const what = t === 'MARKET' ? 'at market' : t === 'LIMIT' ? `@ ${f2(T.limit)} limit` : t === 'STOP' ? `stop ${f2(T.stop)}` : `stop ${f2(T.stop)} limit ${f2(T.limit)}`;
+    box.innerHTML = `<div class="op-thd"><b>${esc(A.sym)} ${expL} ${o.k} ${call ? 'Call' : 'Put'}</b><span class="dim mono">${esc(key)}</span><span class="grow"></span><button class="icon-btn" data-a="x">✕</button></div>
+      <div class="op-q dim">Bid <b>${f2(l.bid)}</b> · Mid <b>${f2(mid(l))}</b> · Ask <b>${f2(l.ask)}</b> · Last ${f2(l.last)} · IV ${l.iv ? (l.iv * 100).toFixed(1) + '%' : '—'} · Δ ${l.delta != null ? (+l.delta).toFixed(2) : '—'} · Θ ${f2(l.theta)}/day${held ? ` · <b class="${held > 0 ? 'up' : 'dn'}">you hold ${held > 0 ? '+' : ''}${held}</b>` : ''}</div>
+      <div class="op-dest"><span class="dim">Account</span>${a ? `<span class="op-conn ok"><i></i>Charles Schwab ${esc(a.label)} · connected</span>` : '<span class="op-conn bad"><i></i>Charles Schwab · not connected</span>'}</div>
+      <div class="seg" style="margin:8px 0"><button class="${buy ? 'on buy' : ''}" data-a="side" data-v="buy">Buy to ${held < 0 ? 'close' : 'open'}</button><button class="${buy ? '' : 'on sell'}" data-a="side" data-v="sell">Sell to ${held > 0 ? 'close' : 'open'}</button></div>
+      <div class="seg op-otype" style="margin:0 0 8px">${OT.map(([k, lab]) => `<button class="${t === k ? 'on' : ''}" data-a="otype" data-v="${k}">${lab}</button>`).join('')}</div>
+      <div class="row"><label class="field"><span>Contracts</span><input id="tkQty" type="number" min="1" step="1" value="${T.qty}"></label>
+        ${lim ? `<label class="field"><span>Limit (per share) <a class="op-px" data-a="px" data-v="bid">bid</a> <a class="op-px" data-a="px" data-v="mid">mid</a> <a class="op-px" data-a="px" data-v="ask">ask</a></span><input id="tkLim" type="number" min="0.01" step="0.01" value="${T.limit}"></label>` : ''}
+        ${stp ? `<label class="field"><span>Stop (option price)</span><input id="tkStop" type="number" min="0.01" step="0.01" value="${T.stop ?? ''}"></label>` : ''}
+        ${t === 'MARKET' ? '<div class="field dim" style="align-self:end;font-size:11.5px">Fills at the best price available (options can have wide spreads).</div>' : ''}</div>
+      <div class="seg op-dur" style="margin:6px 0 0">${[['DAY', 'Day'], ['GOOD_TILL_CANCEL', 'GTC']].map(([k, lab]) => `<button class="${T.dur === k ? 'on' : ''}" data-a="dur" data-v="${k}">${lab}</button>`).join('')}</div>
+      <div class="op-math"><div><span>${buy ? 'Cost' : 'Credit'}${t === 'MARKET' ? ' (est.)' : ''}</span><b>${money(cost)}</b></div><div><span>Break-even at expiry</span><b>${f2(be)}</b></div>
+        <div><span>${buy ? 'Max loss' : 'Max gain'}</span><b>${money(cost)}</b></div><div><span>Δ exposure</span><b>${l.delta == null ? '—' : ((buy ? 1 : -1) * l.delta * 100 * T.qty).toFixed(0) + ' sh'}</b></div></div>
+      <div class="op-btns"><button class="btn ${buy ? 'buy' : 'sell'}" data-a="place">${buy ? 'Buy' : 'Sell'} ${T.qty} × ${call ? 'call' : 'put'} ${what}${T.dur === 'DAY' ? '' : ' · GTC'}</button>
+      ${held ? `<button class="btn" data-a="flatten">Flatten: ${held > 0 ? 'sell' : 'buy'} ${Math.abs(held)} at market</button>` : ''}</div>`;
   };
-  el.oninput = e => {
-    if (e.target.id === 'tkQty') { T.qty = Math.max(1, Math.round(+e.target.value || 1)); }
-    if (e.target.id === 'tkPx') { T.price = +e.target.value; }
-    const sum = el.querySelector('.an-tk-sum'); if (sum) { const keep = document.activeElement.id; paint(); const f = keep && el.querySelector('#' + keep); if (f) { f.focus(); const v = f.value; f.value = ''; f.value = v; } }
-  };
-  el.onclick = async e => {
-    const t = e.target.closest('[data-side],[data-type],[data-dur],[data-px],[data-a]'); if (!t) return;
-    if (t.dataset.side) { T.side = t.dataset.side; const q = q0(); T.price = +((T.side === 'buy' ? q.ask : q.bid) || T.price).toFixed(2); }
-    else if (t.dataset.type) T.type = t.dataset.type;
-    else if (t.dataset.dur) T.dur = t.dataset.dur;
-    else if (t.dataset.px) { const q = q0(); T.price = +(t.dataset.px === 'mid' ? mid(q) : q[t.dataset.px] || 0).toFixed(2); }
-    else if (t.dataset.a === 'no') { closeModal(); return; }
-    else if (t.dataset.a === 'send') { await send(sym, T, wiId); return; }
+  el.addEventListener('input', e => {
+    const id = e.target.id;
+    if (id === 'tkQty') T.qty = Math.max(1, Math.round(+e.target.value || 1));
+    else if (id === 'tkLim') T.limit = +e.target.value;
+    else if (id === 'tkStop') T.stop = +e.target.value;
+    else return;
+    const pos = e.target.selectionStart; paint(); const f = el.querySelector('#' + id); if (f) { f.focus(); try { f.setSelectionRange(pos, pos); } catch { /* number input */ } }
+  });
+  el.addEventListener('click', async e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    const a = b.dataset.a, v = b.dataset.v, l = q0();
+    if (a === 'x') { closeModal(); return; }
+    if (a === 'side') { T.side = v; T.limit = +((v === 'buy' ? l.ask : l.bid) || T.limit).toFixed(2); }
+    if (a === 'otype') { T.type = v; if ((v === 'STOP' || v === 'STOP_LIMIT') && !T.stop) T.stop = +(mid(l) || 0).toFixed(2); }
+    if (a === 'dur') T.dur = v;
+    if (a === 'px') T.limit = +(v === 'mid' ? mid(l) : (l[v] || 0)).toFixed(2);
+    if (a === 'place') { await send(sym, { ...T }, wiId); return; }
+    if (a === 'flatten') { const held = heldQty(sym); if (!held) return; await send(sym, { ...T, side: held > 0 ? 'sell' : 'buy', ins: held > 0 ? 'SELL_TO_CLOSE' : 'BUY_TO_CLOSE', qty: Math.abs(held), type: 'MARKET', dur: 'DAY' }, null); return; }
     paint();
-  };
+  });
   paint(); modal(el);
 }
 async function send(sym, T, wiId) {
-  if (T.type === 'LIMIT' && !(T.price > 0)) { toast('Set a limit price.', 'err'); return; }
+  if ((T.type === 'LIMIT' || T.type === 'STOP_LIMIT') && !(T.limit > 0)) { toast('Limit price?', 'err'); return; }
+  if ((T.type === 'STOP' || T.type === 'STOP_LIMIT') && !(T.stop > 0)) { toast('Stop price?', 'err'); return; }
   const a = A.accounts.find(x => x.id === A.acct);
-  const what = `${T.ins.replace(/_/g, ' ')} ${T.qty} ${A.sym} ${occLabel(sym)} ${T.type === 'MARKET' ? 'at market' : 'limit ' + f2(T.price)} · ${T.dur}`;
+  const px = T.type === 'MARKET' ? 'at market' : T.type === 'LIMIT' ? 'limit ' + f2(T.limit) : T.type === 'STOP' ? 'stop ' + f2(T.stop) : `stop ${f2(T.stop)} limit ${f2(T.limit)}`;
+  const what = `${T.ins.replace(/_/g, ' ')} ${T.qty} ${A.sym} ${occLabel(sym)} ${px} · ${T.dur === 'DAY' ? 'DAY' : 'GTC'}`;
   if (!confirm(`REAL MONEY — send to Charles Schwab (${a ? a.label : ''})?\n\n${what}`)) return;
   try {
-    const r = await api('live/order', { account: A.acct, symbol: sym, asset: 'option', instruction: T.ins, qty: T.qty, type: T.type, price: T.type === 'LIMIT' ? T.price : undefined, duration: T.dur, confirm: 'LIVE' });
+    const r = await api('live/order', { account: A.acct, symbol: sym, asset: 'option', instruction: T.ins, qty: T.qty, type: T.type,
+      price: T.type === 'LIMIT' || T.type === 'STOP_LIMIT' ? T.limit : undefined, stop: T.type === 'STOP' || T.type === 'STOP_LIMIT' ? T.stop : undefined, duration: T.dur, confirm: 'LIVE' });
     closeModal(); toast(`Sent to Schwab: ${what}${r.order && r.order.id ? ' · #' + r.order.id : ''}`, 'ok', 5000);
     if (wiId) { delete A.whatIf[wiId]; ST.whatIf = A.whatIf; save(); }
     if (r.order && r.order.id) watch(r.order.id, what); else setTimeout(refreshPos, 1500);

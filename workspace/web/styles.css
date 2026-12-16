@@ -607,7 +607,7 @@ i.k-exp { border-color: #2962ff !important; } i.k-mid { border-top: 2px dashed #
 .an-qty { width: 54px; background: transparent; border: 1px solid var(--line, #2a2e39); color: inherit; border-radius: 4px; padding: 2px 4px; text-align: right; }
 
 .an-act { white-space: nowrap; } .an-act .btn { margin-left: 4px; }
-.an-ticket { min-width: 480px; }
+.an-ticket { width: 560px; max-width: 92vw; margin: 0; }
 .an-seg { display: flex; margin: 6px 0; } .an-seg button { flex: 1; }
 .an-seg button.on.buy { background: #089981; color: #fff; } .an-seg button.on.sell { background: #f23645; color: #fff; }
 .an-tk-row { display: flex; gap: 10px; } .an-tk-row .field { flex: 1; }
