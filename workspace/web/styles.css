@@ -530,7 +530,7 @@ table.op-pos tr.on td { background: rgba(41, 98, 255, .16); }
 .posdock { width: 290px; flex: none; border-right: 1px solid var(--line, #2a2e39); display: flex; flex-direction: column; min-height: 0; font-size: 12.5px; }
 .posdock[hidden] { display: none; }
 .pd-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line, #2a2e39); }
-.pd-list { flex: 1; overflow: auto; }
+.pd-list { flex: 1 1 50%; overflow: auto; min-height: 80px; }
 .pd-row { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; gap: 1px 8px; padding: 6px 10px; cursor: pointer; border-bottom: 1px solid rgba(128,128,128,.1); }
 .pd-row:hover { background: rgba(128,128,128,.08); }
 .pd-row.cur { box-shadow: inset 3px 0 0 #2962ff; background: rgba(41,98,255,.07); }
@@ -614,3 +614,11 @@ i.k-exp { border-color: #2962ff !important; } i.k-mid { border-top: 2px dashed #
 .an-tk-row a { color: #5b8cff; cursor: pointer; margin-left: 6px; font-size: 11px; }
 .an-tk-sum { margin-top: 6px; font-size: 13px; }
 .an-legtbl tr.off td { opacity: 0.45; } .an-legtbl th.l, .an-legtbl td.l { text-align: left; }
+
+.pd-news { border-top: 1px solid var(--line, #2a2e39); display: flex; flex-direction: column; min-height: 0; flex: 1 1 40%; }
+.pd-nlist { overflow: auto; flex: 1; }
+.nw-row { padding: 8px 10px; border-bottom: 1px solid rgba(120,123,134,0.12); cursor: pointer; }
+.nw-row:hover { background: rgba(209,212,220,0.05); }
+.nw-h { font-size: 12.5px; line-height: 1.35; font-weight: 500; }
+.nw-m { font-size: 11px; margin-top: 3px; } .nw-m a { color: #5b8cff; }
+.nw-s { font-size: 12px; line-height: 1.45; margin-top: 6px; color: var(--muted, #b2b5be); }

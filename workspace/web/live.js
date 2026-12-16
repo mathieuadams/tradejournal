@@ -221,7 +221,39 @@ function renderDock() {
     <div class="pd-list">${ps.map(p => `<div class="pd-row${p.underlying === sym ? ' cur' : ''}" data-pd-pos="${esc(p.symbol)}" data-und="${esc(p.underlying || p.symbol)}" title="Open on the chart${p.asset === 'option' ? ' with the option chain on this contract' : ''}">
         <div class="pd-l">${lab(p)}</div><div class="pd-q ${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty > 0 ? '+' : ''}${+p.qty.toFixed(4)}</div>
         <div class="pd-v"><span class="dim">${money(p.value, 0)}</span> <b class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${p.pnl > 0 ? '+' : ''}${money(p.pnl, 0)}</b></div></div>`).join('') || '<div class="dim" style="padding:10px">No positions.</div>'}</div>
-    <div class="pd-foot"><span class="dim">${ps.length} position${ps.length === 1 ? '' : 's'} · open P&L</span><b class="${tot >= 0 ? 'up' : 'dn'}">${tot >= 0 ? '+' : ''}${money(tot, 0)}</b></div>`;
+    <div class="pd-foot"><span class="dim">${ps.length} position${ps.length === 1 ? '' : 's'} · open P&L</span><b class="${tot >= 0 ? 'up' : 'dn'}">${tot >= 0 ? '+' : ''}${money(tot, 0)}</b></div>
+    <div class="pd-news" id="pdNews"></div>`;
+  renderNews();
+}
+
+// ---- news for the stock on the chart (Alpaca news API = Benzinga), under the positions; refreshed every 2 minutes -----
+const NEWS = { sym: null, d: null, at: 0, open: null, busy: false };
+async function loadNews(force) {
+  const sym = W.tab().symbol;
+  if (!sym || /\/|^(NQ|ES)/.test(sym)) { NEWS.sym = sym; NEWS.d = { items: [], error: 'No news for this market.' }; renderNews(); return; }
+  if (!force && NEWS.sym === sym && Date.now() - NEWS.at < 120000) return;
+  if (NEWS.busy) return;
+  NEWS.busy = true;
+  try { NEWS.d = await api(`news?symbol=${encodeURIComponent(sym)}&limit=30`); }
+  catch (e) { NEWS.d = { items: [], error: e.message }; }
+  NEWS.busy = false; NEWS.sym = sym; NEWS.at = Date.now();
+  renderNews();
+}
+function ago(t) {
+  const s = (Date.now() - Date.parse(t)) / 1000;
+  return s < 3600 ? Math.max(1, Math.round(s / 60)) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd';
+}
+function renderNews() {
+  const el = $('#pdNews'); if (!el) return;
+  const sym = W.tab().symbol;
+  if (NEWS.sym !== sym) { el.innerHTML = `<div class="pd-head"><b>News</b><span class="dim">${esc(sym || '')}</span></div><div class="dim" style="padding:10px">Loading…</div>`; loadNews(); return; }
+  const d = NEWS.d || { items: [] }, keep = el.querySelector('.pd-nlist')?.scrollTop || 0;
+  el.innerHTML = `<div class="pd-head"><b>News</b><span class="dim">${esc(sym)}${d.source ? ' · ' + esc(d.source) : ''}</span><span class="grow"></span><button class="icon-btn" data-nw="ref" title="Refresh">⟳</button></div>
+    <div class="pd-nlist">${d.error ? `<div class="dim" style="padding:10px">${esc(d.error)}</div>` : ''}${(d.items || []).map(n => `<div class="nw-row${NEWS.open === n.id ? ' open' : ''}" data-nw-id="${esc(String(n.id))}">
+      <div class="nw-h">${esc(n.headline || '')}</div>
+      <div class="nw-m dim"><span>${ago(n.t)}</span> · <span>${esc(n.source || '')}</span>${(n.symbols || []).length > 1 ? ` · <span>${esc(n.symbols.slice(0, 5).join(' '))}</span>` : ''}${n.url ? ` · <a href="${esc(n.url)}" target="_blank" rel="noopener">open ↗</a>` : ''}</div>
+      ${NEWS.open === n.id && n.summary ? `<div class="nw-s">${esc(n.summary)}</div>` : ''}</div>`).join('') || (d.error ? '' : '<div class="dim" style="padding:10px">No recent news.</div>')}</div>`;
+  const nl = el.querySelector('.pd-nlist'); if (nl) nl.scrollTop = keep;
 }
 
 async function focusPos(sym, und) {
@@ -241,6 +273,13 @@ export function mountLive() {
   $('#eqPill').onclick = e => pillMenu(e.currentTarget);
   $('#privBtn').onclick = () => privacy(!W.state.privacy);
   $('#posBtn').onclick = () => { W.state.posDock = W.state.posDock === false; W.save(); renderDock(); W.chart && setTimeout(() => W.chart.resize && W.chart.resize(), 30); };
+  $('#posdock') && $('#posdock').addEventListener('click', e => {
+    if (e.target.closest('[data-nw=ref]')) { loadNews(true); return; }
+    if (e.target.closest('a')) return;
+    const r = e.target.closest('[data-nw-id]'); if (r) { const id = r.dataset.nwId; NEWS.open = String(NEWS.open) === id ? null : (NEWS.d.items.find(x => String(x.id) === id) || {}).id; renderNews(); }
+  });
+  W.on('tab', () => renderNews());
+  setInterval(() => { if (!document.hidden && $('#pdNews')) loadNews(); }, 120000);
   $('#posdock') && ($('#posdock').onclick = e => {
     const b = e.target.closest('[data-pd]');
     if (b) { if (b.dataset.pd === 'hide') { W.state.posDock = false; W.save(); renderDock(); setTimeout(() => W.chart && W.chart.resize && W.chart.resize(), 30); } if (b.dataset.pd === 'ref') refreshLive(); return; }

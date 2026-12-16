@@ -147,6 +147,32 @@ class BadRequest(Exception):
     pass
 
 
+NEWS_CACHE = {}
+
+
+def news(sym, limit=30):
+    """Headlines for one stock: Alpaca's news API (Benzinga, free with the Alpaca key), cached 2 minutes."""
+    sym = re.sub(r"[^A-Z./]", "", str(sym).upper())[:12]
+    if not sym:
+        raise BadRequest("symbol is required")
+    hit = NEWS_CACHE.get(sym)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    if not ALPACA.configured():
+        return {"symbol": sym, "items": [], "source": None, "error": "News needs the Alpaca key (journal → Data page)."}
+    try:
+        d = ALPACA.req("GET", "/v1beta1/news?" + urllib.parse.urlencode({"symbols": sym, "limit": max(1, min(50, limit)), "sort": "desc"}),
+                       base="https://data.alpaca.markets") or {}
+        items = [{"id": n.get("id"), "t": n.get("created_at"), "headline": n.get("headline"), "summary": (n.get("summary") or "")[:400],
+                  "source": n.get("source") or n.get("author") or "", "url": n.get("url"), "symbols": n.get("symbols") or []}
+                 for n in d.get("news") or []]
+        out = {"symbol": sym, "items": items, "source": "Benzinga via Alpaca"}
+    except Exception as e:
+        out = {"symbol": sym, "items": [], "source": None, "error": f"News: {e}"}
+    NEWS_CACHE[sym] = (time.time(), out)
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "TradeWorkspace/1.0"
 
@@ -258,6 +284,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"data": MKT.name, "llm": "anthropic" if llm.configured() else "demo", "model": llm.MODEL, "feed": os.environ.get("ALPACA_FEED", "iex") if MKT.name == "alpaca" else None})
         if p == "symbols":
             return self._json({"results": MKT.search(q.get("q", ""))})
+        if p == "news":
+            return self._json(news(q.get("symbol", ""), int(q.get("limit") or 30)))
         if p == "bars":
             sym = (q.get("symbol") or "").upper()
             if not sym:
