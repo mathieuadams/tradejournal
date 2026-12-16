@@ -1,0 +1,344 @@
+// Options analyzer (own tab, like thinkorswim's Analyze → Risk Profile): the chain on the left, the risk graph on the right.
+// - your open legs on the underlying (Charles Schwab, the same trade campaign as the Workspace: cash in / out of every
+//   fill counted, so the graph is the WHOLE trade's P&L) + what-if legs added from the chain (click a bid to sell, an
+//   ask to buy);
+// - the graph: P&L against the underlying's price, at the first expiration (bold), today (T+0) and the date on the
+//   slider; every leg valued with Black-Scholes at its own IV (shifted by the IV slider), so a calendar's long leg keeps
+//   its time value at the short leg's expiry;
+// - max profit / max loss in the range, break-evens, the probability of profit (lognormal, the at-the-money IV), the
+//   position's delta / gamma / theta / vega; a crosshair readout.
+import { esc, api, money, toast } from './util.js';
+
+const qs = new URLSearchParams(location.search);
+const ST = (() => { try { return JSON.parse(localStorage.getItem('an-state') || '{}'); } catch { return {}; } })();
+const save = () => { try { localStorage.setItem('an-state', JSON.stringify(ST)); } catch { /* private mode */ } };
+const A = {
+  sym: (qs.get('sym') || ST.sym || 'SPY').toUpperCase(), acct: ST.acct || null, accounts: [], exps: [], kinds: {}, exp: null,
+  chains: {}, camp: null, whatIf: ST.whatIf || {}, off: new Set(ST.off || []), dayFrac: ST.dayFrac ?? 0.5, ivShift: 0, range: ST.range || 1,
+  strikes: ST.strikes || 14, campWhole: ST.campWhole ?? true, hover: null,
+};
+const $ = id => document.getElementById(id);
+const f2 = v => v == null || !isFinite(v) ? '—' : (+v).toFixed(2);
+const sgnMoney = v => (v >= 0 ? '+' : '-') + money(Math.abs(v), 0).replace('-', '');
+
+// ---- math -----------------------------------------------------------------------------------------------------------
+const N = x => { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2), p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; };
+const npdf = x => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI);
+const R = 0.04;
+function bs(S, K, T, iv, call) {
+  if (T <= 1e-6 || !iv) { const v = call ? Math.max(0, S - K) : Math.max(0, K - S); return { v, d: call ? (S > K ? 1 : 0) : (S < K ? -1 : 0), g: 0, t: 0, vg: 0 }; }
+  const st = iv * Math.sqrt(T), d1 = (Math.log(S / K) + (R + iv * iv / 2) * T) / st, d2 = d1 - st, df = Math.exp(-R * T);
+  const v = call ? S * N(d1) - K * df * N(d2) : K * df * N(-d2) - S * N(-d1);
+  const t = (-S * npdf(d1) * iv / (2 * Math.sqrt(T)) - (call ? 1 : -1) * R * K * df * N(call ? d2 : -d2)) / 365;
+  return { v, d: call ? N(d1) : N(d1) - 1, g: npdf(d1) / (S * st), t, vg: S * npdf(d1) * Math.sqrt(T) / 100 };
+}
+function impliedVol(price, S, K, T, call) {
+  if (!(price > 0) || T <= 0) return null;
+  let lo = 0.01, hi = 5;
+  for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (bs(S, K, T, m, call).v > price) hi = m; else lo = m; }
+  return (lo + hi) / 2;
+}
+const expT = (exp, at) => Math.max(0, (Date.parse(exp + 'T16:00:00-05:00') - at) / (365 * 86400e3));   // years to 16:00 NY
+
+// ---- data -----------------------------------------------------------------------------------------------------------
+function occ(s) {
+  const m = /^([A-Z.]+)\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(String(s || '').replace(/\s+/g, ''));
+  return m ? { und: m[1], exp: `20${m[2]}-${m[3]}-${m[4]}`, cp: m[5], k: +m[6] / 1000 } : null;
+}
+async function loadAccounts() {
+  try {
+    const j = await api('live'); A.accounts = j.accounts || [];
+    if (!A.accounts.some(a => a.id === A.acct)) A.acct = A.accounts[0]?.id || null;
+  } catch (e) { A.accounts = []; }
+  $('anAcct').innerHTML = A.accounts.length ? A.accounts.map(a => `<option value="${esc(a.id)}" ${a.id === A.acct ? 'selected' : ''}>Schwab ${esc(a.label)}</option>`).join('') : '<option value="">No broker account — what-if only</option>';
+}
+async function loadCampaign() {
+  A.camp = null;
+  if (!A.acct) return;
+  try { A.camp = await api('live/campaign', { account: A.acct, underlying: A.sym, include: null, days: 365 }); }
+  catch (e) { A.camp = { error: e.message }; }
+}
+async function loadChain(exp, force) {
+  const c = A.chains[exp];
+  if (c && !force && Date.now() - c.at < 8000) return c;
+  const j = await api(`options/chain?symbol=${encodeURIComponent(A.sym)}&exp=${exp}`);
+  j.at = Date.now(); j.by = {};
+  for (const r of j.rows || []) for (const cp of ['call', 'put']) if (r[cp]) j.by[String(r[cp].symbol).replace(/\s+/g, '')] = { ...r[cp], k: r.strike, cp: cp === 'call' ? 'C' : 'P' };
+  A.chains[exp] = j;
+  return j;
+}
+async function loadAll(first) {
+  $('anMsg').textContent = 'Loading…';
+  try {
+    if (first) {
+      const r = await api(`options/expirations?symbol=${encodeURIComponent(A.sym)}`);
+      A.exps = r.expirations || []; A.kinds = r.kinds || {};
+      if (!A.exps.includes(A.exp)) A.exp = A.exps.find(e => A.kinds[e] === 'M') || A.exps[0];
+      await loadCampaign();
+    }
+    const need = new Set([A.exp, ...legs().map(l => l.exp)].filter(Boolean));
+    await Promise.all([...need].map(e => loadChain(e, !first).catch(() => null)));
+    $('anMsg').textContent = (A.chains[A.exp] || {}).source === 'schwab' ? 'Charles Schwab · live quotes' : 'quotes: ' + ((A.chains[A.exp] || {}).source || '—');
+  } catch (e) { $('anMsg').textContent = e.message; }
+  render();
+}
+
+// every leg in the analysis: the open campaign legs (held) and the what-if legs; qty > 0 long, < 0 short
+function legs() {
+  const out = [];
+  const r = A.camp && A.camp.result;
+  if (r) for (const l of r.legs) {
+    if (l.status !== 'open' || l.asset !== 'option') continue;
+    const o = occ(l.symbol); if (!o) continue;
+    out.push({ id: 'h:' + l.symbol, held: true, symbol: l.symbol.replace(/\s+/g, ''), exp: o.exp, cp: o.cp, k: o.k, qty: l.qty, basis: l.openBasis, mark: l.mark });
+  }
+  for (const [id, w] of Object.entries(A.whatIf)) { if (w.und !== A.sym) continue; out.push({ id, held: false, ...w }); }
+  return out;
+}
+const quote = l => (A.chains[l.exp] || { by: {} }).by[l.symbol];
+const spot = () => (A.chains[A.exp] || {}).spot || Object.values(A.chains)[0]?.spot || 0;
+function ivOf(l, S) {
+  const q = quote(l);
+  if (q && q.iv) return q.iv;
+  const mid = q ? ((q.bid > 0 && q.ask > 0) ? (q.bid + q.ask) / 2 : q.last) : l.mark;
+  return impliedVol(mid, S, l.k, expT(l.exp, Date.now()), l.cp === 'C') || 0.4;
+}
+const midOf = l => { const q = quote(l); if (!q) return l.mark ?? null; return (q.bid > 0 && q.ask > 0) ? (q.bid + q.ask) / 2 : (q.last || l.mark || 0); };
+
+// the analysis dates: today, the slider's date (between now and the first expiration), the first expiration
+function dates() {
+  const L = legs().filter(l => !A.off.has(l.id));
+  const first = L.map(l => l.exp).sort()[0] || A.exp;
+  const now = Date.now(), end = Date.parse(first + 'T16:00:00-05:00');
+  return { now, end, mid: now + (end - now) * A.dayFrac, first };
+}
+// position P&L at price S on date `at` (whole trade: the cash of every counted fill + the open legs' value, or the open
+// legs against their cost); greeks summed
+function evalAt(S, at, ivMul = 1 + A.ivShift) {
+  let pl = 0, d = 0, g = 0, t = 0, vg = 0;
+  const S0 = spot();
+  for (const l of legs()) {
+    if (A.off.has(l.id)) continue;
+    const iv = ivOf(l, S0) * ivMul, x = bs(S, l.k, expT(l.exp, at), iv, l.cp === 'C');
+    pl += l.qty * x.v * 100; d += l.qty * x.d * 100; g += l.qty * x.g * 100; t += l.qty * x.t * 100; vg += l.qty * x.vg * 100;
+    pl += l.held ? (A.campWhole ? 0 : l.basis) : -(l.cost ?? 0) * l.qty * 100;
+  }
+  if (A.campWhole && A.camp && A.camp.result) pl += legs().some(l => l.held && !A.off.has(l.id)) ? A.camp.result.net : 0;
+  return { pl, d, g, t, vg };
+}
+
+// ---- rendering -------------------------------------------------------------------------------------------------------
+function render() {
+  const S = spot(); $('anSpot').innerHTML = S ? `<b>${f2(S)}</b>` : '';
+  renderChain(); renderCtl(); draw(); renderLegs();
+}
+
+function renderChain() {
+  const c = A.chains[A.exp], el = $('anChain');
+  const held = new Map(legs().map(l => [l.symbol, l]));
+  const exps = A.exps.map(e => `<button class="${e === A.exp ? 'on' : ''} k-${A.kinds[e] || 'W'}" data-exp="${e}"><b>${e.slice(5).replace('-', '/')}</b><span>${Math.max(0, Math.round((Date.parse(e) - Date.now()) / 864e5))}d <i class="ek">${A.kinds[e] === 'M' ? 'M' : A.kinds[e] === 'Q' ? 'Q' : A.kinds[e] === 'EOM' ? 'EOM' : 'W'}</i></span></button>`).join('');
+  if (!c) { el.innerHTML = `<div class="op-exps an-exps">${exps}</div><div class="dim" style="padding:12px">Loading the chain…</div>`; return; }
+  const S = c.spot, rows = c.rows || [];
+  const atm = rows.reduce((b, r, i) => Math.abs(r.strike - S) < Math.abs(rows[b].strike - S) ? i : b, 0);
+  const lo = Math.max(0, atm - A.strikes), sub = rows.slice(lo, atm + A.strikes + 1);
+  const cell = (q, side, cp) => {
+    if (!q) return '<td></td>';
+    const v = side === 'bid' ? q.bid : q.ask, h = held.get(String(q.symbol).replace(/\s+/g, ''));
+    return `<td class="an-q ${side}${h ? ' held' : ''}" data-sym="${esc(q.symbol)}" data-side="${side}" data-cp="${cp}" title="${side === 'bid' ? 'Sell' : 'Buy'} 1 (what-if)">${f2(v)}</td>`;
+  };
+  const g = (q, f, d = 2) => q && q[f] != null ? (f === 'iv' ? (q[f] * 100).toFixed(1) + '%' : (+q[f]).toFixed(d)) : '';
+  el.innerHTML = `<div class="op-exps an-exps">${exps}</div>
+    <div class="an-ch-head"><span>${esc(A.sym)} ${A.exp ? A.exp : ''}</span><span class="dim">Strikes</span><select id="anStrikes">${[6, 10, 14, 20, 30].map(n => `<option ${n === A.strikes ? 'selected' : ''} value="${n}">±${n}</option>`).join('')}</select>
+      ${c.em && c.em.em ? `<span class="op-em">EM ±${f2(c.em.em)} (${(c.em.em / S * 100).toFixed(1)}%)</span>` : ''}</div>
+    <div class="an-tbl-wrap"><table class="an-tbl"><thead><tr><th colspan="5" class="c">CALLS</th><th></th><th colspan="5" class="c">PUTS</th></tr>
+    <tr><th>Δ</th><th>IV</th><th>OI</th><th>Bid</th><th>Ask</th><th class="k">Strike</th><th>Bid</th><th>Ask</th><th>OI</th><th>IV</th><th>Δ</th></tr></thead><tbody>
+    ${sub.map(r => {
+      const itmC = r.strike < S, itmP = r.strike > S;
+      return `<tr class="${r === rows[atm] ? 'atm' : ''}"><td class="${itmC ? 'itm' : ''}">${g(r.call, 'delta')}</td><td class="${itmC ? 'itm' : ''}">${g(r.call, 'iv')}</td><td class="${itmC ? 'itm' : ''} dim">${r.call?.oi ?? ''}</td>${cell(r.call, 'bid', 'C')}${cell(r.call, 'ask', 'C')}
+        <td class="k">${r.strike}</td>${cell(r.put, 'bid', 'P')}${cell(r.put, 'ask', 'P')}<td class="${itmP ? 'itm' : ''} dim">${r.put?.oi ?? ''}</td><td class="${itmP ? 'itm' : ''}">${g(r.put, 'iv')}</td><td class="${itmP ? 'itm' : ''}">${g(r.put, 'delta')}</td></tr>`;
+    }).join('')}</tbody></table></div>
+    <div class="note dim" style="padding:6px 8px">Click a <b>bid</b> to add a short leg, an <b>ask</b> to add a long leg (what-if). Highlighted: contracts in your position.</div>`;
+  const tw = el.querySelector('.an-tbl-wrap .atm'); if (tw && !A.scrolled) { tw.scrollIntoView({ block: 'center' }); A.scrolled = true; }
+}
+
+function renderCtl() {
+  const dt = dates(), md = new Date(dt.mid);
+  $('anCtl').innerHTML = `
+    <label class="an-c">Date <input type="range" id="anDay" min="0" max="1" step="0.01" value="${A.dayFrac}"><b>${md.toLocaleDateString([], { month: 'short', day: 'numeric' })}</b><span class="dim">(${Math.round((dt.mid - dt.now) / 864e5)}d)</span></label>
+    <label class="an-c">IV <input type="range" id="anIv" min="-0.5" max="0.5" step="0.05" value="${A.ivShift}"><b>${A.ivShift >= 0 ? '+' : ''}${Math.round(A.ivShift * 100)}%</b></label>
+    <label class="an-c">Range <select id="anRange">${[[0.5, 'Tight'], [1, 'Normal'], [2, 'Wide'], [3.5, 'Very wide']].map(([v, l]) => `<option value="${v}" ${v === A.range ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="an-c" title="On: the graph is the whole trade (the cash of every fill counted in the campaign, closed legs included) — off: the open legs against their own cost"><input type="checkbox" id="anWhole" ${A.campWhole ? 'checked' : ''}> Whole trade</label>
+    <span class="grow"></span>
+    <span class="an-key"><i class="k-exp"></i>At ${dt.first ? dt.first.slice(5).replace('-', '/') : 'expiry'} <i class="k-mid"></i>${md.toLocaleDateString([], { month: 'short', day: 'numeric' })} <i class="k-now"></i>Today</span>`;
+}
+
+let geo = null;
+function draw() {
+  const cv = $('anCv'), box = cv.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = box.width * dpr; cv.height = box.height * dpr; cv.style.width = box.width + 'px'; cv.style.height = box.height + 'px';
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = box.width, H = box.height, padL = 64, padR = 12, padT = 14, padB = 26;
+  g.clearRect(0, 0, W, H);
+  const L = legs().filter(l => !A.off.has(l.id)), S0 = spot();
+  if (!S0) { g.fillStyle = '#787b86'; g.font = '13px Inter'; g.fillText('No quote yet.', padL, 40); geo = null; renderStats(null); return; }
+  if (!L.length) { g.fillStyle = '#787b86'; g.font = '13px Inter'; g.fillText('No legs: your open position on this underlying shows here — or click a bid / ask in the chain to add a what-if leg.', padL, 40); geo = null; renderStats(null); return; }
+  // price range: around spot, wide enough for every strike and ~2.5 standard deviations to the first expiry
+  const dt = dates(), atmIv = atmIV(), sd = S0 * atmIv * Math.sqrt(Math.max(expT(dt.first, dt.now), 1 / 365));
+  const ks = L.map(l => l.k);
+  let x0 = Math.min(S0 - 2.5 * sd * A.range, Math.min(...ks) - sd * 0.5 * A.range), x1 = Math.max(S0 + 2.5 * sd * A.range, Math.max(...ks) + sd * 0.5 * A.range);
+  x0 = Math.max(0.01, x0);
+  const n = 220, xs = Array.from({ length: n }, (_, i) => x0 + (x1 - x0) * i / (n - 1));
+  const curves = [['exp', dt.end - 60e3], ['mid', dt.mid], ['now', dt.now]].map(([k, at]) => [k, xs.map(s => evalAt(s, at).pl)]);
+  const all = curves.flatMap(c => c[1]);
+  let y0 = Math.min(0, ...all), y1 = Math.max(0, ...all); const pad = (y1 - y0) * 0.08 || 50; y0 -= pad; y1 += pad;
+  const X = s => padL + (s - x0) / (x1 - x0) * (W - padL - padR), Y = v => padT + (y1 - v) / (y1 - y0) * (H - padT - padB);
+  geo = { X, Y, x0, x1, y0, y1, padL, padR, padT, padB, W, H, xs, curves };
+  // profit / loss shading under the expiry curve
+  const ex = curves[0][1];
+  for (let i = 0; i + 1 < n; i++) {
+    const v = (ex[i] + ex[i + 1]) / 2; g.fillStyle = v >= 0 ? 'rgba(38,166,154,0.13)' : 'rgba(242,54,69,0.12)';
+    g.beginPath(); g.moveTo(X(xs[i]), Y(0)); g.lineTo(X(xs[i]), Y(ex[i])); g.lineTo(X(xs[i + 1]), Y(ex[i + 1])); g.lineTo(X(xs[i + 1]), Y(0)); g.fill();
+  }
+  // grid + axes
+  g.font = '11px JetBrains Mono, monospace'; g.fillStyle = '#787b86'; g.strokeStyle = 'rgba(120,123,134,0.15)'; g.lineWidth = 1;
+  const ty = nice(y0, y1, 6); for (const v of ty) { g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.textAlign = 'right'; g.fillText(money(v, 0), padL - 6, Y(v) + 4); }
+  const tx = nice(x0, x1, 9); for (const v of tx) { g.beginPath(); g.moveTo(X(v), padT); g.lineTo(X(v), H - padB); g.stroke(); g.textAlign = 'center'; g.fillText(v.toFixed(v < 20 ? 1 : 0), X(v), H - 8); }
+  g.strokeStyle = 'rgba(209,212,220,0.5)'; g.beginPath(); g.moveTo(padL, Y(0)); g.lineTo(W - padR, Y(0)); g.stroke();
+  // strikes of the legs
+  g.setLineDash([2, 4]); g.strokeStyle = 'rgba(120,123,134,0.5)';
+  for (const k of new Set(ks)) { g.beginPath(); g.moveTo(X(k), padT); g.lineTo(X(k), H - padB); g.stroke(); }
+  // expected move (1 sd to the first expiry) + spot
+  g.fillStyle = 'rgba(245,166,35,0.07)'; g.fillRect(X(S0 - sd), padT, X(S0 + sd) - X(S0 - sd), H - padT - padB);
+  g.setLineDash([]); g.strokeStyle = '#f5a623'; g.beginPath(); g.moveTo(X(S0), padT); g.lineTo(X(S0), H - padB); g.stroke();
+  g.fillStyle = '#f5a623'; g.textAlign = 'left'; g.fillText(`${A.sym} ${f2(S0)}`, X(S0) + 4, padT + 11);
+  // the curves
+  const style = { exp: ['#2962ff', 2.4, []], mid: ['#e040fb', 1.6, [6, 4]], now: ['#d1d4dc', 1.6, [2, 3]] };
+  for (const [k, ys] of curves.slice().reverse()) {
+    const [c, w, dash] = style[k]; g.strokeStyle = c; g.lineWidth = w; g.setLineDash(dash); g.beginPath();
+    ys.forEach((v, i) => i ? g.lineTo(X(xs[i]), Y(v)) : g.moveTo(X(xs[i]), Y(v))); g.stroke();
+  }
+  g.setLineDash([]);
+  // break-evens at the first expiry
+  const be = [];
+  for (let i = 0; i + 1 < n; i++) if ((ex[i] < 0) !== (ex[i + 1] < 0)) be.push(xs[i] + (xs[i + 1] - xs[i]) * (-ex[i]) / (ex[i + 1] - ex[i]));
+  g.fillStyle = '#2962ff'; for (const b of be) { g.beginPath(); g.arc(X(b), Y(0), 4, 0, 6.3); g.fill(); g.textAlign = 'center'; g.fillText(f2(b), X(b), Y(0) - 8); }
+  // crosshair
+  if (A.hover != null && A.hover >= x0 && A.hover <= x1) {
+    const s = A.hover; g.strokeStyle = 'rgba(209,212,220,0.6)'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(s), padT); g.lineTo(X(s), H - padB); g.stroke(); g.setLineDash([]);
+    const vals = [['exp', evalAt(s, dt.end - 60e3).pl], ['mid', evalAt(s, dt.mid).pl], ['now', evalAt(s, dt.now).pl]];
+    for (const [k, v] of vals) { g.fillStyle = style[k][0]; g.beginPath(); g.arc(X(s), Y(v), 3.5, 0, 6.3); g.fill(); }
+    const tip = $('anTip'); tip.hidden = false;
+    tip.innerHTML = `<b>${A.sym} ${f2(s)}</b> <span class="dim">(${((s / S0 - 1) * 100).toFixed(1)}%)</span><br><i class="k-exp"></i>At ${dt.first.slice(5).replace('-', '/')}: <b class="${vals[0][1] >= 0 ? 'up' : 'dn'}">${sgnMoney(vals[0][1])}</b><br><i class="k-mid"></i>${new Date(dt.mid).toLocaleDateString([], { month: 'short', day: 'numeric' })}: <b class="${vals[1][1] >= 0 ? 'up' : 'dn'}">${sgnMoney(vals[1][1])}</b><br><i class="k-now"></i>Today: <b class="${vals[2][1] >= 0 ? 'up' : 'dn'}">${sgnMoney(vals[2][1])}</b>`;
+    const tx_ = X(s) + 14; tip.style.left = (tx_ + 190 > W ? X(s) - 200 : tx_) + 'px'; tip.style.top = (padT + 20) + 'px';
+  } else $('anTip').hidden = true;
+  renderStats({ ex, be, sd, atmIv, xs, dt });
+}
+
+function atmIV() {
+  const c = A.chains[A.exp] || Object.values(A.chains)[0]; if (!c) return 0.4;
+  const S = c.spot, r = (c.rows || []).reduce((b, x) => !b || Math.abs(x.strike - S) < Math.abs(b.strike - S) ? x : b, null);
+  const ivs = r ? [r.call?.iv, r.put?.iv].filter(Boolean) : [];
+  return (ivs.length ? ivs.reduce((a, b) => a + b, 0) / ivs.length : 0.4) * (1 + A.ivShift);
+}
+function nice(a, b, k) {
+  const span = b - a, step0 = span / k, m = Math.pow(10, Math.floor(Math.log10(step0))), st = [1, 2, 2.5, 5, 10].map(x => x * m).find(x => x >= step0) || step0;
+  const out = []; for (let v = Math.ceil(a / st) * st; v <= b; v += st) out.push(+v.toFixed(10)); return out;
+}
+
+function renderStats(x) {
+  const el = $('anStats'); if (!x) { el.innerHTML = ''; return; }
+  const { ex, be, xs, dt } = x, S0 = spot(), now = evalAt(S0, dt.now);
+  const mx = Math.max(...ex), mn = Math.min(...ex), m = ex.length;
+  // unlimited: the extreme sits at the right edge with the curve still moving that way (a net long / short call); the
+  // left edge is bounded at 0 so it never is
+  const slopeHi = ex[m - 1] - ex[m - 2];
+  const upUnl = ex[m - 1] === mx && slopeHi > 0.5, upUnlLo = false, dnUnl = ex[m - 1] === mn && slopeHi < -0.5;
+  // probability of profit at the first expiry: lognormal from spot with the at-the-money IV
+  const T = Math.max(expT(dt.first, dt.now), 1e-4), sig = x.atmIv * Math.sqrt(T), mu = Math.log(S0) + (R - x.atmIv * x.atmIv / 2) * T;
+  let pop = 0; const cdf = s => N((Math.log(s) - mu) / sig);
+  for (let i = 0; i + 1 < xs.length; i++) if ((ex[i] + ex[i + 1]) / 2 > 0) pop += cdf(xs[i + 1]) - cdf(xs[i]);
+  if (ex[0] > 0) pop += cdf(xs[0]); if (ex[ex.length - 1] > 0) pop += 1 - cdf(xs[xs.length - 1]);
+  const r = A.camp && A.camp.result;
+  const t = (k, v, cls = '', tip = '') => `<div class="cp-tile" title="${esc(tip)}"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`;
+  el.innerHTML = `<div class="cp-tiles an-tiles">
+    ${t('P&L now', sgnMoney(now.pl), now.pl >= 0 ? 'up' : 'dn', A.campWhole ? 'The whole trade: every counted fill + the open legs at their model value now' : 'The open legs against their cost')}
+    ${t(`Max profit (at ${dt.first.slice(5).replace('-', '/')})`, upUnl || upUnlLo ? 'Unlimited' : sgnMoney(mx), 'up', 'In the price range shown')}
+    ${t(`Max loss (at ${dt.first.slice(5).replace('-', '/')})`, dnUnl ? 'Unlimited' : sgnMoney(mn), 'dn', 'In the price range shown')}
+    ${t('Break-even', be.length ? be.map(f2).join(' · ') : '—')}
+    ${t('Prob. of profit', (pop * 100).toFixed(0) + '%', '', `At ${dt.first}: lognormal from ${f2(S0)} with IV ${(x.atmIv * 100).toFixed(1)}%`)}
+    ${t('Δ delta', now.d.toFixed(0) + ' sh', '', 'Position delta in shares')}${t('Γ gamma', now.g.toFixed(1))}${t('Θ theta / day', sgnMoney(now.t), now.t >= 0 ? 'up' : 'dn')}${t('Vega / 1 vol', sgnMoney(now.vg))}
+    ${r && A.campWhole ? t('Put in / taken out', `${money(r.paid, 0)} / ${money(r.received, 0)}`, '', 'Cash of every fill counted in the campaign') : ''}
+  </div>`;
+}
+
+function renderLegs() {
+  const L = legs(), S0 = spot(), el = $('anLegs');
+  const r = A.camp && A.camp.result;
+  const rows = L.map(l => {
+    const q = quote(l), mid = midOf(l), iv = ivOf(l, S0), x = bs(S0, l.k, expT(l.exp, Date.now()), iv, l.cp === 'C');
+    const cost = l.held ? -l.basis / (l.qty * 100) : l.cost;
+    const pl = mid != null ? (l.held ? l.qty * mid * 100 + l.basis : (mid - l.cost) * l.qty * 100) : null;
+    return `<tr class="${A.off.has(l.id) ? 'off' : ''}"><td><input type="checkbox" data-on="${esc(l.id)}" ${A.off.has(l.id) ? '' : 'checked'} title="Include in the graph"></td>
+      <td>${l.held ? '<span class="tag">HELD</span>' : '<span class="tag wi">WHAT-IF</span>'}</td>
+      <td>${l.held ? `<b class="${l.qty > 0 ? 'up' : 'dn'}">${l.qty > 0 ? '+' : ''}${l.qty}</b>` : `<input class="an-qty" data-qty="${esc(l.id)}" type="number" step="1" value="${l.qty}">`}</td>
+      <td class="mono">${esc(l.exp.slice(5).replace('-', '/'))} ${l.k}${l.cp}</td>
+      <td>${f2(cost)}</td><td>${q ? `${f2(q.bid)} / ${f2(q.ask)}` : f2(mid)}</td><td>${(iv * 100).toFixed(1)}%</td>
+      <td>${(x.d * 100 * l.qty).toFixed(0)}</td><td>${(x.t * 100 * l.qty).toFixed(2)}</td><td>${(x.vg * 100 * l.qty).toFixed(2)}</td>
+      <td class="${pl >= 0 ? 'up' : 'dn'}">${pl == null ? '—' : sgnMoney(pl)}</td>
+      <td>${l.held ? '' : `<button class="btn sm" data-rm="${esc(l.id)}" title="Remove">×</button>`}</td></tr>`;
+  }).join('');
+  el.innerHTML = `<div class="tree-sec" style="display:flex;align-items:center;gap:8px">Legs${A.camp && A.camp.error ? ` <span class="dn" style="font-weight:400">· positions: ${esc(A.camp.error)}</span>` : ''}<span class="grow"></span>
+      ${Object.values(A.whatIf).some(w => w.und === A.sym) ? '<button class="btn sm" id="anClear">Clear what-if legs</button>' : ''}
+      ${r && r.realized ? `<span class="dim" style="font-weight:400">Realized on closed legs: <b class="${r.realized >= 0 ? 'up' : 'dn'}">${sgnMoney(r.realized)}</b></span>` : ''}</div>
+    <table class="tbl an-legtbl"><tr><th></th><th></th><th>Qty</th><th>Contract</th><th>Cost</th><th>Bid / Ask</th><th>IV</th><th>Δ</th><th>Θ/day</th><th>Vega</th><th>P&L open</th><th></th></tr>${rows || '<tr><td colspan="12" class="dim">No legs yet.</td></tr>'}</table>`;
+}
+
+// ---- events -----------------------------------------------------------------------------------------------------------
+function wire() {
+  $('anSym').value = A.sym;
+  $('anSym').onkeydown = e => { if (e.key === 'Enter') { setSym(e.target.value); e.target.blur(); } };
+  $('anAcct').onchange = async e => { A.acct = e.target.value || null; ST.acct = A.acct; save(); await loadCampaign(); render(); };
+  $('anChain').onclick = e => {
+    const x = e.target.closest('[data-exp]'); if (x) { A.exp = x.dataset.exp; A.scrolled = false; loadChain(A.exp).then(render, err => toast(err.message, 'err')); render(); return; }
+    const q = e.target.closest('[data-sym]'); if (!q) return;
+    const sym = q.dataset.sym.replace(/\s+/g, ''), c = A.chains[A.exp], qt = c.by[sym]; if (!qt) return;
+    const sell = q.dataset.side === 'bid', price = sell ? qt.bid : qt.ask, id = 'w' + Date.now().toString(36);
+    A.whatIf[id] = { und: A.sym, symbol: sym, exp: A.exp, cp: qt.cp, k: qt.k, qty: sell ? -1 : 1, cost: price > 0 ? price : (qt.last || 0) };
+    ST.whatIf = A.whatIf; save(); render();
+  };
+  $('anChain').onchange = e => { if (e.target.id === 'anStrikes') { A.strikes = +e.target.value; ST.strikes = A.strikes; save(); A.scrolled = false; renderChain(); } };
+  $('anCtl').oninput = e => {
+    if (e.target.id === 'anDay') { A.dayFrac = +e.target.value; ST.dayFrac = A.dayFrac; save(); renderCtl(); draw(); $('anDay').focus(); }
+    if (e.target.id === 'anIv') { A.ivShift = +e.target.value; renderCtl(); draw(); renderLegs(); $('anIv').focus(); }
+  };
+  $('anCtl').onchange = e => {
+    if (e.target.id === 'anRange') { A.range = +e.target.value; ST.range = A.range; save(); draw(); }
+    if (e.target.id === 'anWhole') { A.campWhole = e.target.checked; ST.campWhole = A.campWhole; save(); draw(); }
+  };
+  $('anLegs').onclick = e => {
+    const rm = e.target.closest('[data-rm]'); if (rm) { delete A.whatIf[rm.dataset.rm]; ST.whatIf = A.whatIf; save(); render(); return; }
+    if (e.target.id === 'anClear') { for (const [k, w] of Object.entries(A.whatIf)) if (w.und === A.sym) delete A.whatIf[k]; ST.whatIf = A.whatIf; save(); render(); }
+  };
+  $('anLegs').onchange = e => {
+    const on = e.target.closest('[data-on]'); if (on) { on.checked ? A.off.delete(on.dataset.on) : A.off.add(on.dataset.on); ST.off = [...A.off]; save(); renderCtl(); draw(); renderLegs(); return; }
+    const q = e.target.closest('[data-qty]'); if (q) { const w = A.whatIf[q.dataset.qty]; const v = Math.round(+q.value); if (w && v) { w.qty = v; ST.whatIf = A.whatIf; save(); draw(); renderLegs(); } }
+  };
+  const cv = $('anCv');
+  cv.onmousemove = e => { if (!geo) return; const r = cv.getBoundingClientRect(), x = e.clientX - r.left; A.hover = geo.x0 + (x - geo.padL) / (geo.W - geo.padL - geo.padR) * (geo.x1 - geo.x0); draw(); };
+  cv.onmouseleave = () => { A.hover = null; draw(); };
+  window.addEventListener('resize', () => draw());
+}
+async function setSym(s) {
+  s = String(s || '').trim().toUpperCase(); if (!s || s === A.sym) return;
+  A.sym = s; ST.sym = s; save(); A.chains = {}; A.exp = null; A.scrolled = false;
+  history.replaceState(null, '', '?sym=' + encodeURIComponent(s));
+  await loadAll(true);
+}
+
+wire();
+(async () => {
+  await loadAccounts();
+  await loadAll(true);
+  setInterval(() => { if (!document.hidden) loadAll(false); }, 10000);                 // quotes every 10 s
+  setInterval(() => { if (!document.hidden) loadCampaign().then(render); }, 60000);   // fills / positions every minute
+})();

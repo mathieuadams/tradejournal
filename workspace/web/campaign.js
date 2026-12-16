@@ -56,7 +56,7 @@ function drawBody(el) {
   const tile = (k, v, cls = '') => `<div class="cp-tile"><div class="k">${k}</div><div class="v ${cls}">${v}</div></div>`;
   el.innerHTML = `<div class="cp"><div class="tree-sec" style="display:flex;gap:6px;align-items:center">Trade campaign
       <select id="cpUnd" style="margin-left:6px">${[...new Set([C.und, ...groups.map(g => g.underlying)])].map(u => { const g = groups.find(x => x.underlying === u); return `<option ${u === C.und ? 'selected' : ''} value="${esc(u)}">${esc(u)}${g ? ` · ${g.open ? g.open + ' open' : 'closed'} · ${g.fills} fills` : ''}</option>`; }).join('')}</select>
-      <span class="grow"></span><button class="btn sm" id="cpReset" title="Back to: every fill since the first open leg was bought">Default fills</button><button class="btn sm" id="cpRef">⟳</button></div>
+      <span class="grow"></span><a class="btn sm" href="analyze.html?sym=${encodeURIComponent(C.und || '')}" target="_blank" title="Risk graph of this trade (P&L by price at expiry / a date / today), chain, what-if legs — own tab">Analyze ↗</a><button class="btn sm" id="cpReset" title="Back to: every fill since the first open leg was bought">Default fills</button><button class="btn sm" id="cpRef">⟳</button></div>
     <div class="cp-tiles">${tile('Put in', money(r.paid, 0))}${tile('Taken out', money(r.received, 0))}${tile(r.riskFree ? 'Locked in' : 'Still at risk', money(r.riskFree ? r.lockedIn : r.atRisk, 0), r.riskFree ? 'up' : '')}
       ${tile('Open legs now', money(r.openValue, 0))}${tile('Whole trade now', sgn(r.pnl), r.pnl >= 0 ? 'up' : 'dn')}${tile('Realized (closed legs)', sgn(r.realized), r.realized >= 0 ? 'up' : 'dn')}</div>
     ${say}

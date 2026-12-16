@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1015">
+<title>Options analyzer · Tradejournal</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%230e1015'/><path d='M3 17l6-6 4 4 8-8' stroke='%2326a69a' stroke-width='2.2' fill='none'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" class="an-app">
+  <header class="topbar">
+    <div class="brand"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/></svg><span>Options analyzer</span></div>
+    <input id="anSym" class="an-sym" spellcheck="false" autocomplete="off" placeholder="Symbol">
+    <span class="an-spot" id="anSpot"></span>
+    <select id="anAcct" title="Charles Schwab account (your positions on this underlying)"></select>
+    <div class="grow"></div>
+    <span class="pill" id="anMsg"></span>
+    <a class="pill link" href="/ws/">Workspace ↗</a>
+    <a class="pill link" href="/">← Journal</a>
+  </header>
+  <div class="an-main">
+    <section class="an-chain" id="anChain"></section>
+    <section class="an-right">
+      <div class="an-ctl" id="anCtl"></div>
+      <div class="an-graph"><canvas id="anCv"></canvas><div class="an-tip" id="anTip" hidden></div></div>
+      <div class="an-stats" id="anStats"></div>
+      <div class="an-legs" id="anLegs"></div>
+    </section>
+  </div>
+</div>
+<div class="popover" id="popover" hidden></div>
+<div class="modal-back" id="modal" hidden><div class="modal" id="modalBox"></div></div>
+<div class="toasts" id="toasts"></div>
+<script src="/config.js"></script>
+<script src="/auth.js"></script>
+<script type="module" src="analyze.js"></script>
+</body>
+</html>
