@@ -52,6 +52,41 @@ alpaca() {
 [ -n "${TABLE:-}" ] && { echo "SCHWAB_TABLE=$TABLE"; echo "SCHWAB_REGION=$REGION"; } >> "$ENV"
 mv "$ENV" /etc/workspace.env
 
+# the journal's background worker (backend/worker.py): jobs from the queue, the schedules, the Duomo overlay
+if [ -n "${JOB_QUEUE:-}" ] && [ -f /opt/workspace/backend/worker.py ]; then
+  if [ ! -f /swapfile ]; then                         # headroom for a big job next to the server
+    (fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile swap swap defaults 0 0' >> /etc/fstab) >/dev/null 2>&1 \
+      && log "swap: 2 GB" || log "swap: not added"
+  fi
+  W=/etc/tj-worker.env.new; : > "$W"; chmod 600 "$W"
+  printf 'TABLE=%s\nDATA_BUCKET=%s\nKMS_KEY_ID=%s\nJOB_QUEUE=%s\nAWS_DEFAULT_REGION=%s\nPYTHONUNBUFFERED=1\n' \
+    "$TABLE" "${DATA_BUCKET:-}" "${KMS_KEY_ID:-}" "$JOB_QUEUE" "$REGION" >> "$W"
+  mv "$W" /etc/tj-worker.env
+  cat > /etc/systemd/system/tj-worker.service.new <<'UNIT'
+[Unit]
+Description=Trade journal background worker
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+User=workspace
+EnvironmentFile=/etc/tj-worker.env
+ExecStartPre=+/bin/bash -c '/usr/bin/python3.12 -c "import boto3" 2>/dev/null || { dnf install -y -q python3.12-pip && /usr/bin/python3.12 -m pip install -q boto3; }'
+ExecStart=/usr/bin/python3.12 /opt/workspace/backend/worker.py
+KillMode=mixed
+TimeoutStopSec=20
+TimeoutStartSec=600
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+  mv /etc/systemd/system/tj-worker.service.new /etc/systemd/system/tj-worker.service
+  systemctl daemon-reload
+  systemctl enable tj-worker >/dev/null 2>&1
+  systemctl restart --no-block tj-worker && log "worker: (re)started"
+fi
+
 if [ -z "$(ls -A /var/lib/workspace 2>/dev/null)" ]; then
   aws s3 sync "s3://$BUCKET/data/" /var/lib/workspace/ --region "$REGION" --quiet || true
   chown -R workspace /var/lib/workspace

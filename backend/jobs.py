@@ -21,6 +21,9 @@ def _invoke(payload):
     if INVOKE:
         return INVOKE(payload)
     import boto3
+    if os.environ.get("JOB_QUEUE"):                    # the worker on the workspace server takes it (backend/worker.py)
+        boto3.client("sqs").send_message(QueueUrl=os.environ["JOB_QUEUE"], MessageBody=json.dumps(payload))
+        return
     fn = os.environ.get("JOB_FUNCTION") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
     boto3.client("lambda").invoke(FunctionName=fn, InvocationType="Event", Payload=json.dumps(payload).encode())
 

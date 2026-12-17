@@ -57,6 +57,13 @@ Resources:
       PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
       SSESpecification: { SSEEnabled: true }
 
+  JobQueue:                  # jobs for the worker on the workspace server (backend/worker.py)
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 86400
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+
   DataBucket:                # Databento candles and footprints (gzip JSON), strategy trades
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
@@ -249,7 +256,9 @@ Resources:
       Environment:
         Variables:
           JOB_FUNCTION: !Ref JobFunction
+          JOB_QUEUE: !Ref JobQueue
       Policies:
+        - SQSSendMessagePolicy: { QueueName: !GetAtt JobQueue.QueueName }
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - S3CrudPolicy: { BucketName: !Ref DataBucket }
         - KMSEncryptPolicy: { KeyId: !Ref BrokerKey }
@@ -272,13 +281,17 @@ Resources:
           Properties: { ApiId: !Ref HttpApi, Path: "/{proxy+}", Method: DELETE }
 
   # ---------------- background work ----------------
-  JobFunction:              # Databento downloads, studies, validations, paper simulation, the scheduled refresh
+  JobFunction:              # unused since the jobs moved to the workspace server (kept for a rollback); was: Databento downloads, studies, validations, paper simulation, the scheduled refresh
     Type: AWS::Serverless::Function
     Properties:
       Handler: jobs.handler
       Timeout: 900
       MemorySize: 4096
+      Environment:
+        Variables:
+          JOB_QUEUE: !Ref JobQueue                     # a run still going here at the switch goes on on the server
       Policies:
+        - SQSSendMessagePolicy: { QueueName: !GetAtt JobQueue.QueueName }
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
         - S3CrudPolicy: { BucketName: !Ref DataBucket }
         - KMSDecryptPolicy: { KeyId: !Ref BrokerKey }
@@ -286,25 +299,7 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:*JobFunction*"
-      Events:
-        Refresh:            # latest candles every 15 minutes in the session, the day's footprint after the close, then paper
-          Type: ScheduleV2
-          Properties:
-            ScheduleExpression: cron(2/5 * ? * * *)
-            ScheduleExpressionTimezone: America/New_York
-            Input: '{"job": "scheduled", "live": true}'
-        AfterClose:
-          Type: ScheduleV2
-          Properties:
-            ScheduleExpression: cron(25 17 ? * MON-FRI *)
-            ScheduleExpressionTimezone: America/New_York
-            Input: '{"job": "scheduled"}'
-        WeekendCatchUp:     # Databento's history lags the market by hours: Friday's last session arrives over the weekend
-          Type: ScheduleV2
-          Properties:
-            ScheduleExpression: cron(40 0/2 ? * SAT,SUN *)
-            ScheduleExpressionTimezone: America/New_York
-            Input: '{"job": "scheduled"}'
+      # no schedules: the worker on the workspace server runs them (backend/worker.py)
 
 Outputs:
   SiteUrl:
@@ -329,3 +324,7 @@ Outputs:
     Value: !Ref Table
   BrokerKeyArn:
     Value: !GetAtt BrokerKey.Arn
+  JobQueueUrl:
+    Value: !Ref JobQueue
+  JobQueueArn:
+    Value: !GetAtt JobQueue.Arn

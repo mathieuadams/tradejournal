@@ -2,7 +2,7 @@
 // chart's own timeframe — levels, 13 EMA, pivots, structure, Type 1 / 2 / 3 closes, setups taken or skipped (and why),
 // trades. Forex majors only. The multi-timeframe view (mtf.js) uses the same engine answer for its four charts.
 import { W } from './ctx.js';
-import { h, esc, toast, journalApi, popover } from './util.js';
+import { h, esc, toast, journalApi, api, popover } from './util.js';
 
 export const FX = ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD'];
 export const FAMS = [['swing', 'Swings', '#2962ff'], ['darvas', 'Darvas boxes', '#9c27b0'], ['sd', 'Supply / demand', '#ff9800'], ['rz', 'Reversal zones', '#f23645'], ['ema', '13 EMA', '#26a69a'], ['fib', 'Fib ABCD (127.2 / 161.8)', '#e040fb'], ['trend', 'Trend lines', '#00bcd4']];
@@ -36,10 +36,14 @@ export function viewFor(d, tf) {
 
 // The engine over [from, to] (dates), for the ladder `tfs` with entries on `work`.
 // (the first time for a pair, the journal downloads its history in the background: we wait, showing the progress)
+let noWorker = false;
 export async function inspect(sym, from, to, tfs, work, mode, onWait = () => {}) {
   const t0 = Date.now();
   for (;;) {
-    const r = await journalApi(`/duomo/inspect?pair=${sym}&from=${from}&to=${to}&mode=${mode}&tfs=${encodeURIComponent(tfs)}&work=${work}`);
+    const qs = `duomo/inspect?pair=${sym}&from=${from}&to=${to}&mode=${mode}&tfs=${encodeURIComponent(tfs)}&work=${work}`;
+    let r;                                                               // on this server's worker; the journal's Lambda if it's down
+    try { r = noWorker ? null : await api('jx/' + qs); } catch (e) { if (!/worker unavailable|HTTP 404/.test(e.message)) throw e; noWorker = true; }
+    if (!r) r = await journalApi('/' + qs);
     if (!r.pending) return r;
     if (Date.now() - t0 > 15 * 60000) throw new Error('The history download is taking too long: try again in a few minutes.');
     onWait(r.msg);

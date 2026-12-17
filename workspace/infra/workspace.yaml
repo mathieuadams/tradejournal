@@ -24,6 +24,10 @@ Parameters:
     Type: String
     Default: none
     Description: The journal app's data bucket (main stack output DataBucketName); the workspace reads its NQ / ES candles
+  JobQueueArn:
+    Type: String
+    Default: none
+    Description: The journal's job queue (main stack output JobQueueArn); the server's worker runs the background jobs
   AlpacaFeed:
     Type: String
     Default: iex
@@ -31,7 +35,7 @@ Parameters:
     Description: Live stream feed. iex is real time on Alpaca's free plan; sip needs the paid plan
   InstanceType:
     Type: String
-    Default: t4g.micro
+    Default: t4g.medium                                # 4 GB: the journal's background jobs and the Duomo overlay run here too
   ImageId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
@@ -76,11 +80,23 @@ Resources:
                 Resource:
                   - !Sub "arn:aws:s3:::${DataBucket}/NQ/*"
                   - !Sub "arn:aws:s3:::${DataBucket}/ES/*"
+              - Effect: Allow                          # the worker (backend/worker.py): what the job Lambda could do
+                Action: [dynamodb:Scan, dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem,
+                         dynamodb:BatchGetItem, dynamodb:BatchWriteItem, dynamodb:DescribeTable, dynamodb:ConditionCheckItem]
+                Resource:
+                  - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}"
+                  - !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}/index/*"
               - Effect: Allow
-                Action: dynamodb:Scan
-                Resource: !Sub "arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}"
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:GetObjectAttributes]
+                Resource: !Sub "arn:aws:s3:::${DataBucket}/*"
               - Effect: Allow
-                Action: kms:Decrypt
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${DataBucket}"
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:SendMessage, sqs:GetQueueAttributes]
+                Resource: !Ref JobQueueArn
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
                 Resource: !Ref KeyArn
               - Effect: Allow
                 Action: kms:Decrypt

@@ -18,7 +18,9 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -262,6 +264,25 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             return self._json({"error": f"Server error: {e}"}, 500)
 
+    def _jx(self, path, q):
+        if not COGNITO:                                # local / password mode: no journal user here
+            return self._json({"error": "worker unavailable", "worker": False}, 503)
+        h = self.headers.get("Authorization", "")
+        claims = COGNITO.verify(h[7:] if h.startswith("Bearer ") else q.get("token", "")) if COGNITO else None
+        if not claims:
+            return self._json({"error": "Sign in to the journal first.", "signin": True}, 401)
+        body = self._body() if self.command in ("POST", "PUT") else None
+        req = json.dumps({"method": self.command, "path": path, "q": q, "body": body, "sub": claims["sub"]}).encode()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{os.environ.get('WORKER_PORT', '8770')}/", data=req,
+                                                               headers={"Content-Type": "application/json"}), timeout=55) as r:
+                code, data = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            code, data = e.code, e.read()
+        except Exception:
+            return self._json({"error": "worker unavailable", "worker": False}, 503)
+        return self._send(code, data)
+
     def _static(self, path):
         if self.command != "GET":
             return self._send(405)
@@ -280,6 +301,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _api(self, p, q):
         m = self.command
+        if p.startswith("jx/"):                        # the journal's API on this server's worker (backend/worker.py)
+            return self._jx(p[2:], q)
         if p == "config":
             return self._json({"data": MKT.name, "llm": "anthropic" if llm.configured() else "demo", "model": llm.MODEL, "feed": os.environ.get("ALPACA_FEED", "iex") if MKT.name == "alpaca" else None})
         if p == "symbols":

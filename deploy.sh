@@ -48,7 +48,7 @@ setp COGNITO_CLIENT_ID "$(out UserPoolClientId)"
 setp COGNITO_REGION "$REGION"
 setp FUT_BUCKET "$(out DataBucketName)"
 aws cloudformation deploy --stack-name "$WS_STACK" --template-file workspace/infra/workspace.yaml --region "$REGION" \
-  --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "OriginSecret=$SECRET" "ParamPath=$P" "TableName=$(out TableName)" "KeyArn=$(out BrokerKeyArn)" "DataBucket=$(out DataBucketName)"
+  --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "OriginSecret=$SECRET" "ParamPath=$P" "TableName=$(out TableName)" "KeyArn=$(out BrokerKeyArn)" "DataBucket=$(out DataBucketName)" "JobQueueArn=$(out JobQueueArn)"
 # the server back to the stack's size if it was resized by hand or by the old trading-day schedule (1-2 min offline)
 WS_IID="$(wout InstanceId)"; WS_WANT="$(aws cloudformation describe-stacks --stack-name "$WS_STACK" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='InstanceType'].ParameterValue" --output text 2>/dev/null || true)"
 WS_HAVE="$(aws ec2 describe-instances --instance-ids "$WS_IID" --region "$REGION" --query "Reservations[0].Instances[0].InstanceType" --output text 2>/dev/null || true)"
@@ -61,14 +61,15 @@ fi
 [ -n "$(param ANTHROPIC_API_KEY)" ] || echo "Workspace AI is in demo mode: pass ANTHROPIC_API_KEY to deploy.sh in the workflow (env: ANTHROPIC_API_KEY: \${{ secrets.ANTHROPIC_API_KEY }})."
 REL="$(mktemp -d)/workspace.zip"
 (cd workspace && zip -qr "$REL" server web infra/ws-update.sh -x '*/__pycache__/*')
+zip -qr "$REL" backend -x '*/__pycache__/*'         # the journal's code for the worker (background jobs, Duomo overlay)
 aws s3 cp "$REL" "s3://$(wout ReleaseBucket)/release/workspace.zip" --region "$REGION"
 # refresh the settings file and the start script on the running server, restart it, show how it started
 WS_ID="$(wout InstanceId)"; WS_BUCKET="$(wout ReleaseBucket)"; WS_TABLE="$(out TableName)"
 SSM_JSON="$(mktemp)"
-WS_BUCKET="$WS_BUCKET" REGION="$REGION" P="$P" WS_TABLE="$WS_TABLE" python3 - > "$SSM_JSON" <<'PY'
+WS_BUCKET="$WS_BUCKET" REGION="$REGION" P="$P" WS_TABLE="$WS_TABLE" WS_DATA="$(out DataBucketName)" WS_KEY="$(out BrokerKeyArn)" WS_QUEUE="$(out JobQueueUrl)" python3 - > "$SSM_JSON" <<'PY'
 import json, os
 e = os.environ
-conf = f"BUCKET={e['WS_BUCKET']}\nREGION={e['REGION']}\nPARAM_PATH={e['P']}\nTABLE={e['WS_TABLE']}\nFEED=iex\n"
+conf = f"BUCKET={e['WS_BUCKET']}\nREGION={e['REGION']}\nPARAM_PATH={e['P']}\nTABLE={e['WS_TABLE']}\nFEED=iex\nDATA_BUCKET={e['WS_DATA']}\nKMS_KEY_ID={e['WS_KEY']}\nJOB_QUEUE={e['WS_QUEUE']}\n"
 print(json.dumps({"commands": [
     "cat > /etc/workspace.conf <<'CONF'\n" + conf + "CONF",
     f"aws s3 cp s3://{e['WS_BUCKET']}/release/workspace.zip /tmp/ws.zip --region {e['REGION']} --quiet && unzip -o -q -j /tmp/ws.zip infra/ws-update.sh -d /tmp/wsu && install -m 755 /tmp/wsu/ws-update.sh /usr/local/bin/ws-update",
@@ -76,6 +77,7 @@ print(json.dumps({"commands": [
     "systemctl restart workspace",
     "sleep 8",
     "journalctl -u workspace --no-pager -n 15",
+    "journalctl -u tj-worker --no-pager -n 5",
     "curl -s -o /dev/null -w 'local http %{http_code}\\n' localhost:8765/ws/ || true",
 ]}))
 PY
