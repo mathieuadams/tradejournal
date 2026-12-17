@@ -14,24 +14,29 @@ export async function authToken() { if (LOCAL || !window.Auth) return null; retu
 export async function authHeaders() { const t = await authToken(); return t ? { Authorization: 'Bearer ' + t } : {}; }
 export function toSignIn() { location.assign('/'); }
 // The journal's own API (same sign-in): Unusual Whales data uses the token saved on the journal's Data page.
-// ---- idle: 30 minutes without touching the page (mouse, keys, scroll, touch) -> paused: no more server calls (the
-// background jobs stop 30 minutes later); a click anywhere reconnects (reloads the page) ----
+// ---- idle: 25 minutes without touching the page -> "Still there?" warning with a 5-minute countdown (any click/key
+// dismisses it); no answer -> disconnected: no more server calls (background jobs stop 30 minutes later); click reconnects ----
 (() => {
   if (window.__tjIdleInit) return;
   window.__tjIdleInit = true;
-  const MIN = 30;
-  let last = Date.now();
-  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { last = Date.now(); }, { passive: true, capture: true });
+  const WARN = 25, GRACE = 5;                              // warning after 25 min idle, disconnect 5 min later
+  let last = Date.now(), box = null;
+  const css = 'position:fixed;inset:0;z-index:99999;background:rgba(10,12,16,.82);display:flex;align-items:center;justify-content:center;font:500 15px Inter,system-ui,sans-serif;color:#d1d4dc;text-align:center;backdrop-filter:blur(2px)';
+  const show = html => { if (!box) { box = document.createElement('div'); box.style.cssText = css; document.body.appendChild(box); } box.innerHTML = html; };
+  const touch = () => { if (window.__tjIdle) return; last = Date.now(); if (box) { box.remove(); box = null; } };
+  for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, touch, { passive: true, capture: true });
   setInterval(() => {
-    if (window.__tjIdle || Date.now() - last < MIN * 60 * 1000) return;
-    window.__tjIdle = true;
-    const d = document.createElement('div');
-    d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,12,16,.82);display:flex;align-items:center;justify-content:center;cursor:pointer;font:500 15px Inter,system-ui,sans-serif;color:#d1d4dc;text-align:center;backdrop-filter:blur(2px)';
-    d.innerHTML = `<div><div style="font-size:20px;font-weight:700;margin-bottom:8px">Paused</div><div>No activity for ${MIN} minutes: disconnected to save costs.</div><div style="margin-top:14px;color:#5b8cff">Click anywhere to reconnect</div></div>`;
-    d.onclick = () => location.reload();
-    document.body.appendChild(d);
-    dispatchEvent(new Event('tj-idle'));                   // live streams close
-  }, 30000);
+    if (window.__tjIdle) return;
+    const idle = (Date.now() - last) / 1000, left = Math.ceil(WARN * 60 + GRACE * 60 - idle);
+    if (left <= 0) {
+      window.__tjIdle = true;
+      show(`<div><div style="font-size:20px;font-weight:700;margin-bottom:8px">Disconnected</div><div>No activity for ${WARN + GRACE} minutes.</div><div style="margin-top:14px;color:#5b8cff">Click anywhere to reconnect</div></div>`);
+      box.style.cursor = 'pointer'; box.onclick = () => location.reload();
+      dispatchEvent(new Event('tj-idle'));                 // live streams close
+    } else if (idle >= WARN * 60) {
+      show(`<div style="background:#1e222d;border:1px solid #2a2e39;border-radius:10px;padding:22px 30px"><div style="font-size:18px;font-weight:700;margin-bottom:8px">Still there?</div><div>Disconnecting in <b>${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</b> to save costs.</div><button style="margin-top:14px;background:#2962ff;color:#fff;border:0;border-radius:6px;padding:8px 18px;font:600 14px Inter,system-ui,sans-serif;cursor:pointer">Stay connected</button></div>`);
+    }
+  }, 1000);
 })();
 
 export async function journalApi(path, body) {
