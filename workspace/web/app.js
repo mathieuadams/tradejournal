@@ -246,6 +246,7 @@ const resubscribe = debounce(async () => {
   const syms = wantedSymbols().join(','); if (syms === esSyms && es && es.readyState !== 2) return;
   esSyms = syms; if (es) es.close();
   const tok = await authToken();
+  if (window.__tjIdle) return;
   es = new EventSource(BASE + '/api/stream?symbols=' + encodeURIComponent(syms) + (tok ? '&token=' + encodeURIComponent(tok) : ''));
   es.addEventListener('bar', e => onBar(JSON.parse(e.data)));
   es.addEventListener('paper', e => onPaper(JSON.parse(e.data)));
@@ -567,3 +568,5 @@ async function boot() {
   if (W.state.bottom) toggleBottom(true);
 }
 boot();
+
+addEventListener('tj-idle', () => { try { es && es.close(); } catch { /* closed */ } });

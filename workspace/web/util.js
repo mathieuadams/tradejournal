@@ -14,7 +14,28 @@ export async function authToken() { if (LOCAL || !window.Auth) return null; retu
 export async function authHeaders() { const t = await authToken(); return t ? { Authorization: 'Bearer ' + t } : {}; }
 export function toSignIn() { location.assign('/'); }
 // The journal's own API (same sign-in): Unusual Whales data uses the token saved on the journal's Data page.
+// ---- idle: 30 minutes without touching the page (mouse, keys, scroll, touch) -> paused: no more server calls (the
+// background jobs stop 30 minutes later); a click anywhere reconnects (reloads the page) ----
+(() => {
+  if (window.__tjIdleInit) return;
+  window.__tjIdleInit = true;
+  const MIN = 30;
+  let last = Date.now();
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { last = Date.now(); }, { passive: true, capture: true });
+  setInterval(() => {
+    if (window.__tjIdle || Date.now() - last < MIN * 60 * 1000) return;
+    window.__tjIdle = true;
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,12,16,.82);display:flex;align-items:center;justify-content:center;cursor:pointer;font:500 15px Inter,system-ui,sans-serif;color:#d1d4dc;text-align:center;backdrop-filter:blur(2px)';
+    d.innerHTML = `<div><div style="font-size:20px;font-weight:700;margin-bottom:8px">Paused</div><div>No activity for ${MIN} minutes: disconnected to save costs.</div><div style="margin-top:14px;color:#5b8cff">Click anywhere to reconnect</div></div>`;
+    d.onclick = () => location.reload();
+    document.body.appendChild(d);
+    dispatchEvent(new Event('tj-idle'));                   // live streams close
+  }, 30000);
+})();
+
 export async function journalApi(path, body) {
+  if (window.__tjIdle) return new Promise(() => {});      // paused (idle): no calls until reconnected
   const C = window.TJ_CONFIG || {};
   if (!C.apiUrl) throw new Error('This comes from the journal: open the workspace from the journal (signed in).');
   const r = await fetch(C.apiUrl + path, body === undefined ? { headers: await authHeaders() }
@@ -31,6 +52,7 @@ if ((window.TJ_CONFIG || {}).apiUrl && !window.__tjBeat) {
   setTimeout(beat, 3000); setInterval(beat, 5 * 60 * 1000);
 }
 export async function api(path, body, method) {
+  if (window.__tjIdle) return new Promise(() => {});
   const headers = await authHeaders();
   const opt = body === undefined ? { method: method || 'GET', headers } : { method: method || 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   const r = await fetch(BASE + '/api/' + path, opt);

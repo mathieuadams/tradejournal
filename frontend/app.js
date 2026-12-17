@@ -10,7 +10,28 @@ const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/
 const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2600); }
 
+// ---- idle: 30 minutes without touching the page (mouse, keys, scroll, touch) -> paused: no more server calls (the
+// background jobs stop 30 minutes later); a click anywhere reconnects (reloads the page) ----
+(() => {
+  if (window.__tjIdleInit) return;
+  window.__tjIdleInit = true;
+  const MIN = 30;
+  let last = Date.now();
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { last = Date.now(); }, { passive: true, capture: true });
+  setInterval(() => {
+    if (window.__tjIdle || Date.now() - last < MIN * 60 * 1000) return;
+    window.__tjIdle = true;
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,12,16,.82);display:flex;align-items:center;justify-content:center;cursor:pointer;font:500 15px Inter,system-ui,sans-serif;color:#d1d4dc;text-align:center;backdrop-filter:blur(2px)';
+    d.innerHTML = `<div><div style="font-size:20px;font-weight:700;margin-bottom:8px">Paused</div><div>No activity for ${MIN} minutes: disconnected to save costs.</div><div style="margin-top:14px;color:#5b8cff">Click anywhere to reconnect</div></div>`;
+    d.onclick = () => location.reload();
+    document.body.appendChild(d);
+    dispatchEvent(new Event('tj-idle'));                   // live streams close
+  }, 30000);
+})();
+
 async function api(path, { method = 'GET', body } = {}) {
+  if (window.__tjIdle) return new Promise(() => {});      // paused (idle): no calls until reconnected
   const token = await Auth.token();
   if (!token) { Auth.login(); return new Promise(() => {}); }
   let r;
