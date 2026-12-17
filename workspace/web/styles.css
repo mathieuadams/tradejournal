@@ -622,3 +622,7 @@ i.k-exp { border-color: #2962ff !important; } i.k-mid { border-top: 2px dashed #
 .nw-h { font-size: 12.5px; line-height: 1.35; font-weight: 500; }
 .nw-m { font-size: 11px; margin-top: 3px; } .nw-m a { color: #5b8cff; }
 .nw-s { font-size: 12px; line-height: 1.45; margin-top: 6px; color: var(--muted, #b2b5be); }
+.pd-v .pd-u { color: var(--text, #d1d4dc); margin-right: auto; padding-right: 8px; }
+.pd-v .pd-u:empty { display: none; }
+.pd-v .pd-u i { font-style: normal; }
+.pd-v .pd-u + .dim { margin-right: 8px; }

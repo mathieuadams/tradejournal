@@ -240,6 +240,7 @@ let es = null, esSyms = '';
 function wantedSymbols() {
   const s = new Set(W.state.tabs.map(t => t.symbol)); W.state.watchlist.forEach(x => s.add(x));
   if (W.account) { W.account.positions.forEach(p => s.add(p.symbol)); W.account.orders.forEach(o => s.add(o.symbol)); }
+  for (const a of (W.live && W.live.accounts) || []) for (const p of a.positions || []) s.add(p.underlying || p.symbol);   // the broker positions' stocks (their price in the dock)
   return [...s].sort();
 }
 const resubscribe = debounce(async () => {
@@ -292,6 +293,8 @@ function streamPill(st) {
   el.classList.toggle('ok', live || !mkt); el.classList.toggle('warn', !live && mkt);
 }
 W.refreshQuotes = refreshQuotes;
+let liveSyms = '';
+W.on('live', () => { const k = wantedSymbols().join(','); if (k !== liveSyms) { liveSyms = k; resubscribe(); refreshQuotes(); } });   // new broker positions: their stocks' prices
 
 // ------------------------------------------------------------------------------------------------ paper trading
 W.placeOrder = async (req, { confirm } = {}) => {

@@ -6,7 +6,8 @@
 //  - the chart: your Schwab fills on the symbol (stock fills at their price; option fills on the underlying's candle,
 //    e.g. "BTO 2 350C"), the stock position's average price and your working orders (cancel with ×)
 import { W } from './ctx.js';
-import { $, h, esc, api, toast, money, popover, closePopover, confirmDialog, modal, closeModal } from './util.js';
+import { $, h, esc, api, toast, money, priceDigits, popover, closePopover, confirmDialog, modal, closeModal } from './util.js';
+import { fmtPrice } from './chart.js';
 
 const L = W.live = { accounts: [], fills: [], orders: [], err: '', configured: null, fake: false };
 const S = () => { W.state.liveAcct ??= null; W.state.broker ??= 'paper'; return W.state; };
@@ -209,6 +210,13 @@ function execs() {
 }
 
 // ---------------------------------------------------------------- the positions dock (left, under the equity)
+// an option's stock: last price and the day's change (live from the quotes)
+function undPx(u) {
+  const q = W.quotes[u]; if (!q || q.last == null) return '';
+  const ch = q.prev ? (q.last - q.prev) / q.prev * 100 : null;
+  return `${esc(u)} ${fmtPrice(q.last, priceDigits(q.last))}${ch == null ? '' : ` <i class="${ch >= 0 ? 'up' : 'dn'}">${ch >= 0 ? '+' : ''}${ch.toFixed(1)}%</i>`}`;
+}
+W.on('quotes', () => { for (const e of document.querySelectorAll('#posdock .pd-u')) e.innerHTML = undPx(e.dataset.u); });
 function renderDock() {
   const el = $('#posdock'); if (!el) return;
   const a = acct(), on = W.state.posDock !== false && !!a;
@@ -220,7 +228,7 @@ function renderDock() {
   el.innerHTML = `<div class="pd-head"><b>Positions</b><span class="dim">${esc(a.label)}</span><span class="tag live">LIVE</span><span class="grow"></span><button class="icon-btn" data-pd="ref" title="Refresh">⟳</button><button class="icon-btn" data-pd="hide" title="Hide (the list button next to the equity shows it again)">✕</button></div>
     <div class="pd-list">${ps.map(p => `<div class="pd-row${p.underlying === sym ? ' cur' : ''}" data-pd-pos="${esc(p.symbol)}" data-und="${esc(p.underlying || p.symbol)}" title="Open on the chart${p.asset === 'option' ? ' with the option chain on this contract' : ''}">
         <div class="pd-l">${lab(p)}</div><div class="pd-q ${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty > 0 ? '+' : ''}${+p.qty.toFixed(4)}</div>
-        <div class="pd-v"><span class="dim">${money(p.value, 0)}</span> <b class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${p.pnl > 0 ? '+' : ''}${money(p.pnl, 0)}</b></div></div>`).join('') || '<div class="dim" style="padding:10px">No positions.</div>'}</div>
+        <div class="pd-v">${p.asset === 'option' ? `<span class="pd-u" data-u="${esc(p.underlying)}">${undPx(p.underlying)}</span> ` : ''}<span class="dim">${money(p.value, 0)}</span> <b class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${p.pnl > 0 ? '+' : ''}${money(p.pnl, 0)}</b></div></div>`).join('') || '<div class="dim" style="padding:10px">No positions.</div>'}</div>
     <div class="pd-foot"><span class="dim">${ps.length} position${ps.length === 1 ? '' : 's'} · open P&L</span><b class="${tot >= 0 ? 'up' : 'dn'}">${tot >= 0 ? '+' : ''}${money(tot, 0)}</b></div>
     <div class="pd-news" id="pdNews"></div>`;
   renderNews();
