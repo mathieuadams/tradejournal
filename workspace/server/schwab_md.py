@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from market import aggregate, bucket_start, is_crypto, parse_tf, rth_bar, UNIT_SEC, NAMES
 
@@ -155,9 +156,11 @@ class Schwab:
             q, ref = x.get("quote") or {}, x.get("reference") or {}
             if q.get("lastPrice") is None:
                 continue
-            out[s] = {"last": q["lastPrice"], "prev": q.get("closePrice"), "open": q.get("openPrice"), "high": q.get("highPrice"),
+            last = q["mark"] if overnight() and q.get("mark") else q["lastPrice"]   # overnight: the 24/5 quote
+            out[s] = {"last": last, "prev": q.get("closePrice"), "open": q.get("openPrice"), "high": q.get("highPrice"),
                       "low": q.get("lowPrice"), "volume": q.get("totalVolume"), "bid": q.get("bidPrice"), "ask": q.get("askPrice"),
-                      "name": NAMES.get(s) or ref.get("description") or s, "t": (q.get("tradeTime") or 0) / 1000}
+                      "name": NAMES.get(s) or ref.get("description") or s, "t": (q.get("tradeTime") or 0) / 1000,
+                      "mark": q.get("mark"), "qt": (q.get("quoteTime") or 0) / 1000}
         return out
 
     def chain(self, und, exp=None):
@@ -205,6 +208,19 @@ def _utc(s):
         return d.astimezone(timezone.utc).isoformat()
     except ValueError:
         return s
+
+
+NY = ZoneInfo("America/New_York")
+
+
+def overnight(t=None):
+    """Schwab's overnight session: 8 pm - 4 am New York, Sunday night to Friday morning."""
+    d = datetime.fromtimestamp(t or time.time(), NY)
+    if d.hour >= 20:
+        return d.weekday() in (6, 0, 1, 2, 3)
+    if d.hour < 4:
+        return d.weekday() in (0, 1, 2, 3, 4)
+    return False
 
 
 def attach(m, sch):
@@ -282,7 +298,15 @@ def attach(m, sch):
                 sch.err = str(e)[:160]
                 m.want["stocks"] = set(live["syms"])     # Schwab down: back to Alpaca's stream
                 continue
+            night = overnight()
             for s, x in q.items():
+                if night and x.get("mark") and x.get("qt"):     # 8 pm - 4 am ET (Schwab 24/5): the overnight quote, as on thinkorswim
+                    key = (x["qt"], x["mark"])
+                    if live["seen"].get(s) != key:
+                        live["seen"][s] = key
+                        sch.tick = time.time()
+                        m._trade(s, x["mark"], 0, x["qt"] if x["qt"] > time.time() - 120 else time.time())
+                    continue
                 key = (x["t"], x["last"])
                 if live["seen"].get(s) == key or not x["t"]:
                     continue
