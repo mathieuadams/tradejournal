@@ -412,11 +412,25 @@ def market_open(t=None):
     return not ("17:00" <= hm < "18:00")
 
 
+ACTIVE_MIN = int(os.environ.get("ACTIVE_MIN", "30"))
+
+
 def scheduled(ctx=None, live=False):
+    """The 5-minute job (live) runs only while the app is in use (a journal or workspace page open in the last ACTIVE_MIN
+    minutes); nothing is lost while away: paper strategies re-run from their start and the candles catch up at the next
+    run. The after-close and weekend runs (a few a day) always run."""
     if live and not market_open():
         return {"skipped": "market closed"}
     out = {}
     for sub in db.owners():
+        if live:
+            try:
+                idle = time.time() - db.last_seen(sub)
+            except Exception:
+                idle = 0
+            if idle > ACTIVE_MIN * 60:
+                out[sub] = f"skipped: app not used for {int(idle // 60)} min"
+                continue
         try:
             out[sub] = refresh(sub, ctx=ctx)
         except Exception as e:

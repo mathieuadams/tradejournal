@@ -1349,6 +1349,7 @@ def handler(event, context):
         sub = claims["sub"]
         try:
             db.note_owner(sub)                         # the single user's id, for the scheduled jobs (no table scans)
+            db.note_seen(sub)                          # in use now: the 5-minute background jobs run only then
         except Exception as e:
             print("owner note failed", e)
     except KeyError:

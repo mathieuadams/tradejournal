@@ -141,6 +141,24 @@ def note_owner(sub):
         put({"PK": OWNER[0], "SK": OWNER[1], "subs": _owners})
 
 
+_seen = {}
+
+
+def note_seen(sub):
+    """The user is using the app (journal or workspace): kept at most every 5 minutes per Lambda container."""
+    import time as _t
+    now = _t.time()
+    if not sub or now - _seen.get(sub, 0) < 300:
+        return
+    _seen[sub] = now
+    put({"PK": f"USER#{sub}", "SK": "SEEN", "at": int(now)})
+
+
+def last_seen(sub):
+    it = get(f"USER#{sub}", "SEEN")
+    return int(it["at"]) if it and it.get("at") else 0
+
+
 def Attr_eq(k, v):
     from boto3.dynamodb.conditions import Attr
     return Attr(k).eq(v)

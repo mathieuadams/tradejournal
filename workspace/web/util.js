@@ -23,6 +23,13 @@ export async function journalApi(path, body) {
   if (!r.ok) throw new Error((j && (j.error || j.message)) || `HTTP ${r.status}`);
   return j;
 }
+// in use: tell the journal every 5 minutes while a Workspace / Duomo / Analyzer tab is open, so its 5-minute background
+// jobs run (they stop 30 minutes after the last open page)
+if ((window.TJ_CONFIG || {}).apiUrl && !window.__tjBeat) {
+  window.__tjBeat = true;
+  const beat = () => journalApi('me').catch(() => {});
+  setTimeout(beat, 3000); setInterval(beat, 5 * 60 * 1000);
+}
 export async function api(path, body, method) {
   const headers = await authHeaders();
   const opt = body === undefined ? { method: method || 'GET', headers } : { method: method || 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
