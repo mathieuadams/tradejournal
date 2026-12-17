@@ -62,6 +62,13 @@ def handler(event, ctx=None):
         return scheduled(ctx, live=bool(event.get("live")))
     sub, name, job, p = event["sub"], event.get("name") or "data", event["job"], event.get("params") or {}
     space.set(event.get("space"))
+    try:                                                # nothing runs on while the app isn't used: long downloads and
+        idle = time.time() - db.last_seen(sub)          # "until stopped" optimizers end ACTIVE_MIN minutes after the
+    except Exception:                                   # last page was closed or paused
+        idle = 0
+    if idle > ACTIVE_MIN * 60:
+        set_status(sub, name, status="done", msg=f"Stopped: the app wasn't used for {int(idle // 60)} minutes. Press Run again to go on.")
+        return {"stopped": "idle"}
     prog = lambda m: set_status(sub, name, status="running", msg=m)
     dl = _deadline(ctx)
     try:
