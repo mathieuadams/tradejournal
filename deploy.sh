@@ -48,7 +48,7 @@ setp COGNITO_CLIENT_ID "$(out UserPoolClientId)"
 setp COGNITO_REGION "$REGION"
 setp FUT_BUCKET "$(out DataBucketName)"
 aws cloudformation deploy --stack-name "$WS_STACK" --template-file workspace/infra/workspace.yaml --region "$REGION" \
-  --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "OriginSecret=$SECRET" "ParamPath=$P" "TableName=$(out TableName)" "KeyArn=$(out BrokerKeyArn)" "DataBucket=$(out DataBucketName)" "JobQueueArn=$(out JobQueueArn)"
+  --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "OriginSecret=$SECRET" "ParamPath=$P" "TableName=$(out TableName)" "KeyArn=$(out BrokerKeyArn)" "DataBucket=$(out DataBucketName)" "JobQueueArn=$(out JobQueueArn)" "InstanceType=${WS_TYPE:-t4g.medium}"
 # the server back to the stack's size if it was resized by hand or by the old trading-day schedule (1-2 min offline)
 WS_IID="$(wout InstanceId)"; WS_WANT="$(aws cloudformation describe-stacks --stack-name "$WS_STACK" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='InstanceType'].ParameterValue" --output text 2>/dev/null || true)"
 WS_HAVE="$(aws ec2 describe-instances --instance-ids "$WS_IID" --region "$REGION" --query "Reservations[0].Instances[0].InstanceType" --output text 2>/dev/null || true)"
