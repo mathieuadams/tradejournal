@@ -8,6 +8,8 @@ import { Chart, newId, nyParts, fmtPrice } from './chart.js';
 import { compile, run, tfSeconds, securityRequests } from './pine.js';
 import { LIBRARY } from './library.js';
 import { W } from './ctx.js';
+import { startClock } from './clock.js';
+import * as LINK from './link.js';
 import { $, $$, h, esc, api, toast, debounce, throttle, popover, closePopover, popAt, confirmDialog, money, priceDigits, nyNow, modal, closeModal, BASE, LOCAL, authToken, toSignIn } from './util.js';
 import { initPanels, openSide, toggleBottom, indicatorSettings } from './panels.js';
 import { openLibrary, openSymbolSearch, openTfPopover } from './dialogs.js';
@@ -563,6 +565,11 @@ async function boot() {
   $('#rpPlay').onclick = playReplay; $('#rpStep').onclick = replayStep; $('#rpExit').onclick = exitReplay;
   renderDrawbar(); renderRanges(); quickTrade(); keys();
   initPanels(); initEditor(); initChat();
+  startClock($('#wsClock'));
+  const lk = $('#chartLink'); if (lk) lk.innerHTML = LINK.chip('chart');           // symbol link (thinkorswim style)
+  LINK.wireChips((who, c) => { if (who === 'chart' && c) LINK.publish('chart', W.tab().symbol); W.emit('link', who); });
+  LINK.onLink('chart', s => W.setSymbol(s));
+  W.on('tab', () => LINK.publish('chart', W.tab().symbol));
   setInterval(tickClock, 1000); tickClock();
   try { W.account = await api('paper'); W.emit('account', W.account); } catch { /* server down */ }
   await activate(W.state.active);

@@ -8,6 +8,7 @@
 // - max profit / max loss in the range, break-evens, the probability of profit (lognormal, the at-the-money IV), the
 //   position's delta / gamma / theta / vega; a crosshair readout.
 import { esc, api, money, toast, h, modal, closeModal } from './util.js';
+import * as LINK from './link.js';
 
 const qs = new URLSearchParams(location.search);
 const ST = (() => { try { return JSON.parse(localStorage.getItem('an-state') || '{}'); } catch { return {}; } })();
@@ -418,6 +419,9 @@ async function refreshPos() { await loadAccounts(); await loadCampaign(); render
 // ---- events -----------------------------------------------------------------------------------------------------------
 function wire() {
   $('anSym').value = A.sym;
+  $('anLink').innerHTML = LINK.chip('analyze');
+  LINK.wireChips();
+  LINK.onLink('analyze', s => setSym(s, true));
   $('anSym').onkeydown = e => { if (e.key === 'Enter') { setSym(e.target.value); e.target.blur(); } };
   $('anAcct').onchange = async e => { A.acct = e.target.value || null; ST.acct = A.acct; save(); await loadCampaign(); render(); };
   $('anChain').onclick = e => {
@@ -454,8 +458,10 @@ function wire() {
   cv.onmouseleave = () => { A.hover = null; draw(); };
   window.addEventListener('resize', () => draw());
 }
-async function setSym(s) {
+async function setSym(s, fromLink) {
   s = String(s || '').trim().toUpperCase(); if (!s || s === A.sym) return;
+  if (!fromLink) LINK.publish('analyze', s);
+  $('anSym').value = s;
   A.sym = s; ST.sym = s; save(); A.chains = {}; A.exp = null; A.scrolled = false;
   history.replaceState(null, '', '?sym=' + encodeURIComponent(s));
   await loadAll(true);

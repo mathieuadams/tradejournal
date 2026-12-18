@@ -1,11 +1,12 @@
 // Options panel: the option chain of the chart's symbol (Alpaca, or Black-Scholes on simulated data), an order ticket
 // for the Alpaca paper account, and its option positions.
 import { W } from './ctx.js';
+import * as LINK from './link.js';
 import { h, esc, api, toast, money } from './util.js';
 import { isLive, placeOptionLive, placeLive, cancelLive, acct as liveAcct } from './live.js';
 import { renderCampaign, setCampaignUnderlying } from './campaign.js';
 
-const O = { sym: null, exps: [], exp: null, chain: null, n: 12, cols: 'basic', sel: null, err: null, source: '', busy: false };
+const O = { own: null, sym: null, exps: [], exp: null, chain: null, n: 12, cols: 'basic', sel: null, err: null, source: '', busy: false };
 let root = null, timer = null;
 
 const f2 = v => v == null || !Number.isFinite(+v) ? '—' : (+v).toFixed(2);
@@ -51,12 +52,17 @@ export function mountOptions(el) {
   body.oninput = e => { const t = e.target; if (O.sel && t.id === 'opQty') { O.sel.qty = Math.max(1, Math.floor(+t.value || 1)); ticketMath(); } if (O.sel && t.id === 'opLim') { O.sel.limit = +t.value; ticketMath(); } if (O.sel && t.id === 'opStop') { O.sel.stop = +t.value; ticketMath(); } };
   load();
   clearInterval(timer);
-  timer = setInterval(() => { if (!root || !root.isConnected) return clearInterval(timer); if (W.tab().symbol !== O.sym) load(); else if (!O.busy) loadChain(true); }, 10000);
+  timer = setInterval(() => { if (!root || !root.isConnected) return clearInterval(timer); if (optSym() !== O.sym) load(); else if (!O.busy) loadChain(true); }, 10000);
 }
 
+// the panel's symbol: the one its link colour last brought (the chart's when both share a colour; kept when not linked)
+const optSym = () => O.own || W.tab().symbol;
+LINK.onLink('options', s => { O.own = s; if (s !== O.sym && root && root.isConnected) load(); });
+W.on('link', who => { if (who === 'options' && LINK.color('options') && LINK.color('options') === LINK.color('chart')) { O.own = W.tab().symbol; load(); } });
 let loadId = 0;
 async function load(force) {
-  const sym = W.tab().symbol;
+  if (!O.own) O.own = W.tab().symbol;
+  const sym = optSym();
   if (sym !== O.sym || force || !O.exps.length) {
     const id = ++loadId;                                   // only the newest load goes on (a symbol change can start two)
     O.sym = sym; O.exps = []; O.exp = null; O.chain = null; O.sel = null; O.err = null; render();
@@ -112,7 +118,7 @@ function renderBody(el, quiet) {
   const hx = heldExps();
   const exps = O.exps.length ? `<div class="op-exps">${O.exps.slice(0, 40).map(e => `<button class="${e === O.exp ? 'on' : ''}${hx[e] ? ' has' : ''} k-${(O.kinds || {})[e] || 'W'}" data-exp="${e}" title="${KIND[(O.kinds || {})[e] || 'W']}${hx[e] ? ' · ' + esc(hx[e]) : ''}"><b>${expLabel(e)}${hx[e] ? ' ●' : ''}</b><span>${dte(e)} <i class="ek">${KTAG[(O.kinds || {})[e] || 'W']}</i></span></button>`).join('')}</div>` : '';
   const fold = !!W.state.opFold;
-  const head = `<div class="op-head"><button class="btn sm" data-a="fold" title="${fold ? 'Show' : 'Hide'} the option chain">${fold ? '▸ Show chain' : '▾ Hide chain'}</button><div><b class="op-sym">${esc(O.sym || '')}</b> ${C ? `<span class="mono">${f2(C.spot)}</span>` : ''}${O.exp ? ` <span class="dim">· ${expLabel(O.exp)} ${KIND[(C && C.kind) || (O.kinds || {})[O.exp] || 'W'].toLowerCase()}</span>` : ''}${C && C.em && C.em.em ? ` <span class="op-em" title="Expected move to ${expLabel(O.exp)}: 1 standard deviation from the at-the-money IV (${pct(C.em.iv)}), spot × IV × √time, as in thinkorswim — about a 68% chance of closing inside. At-the-money ${C.em.strike} straddle: ${f2(C.em.straddle)}.">EM <b>±${f2(C.em.em)}</b> (${(C.em.em / C.spot * 100).toFixed(1)}%) · <span class="mono">${f2(C.em.lo)} – ${f2(C.em.hi)}</span>${C.em.straddle ? ` · straddle ${f2(C.em.straddle)}` : ''}</span>` : ''}</div><span class="grow"></span><a class="btn sm" href="analyze.html?sym=${encodeURIComponent(O.sym || '')}" target="_blank" title="Options analyzer: chain + risk graph of your position and what-if legs (own tab)">Analyze ↗</a>
+  const head = `<div class="op-head">${LINK.chip('options')}<button class="btn sm" data-a="fold" title="${fold ? 'Show' : 'Hide'} the option chain">${fold ? '▸ Show chain' : '▾ Hide chain'}</button><div><b class="op-sym">${esc(O.sym || '')}</b> ${C ? `<span class="mono">${f2(C.spot)}</span>` : ''}${O.exp ? ` <span class="dim">· ${expLabel(O.exp)} ${KIND[(C && C.kind) || (O.kinds || {})[O.exp] || 'W'].toLowerCase()}</span>` : ''}${C && C.em && C.em.em ? ` <span class="op-em" title="Expected move to ${expLabel(O.exp)}: 1 standard deviation from the at-the-money IV (${pct(C.em.iv)}), spot × IV × √time, as in thinkorswim — about a 68% chance of closing inside. At-the-money ${C.em.strike} straddle: ${f2(C.em.straddle)}.">EM <b>±${f2(C.em.em)}</b> (${(C.em.em / C.spot * 100).toFixed(1)}%) · <span class="mono">${f2(C.em.lo)} – ${f2(C.em.hi)}</span>${C.em.straddle ? ` · straddle ${f2(C.em.straddle)}` : ''}</span>` : ''}</div><span class="grow"></span><a class="btn sm" href="analyze.html?sym=${encodeURIComponent(O.sym || '')}" target="_blank" title="Options analyzer: chain + risk graph of your position and what-if legs (own tab)">Analyze ↗</a>
     <label class="op-mini">Strikes <select id="opN">${[8, 12, 20, 40, 999].map(n => `<option value="${n}" ${O.n === n ? 'selected' : ''}>${n === 999 ? 'All' : '±' + n}</option>`).join('')}</select></label>
     <label class="op-mini">Columns <select id="opCols"><option value="basic" ${O.cols === 'basic' ? 'selected' : ''}>Price · IV · Δ</option><option value="greeks" ${O.cols === 'greeks' ? 'selected' : ''}>Greeks</option></select></label></div>`;
   const top = '<div id="opPos"></div>', bottom = '<div id="opCamp"></div>';
@@ -259,7 +265,8 @@ export function selectPos(sym) {
   if (p.asset === 'option' || /\d{6}[CP]\d{8}$/.test(sym)) {
     const m = /(\d{2})(\d{2})(\d{2})[CP]\d{8}$/.exec(sym); const exp = m ? `20${m[1]}-${m[2]}-${m[3]}` : null;
     O.want = { symbol: sym, exp, qty: p.qty };
-    if (W.tab().symbol !== und) { W.setSymbol(und); setTimeout(() => load(), 300); return; }
+    O.own = und;
+    if (O.sym !== und || W.tab().symbol !== und) { W.setSymbol(und); setTimeout(() => load(), 300); return; }
     if (exp && O.exps.includes(exp) && exp !== O.exp) { O.exp = exp; O.sel = null; loadChain(); return; }
     if (findLeg(sym)) { O.want = null; pick(sym, p.qty > 0 ? 'bid' : 'ask', Math.abs(p.qty)); }
     render(true);

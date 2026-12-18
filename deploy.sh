@@ -52,7 +52,8 @@ aws cloudformation deploy --stack-name "$WS_STACK" --template-file workspace/inf
 # the server back to the stack's size if it was resized by hand or by the old trading-day schedule (1-2 min offline)
 WS_IID="$(wout InstanceId)"; WS_WANT="$(aws cloudformation describe-stacks --stack-name "$WS_STACK" --region "$REGION" --query "Stacks[0].Parameters[?ParameterKey=='InstanceType'].ParameterValue" --output text 2>/dev/null || true)"
 WS_HAVE="$(aws ec2 describe-instances --instance-ids "$WS_IID" --region "$REGION" --query "Reservations[0].Instances[0].InstanceType" --output text 2>/dev/null || true)"
-if [ -n "$WS_WANT" ] && [ "$WS_WANT" != "None" ] && [ -n "$WS_HAVE" ] && [ "$WS_HAVE" != "None" ] && [ "$WS_HAVE" != "$WS_WANT" ]; then
+WS_NIGHT=$(( 10#$(TZ=America/Los_Angeles date +%H) < 6 ))   # midnight-6 am Pacific: the night size (t4g.micro) is meant
+if [ "$WS_NIGHT" = 0 ] && [ -n "$WS_WANT" ] && [ "$WS_WANT" != "None" ] && [ -n "$WS_HAVE" ] && [ "$WS_HAVE" != "None" ] && [ "$WS_HAVE" != "$WS_WANT" ]; then
   echo "Workspace server: $WS_HAVE -> $WS_WANT"
   aws ec2 stop-instances --instance-ids "$WS_IID" --region "$REGION" >/dev/null && aws ec2 wait instance-stopped --instance-ids "$WS_IID" --region "$REGION"
   aws ec2 modify-instance-attribute --instance-id "$WS_IID" --instance-type "{\"Value\": \"$WS_WANT\"}" --region "$REGION" || true

@@ -192,6 +192,63 @@ Resources:
       InstanceId: !Ref Instance
       Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}" }]
 
+  # Night size: t4g.micro from midnight to 6 am Pacific, back to the day size 30 min before the opening bell (1-2 min offline
+  # at each switch). AWS's own resize runbook (stop, change the type, start), started by EventBridge Scheduler.
+  ResizeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: [ssm.amazonaws.com, scheduler.amazonaws.com] }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: resize
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [ec2:StopInstances, ec2:StartInstances, ec2:ModifyInstanceAttribute]
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
+              - Effect: Allow
+                Action: [ec2:DescribeInstances, ec2:DescribeInstanceStatus, ec2:DescribeInstanceAttribute]
+                Resource: "*"
+              - Effect: Allow
+                Action: ssm:StartAutomationExecution
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}::automation-definition/AWS-ResizeInstance:*"
+              - Effect: Allow
+                Action: [ssm:GetAutomationExecution, ssm:DescribeAutomationExecutions]
+                Resource: "*"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/*"
+                Condition: { StringEquals: { "iam:PassedToService": ssm.amazonaws.com } }
+
+  NightSize:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Workspace server to t4g.micro for the night (midnight Pacific)
+      ScheduleExpression: cron(0 0 * * ? *)
+      ScheduleExpressionTimezone: America/Los_Angeles
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ssm:startAutomationExecution
+        RoleArn: !GetAtt ResizeRole.Arn
+        Input: !Sub '{"DocumentName":"AWS-ResizeInstance","Parameters":{"InstanceId":["${Instance}"],"InstanceType":["t4g.micro"],"AutomationAssumeRole":["${ResizeRole.Arn}"]}}'
+
+  DaySize:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Workspace server back to the day size at 6 am Pacific (30 min before the opening bell)
+      ScheduleExpression: cron(0 6 * * ? *)
+      ScheduleExpressionTimezone: America/Los_Angeles
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ssm:startAutomationExecution
+        RoleArn: !GetAtt ResizeRole.Arn
+        Input: !Sub '{"DocumentName":"AWS-ResizeInstance","Parameters":{"InstanceId":["${Instance}"],"InstanceType":["${InstanceType}"],"AutomationAssumeRole":["${ResizeRole.Arn}"]}}'
+
 Outputs:
   InstanceDns:
     Description: The fixed address's DNS name (CloudFront's /ws origin)

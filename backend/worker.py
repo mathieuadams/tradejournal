@@ -57,6 +57,15 @@ def busy():
         return len(RUNNING)
 
 
+def small():
+    """The night size (t4g.micro, 1 GB): the queued jobs wait for the day size (6 am Pacific)."""
+    try:
+        with open("/proc/meminfo") as f:
+            return int(f.readline().split()[1]) < 2_000_000
+    except Exception:
+        return False
+
+
 def queue_loop():
     q = os.environ.get("JOB_QUEUE")
     if not q:
@@ -64,7 +73,7 @@ def queue_loop():
         return
     c = sqs()
     while not STOP.is_set():
-        if busy() >= MAX_JOBS:
+        if busy() >= MAX_JOBS or small():
             time.sleep(2)
             continue
         try:
@@ -104,6 +113,8 @@ def schedule_loop():
                     dup = any(v.get("job") == "scheduled" for v in RUNNING.values())
                 if dup:
                     log("scheduled run still going: skipped")
+                elif small() and not ev.get("live"):
+                    log("night size: catch-up run skipped")
                 else:
                     run(ev)
         STOP.wait(5)
