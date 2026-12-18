@@ -395,11 +395,11 @@ class Handler(BaseHTTPRequestHandler):
                 bars, more = MKT.bars(sym, tf, limit, before, feed=q.get("feed"))
             return self._json({"symbol": sym, "tf": q.get("tf", "1h"), "bars": bars, "more": more and len(bars) > 0, "name": market.NAMES.get(sym) or market.FUTURES.get(sym) or market.FOREX.get(sym, sym)})
         if p == "quotes":
-            syms = [s for s in (q.get("symbols") or "").upper().split(",") if s][:60]
+            syms = [s for s in (q.get("symbols") or "").upper().split(",") if s][:300]   # the whole watchlist (was 60: the rest stayed blank)
             f = getattr(MKT, "stream_status", None)
             return self._json({"quotes": MKT.quotes(syms) if syms else {}, "stream": f() if f else None})
         if p == "stream":
-            return self._stream([s for s in (q.get("symbols") or "").upper().split(",") if s][:60])
+            return self._stream([s for s in (q.get("symbols") or "").upper().split(",") if s][:300])
         if p == "chat" and m == "POST":
             return self._chat(self._body())
         if p == "state":

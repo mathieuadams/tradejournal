@@ -149,7 +149,9 @@ class Schwab:
 
     # ------------------------------------------------------------------ data
     def quotes(self, syms):
-        d = self.get("quotes", {"symbols": ",".join(syms), "fields": "quote,reference"})
+        d = {}
+        for i in range(0, len(syms), 100):              # a long watchlist: 100 symbols per request
+            d.update(self.get("quotes", {"symbols": ",".join(syms[i:i + 100]), "fields": "quote,reference"}) or {})
         out = {}
         for s in syms:
             x = d.get(s) or {}
