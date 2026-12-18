@@ -159,6 +159,7 @@ class Schwab:
             last = q["mark"] if overnight() and q.get("mark") else q["lastPrice"]   # overnight: the 24/5 quote
             out[s] = {"last": last, "prev": q.get("closePrice"), "open": q.get("openPrice"), "high": q.get("highPrice"),
                       "low": q.get("lowPrice"), "volume": q.get("totalVolume"), "bid": q.get("bidPrice"), "ask": q.get("askPrice"),
+                      "bidSize": q.get("bidSize"), "askSize": q.get("askSize"),
                       "name": NAMES.get(s) or ref.get("description") or s, "t": (q.get("tradeTime") or 0) / 1000,
                       "mark": q.get("mark"), "qt": (q.get("quoteTime") or 0) / 1000}
         return out
@@ -227,7 +228,7 @@ def attach(m, sch):
     """Route market `m`'s (AlpacaMarket) stock quotes, live prices and recent bars through Schwab."""
     m.schwab = sch
     o_quotes, o_bars, o_sub, o_status = m.quotes, m.bars, m.subscribe, m.stream_status
-    live = {"syms": set(), "seen": {}, "vol": {}}
+    live = {"syms": set(), "seen": {}, "vol": {}, "l1": {}}
 
     def quotes(symbols):
         st = [s for s in symbols if not is_crypto(s)]
@@ -299,7 +300,9 @@ def attach(m, sch):
                 m.want["stocks"] = set(live["syms"])     # Schwab down: back to Alpaca's stream
                 continue
             night = overnight()
+            now_ = time.time()
             for s, x in q.items():
+                live["l1"][s] = (now_, x)                       # the Active Trader ladder: the latest bid / ask (2 s old at most)
                 if night and x.get("mark") and x.get("qt"):     # 8 pm - 4 am ET (Schwab 24/5): the overnight quote, as on thinkorswim
                     key = (x["qt"], x["mark"])
                     if live["seen"].get(s) != key:
@@ -327,7 +330,14 @@ def attach(m, sch):
         ok = time.time() - sch.ok_at < 30
         return {"feed": "schwab", "up": ok, "err": sch.err if not ok else "", "age": round(time.time() - sch.tick, 1) if sch.tick else None}
 
-    m.quotes, m.bars, m.subscribe, m.stream_status = quotes, bars, subscribe, stream_status
+    def l1(sym):
+        """Level 1 for the ladder: the poll's quote when fresh (no extra Schwab call), else one quote request."""
+        got = live["l1"].get(sym)
+        if got and time.time() - got[0] < 5:
+            return got[1]
+        return (quotes([sym]) or {}).get(sym)
+
+    m.quotes, m.bars, m.subscribe, m.stream_status, m.l1 = quotes, bars, subscribe, stream_status, l1
     threading.Thread(target=poll, daemon=True).start()
     threading.Thread(target=sch.ready, daemon=True).start()
     return m

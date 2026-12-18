@@ -111,10 +111,10 @@ export function syncTradeBtn() {
 const occLabel = s => { const m = /^([A-Z.]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(s || ''); return m ? `${m[1]} ${m[3]}/${m[4]}/${m[2]} ${+m[6] / 1000}${m[5]}` : s; };
 
 // order = {symbol, asset: 'stock'|'option', instruction, qty, type: MARKET|LIMIT|STOP|STOP_LIMIT, price, stop, duration}
-export async function placeLive(order, est) {
+export async function placeLive(order, est, opts = {}) {
   const a = acct(); if (!a) { toast('No Schwab account.', 'err'); return null; }
   const what = `${order.instruction.replace(/_/g, ' ')} ${order.qty} ${order.asset === 'option' ? occLabel(order.symbol) : order.symbol} ${order.type === 'MARKET' ? 'at market' : order.type === 'LIMIT' ? `limit ${order.price}` : order.type === 'STOP' ? `stop ${order.stop}` : `stop ${order.stop} limit ${order.price}`} · ${order.duration || 'DAY'}`;
-  const ok = await confirmDialog('REAL MONEY — send to Schwab?', `<p style="margin:0 0 6px;font-size:15px"><b>${esc(what)}</b></p>
+  const ok = opts.confirm === false ? true : await confirmDialog('REAL MONEY — send to Schwab?', `<p style="margin:0 0 6px;font-size:15px"><b>${esc(what)}</b></p>
     <p style="margin:0 0 6px">Account <b>${esc(a.label)}</b>${est ? ` · about <b>${money(est, 0)}</b>` : ''}</p>
     <p class="note" style="color:#f23645">This is a live order in your Charles Schwab account.</p>`, 'Send live order', /^(BUY)/.test(order.instruction) ? 'buy' : 'sell');
   if (!ok) return null;
@@ -156,21 +156,21 @@ export function watchOrder(acctId, id, what) {
 }
 export const watchingOrders = () => watching.size;
 
-export async function cancelLive(id) {
+export async function cancelLive(id, opts = {}) {
   const a = acct(); if (!a) return;
-  if (!(await confirmDialog('Cancel the Schwab order?', `Order #${esc(id)} in ${esc(a.label)}.`, 'Cancel order', 'sell'))) return;
+  if (opts.confirm !== false && !(await confirmDialog('Cancel the Schwab order?', `Order #${esc(id)} in ${esc(a.label)}.`, 'Cancel order', 'sell'))) return;
   try { await api('live/cancel', { account: a.id, id }); toast('Cancel sent'); watchOrder(a.id, String(id), `order #${id}`); } catch (e) { toast('Schwab: ' + e.message, 'err'); }
 }
 
 // the chart's quick buy / sell and the order panel, in live mode (stocks)
-export async function placeStockLive(req) {
+export async function placeStockLive(req, opts = {}) {
   if (req.sl || req.tp) { toast('Live orders: stop-loss / take-profit brackets aren\'t sent yet — place the stop as its own order.', 'err'); return null; }
   const a = acct(), pos = a && a.positions.find(p => p.symbol === req.symbol && p.asset === 'stock');
   const q = pos ? pos.qty : 0;
   const instruction = req.side === 'buy' ? (q < 0 ? 'BUY_TO_COVER' : 'BUY') : (q > 0 ? 'SELL' : 'SELL_SHORT');
   const type = !req.type || req.type === 'market' ? 'MARKET' : req.type.toUpperCase();
   const px = req.price || W.quotes[req.symbol]?.last || pos?.mark;
-  return placeLive({ symbol: req.symbol, asset: 'stock', instruction, qty: req.qty, type, price: type === 'LIMIT' ? req.price : undefined, stop: type === 'STOP' ? req.price : undefined }, px ? px * req.qty : null);
+  return placeLive({ symbol: req.symbol, asset: 'stock', instruction, qty: req.qty, type, price: type === 'LIMIT' ? req.price : undefined, stop: type === 'STOP' ? req.price : undefined, duration: req.duration }, px ? px * req.qty : null, opts);
 }
 
 // option ticket in live mode: open or close depending on the position held

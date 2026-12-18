@@ -9,9 +9,10 @@ import { mountFrozen } from './frozen.js';
 import { mountOptions } from './options.js';
 import { isLive, acct as liveAcct } from './live.js';
 import { mountThinkback } from './thinkback.js';
+import { mountLadder } from './ladder.js';
 
 let current = null;
-const RENDER = { watchlist: renderWatchlist, order: renderOrder, tree: renderTree, settings: renderSettings, editor: el => mountEditor(el), research: el => mountResearch(el), frozen: el => mountFrozen(el), options: el => mountOptions(el), thinkback: el => mountThinkback(el) };
+const RENDER = { watchlist: renderWatchlist, order: renderOrder, tree: renderTree, settings: renderSettings, editor: el => mountEditor(el), research: el => mountResearch(el), frozen: el => mountFrozen(el), options: el => mountOptions(el), thinkback: el => mountThinkback(el), ladder: el => mountLadder(el) };
 
 export function initPanels() {
   $$('#rail [data-p]').forEach(b => { b.onclick = () => b.dataset.p === 'positions' ? toggleBottom() : openSide(b.dataset.p); });

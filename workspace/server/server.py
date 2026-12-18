@@ -310,6 +310,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"results": MKT.search(q.get("q", ""))})
         if p == "news":
             return self._json(news(q.get("symbol", ""), int(q.get("limit") or 30)))
+        if p == "l1":                                    # the Active Trader ladder: bid / ask / sizes / last
+            sym = (q.get("symbol") or "").upper()
+            src = getattr(MKT, "l1", None) or getattr(getattr(MKT, "base", None), "l1", None)
+            x = src(sym) if src else (MKT.quotes([sym]) or {}).get(sym)
+            if not x:
+                lp = MKT.last(sym)
+                x = {"last": lp, "bid": round(lp - 0.01, 2), "ask": round(lp + 0.01, 2), "bidSize": 3, "askSize": 2} if lp else {}
+            return self._json({"symbol": sym, **{k: x.get(k) for k in ("last", "bid", "ask", "bidSize", "askSize", "volume", "prev")}})
         if p == "bars":
             sym = (q.get("symbol") or "").upper()
             if not sym:
