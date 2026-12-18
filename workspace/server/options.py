@@ -10,7 +10,7 @@ import math
 import threading
 import time
 import urllib.parse
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 NY = ZoneInfo("America/New_York")
@@ -205,6 +205,38 @@ class Options:
             _fill(leg, spot, k, T, call)
             rows.setdefault(k, {"strike": k})["call" if call else "put"] = leg
         return {"symbol": und, "exp": exp, "spot": spot, "T": T, "source": "alpaca", "rows": [rows[k] for k in sorted(rows)]}
+
+    def bars(self, sym, tf, limit=1500, before=None):
+        """An option contract's price history (Alpaca options bars, OCC symbol): [[t, o, h, l, c, v]], oldest first.
+        The chart of the contract under its stock (the Workspace's option view)."""
+        from market import parse_tf, UNIT_SEC, bucket_start
+        n, unit = parse_tf(tf)
+        tfa = {"s": None, "m": f"{n}Min", "h": f"{n}Hour", "D": "1Day", "W": "1Week", "M": "1Month"}[unit]
+        if unit == "m" and n >= 60:
+            tfa = f"{n // 60}Hour"
+        if not tfa:
+            tfa = "1Min"
+        sec = n * UNIT_SEC[unit]
+        end = before or int(time.time())
+        trading = 6.5 * 3600 if sec < 86400 else 86400                   # option bars: the regular session only
+        span = max(5 * 86400, int(limit * sec * (86400 / trading if sec < 86400 else 1.5)))
+        start = max(end - span, end - 3 * 365 * 86400)
+        rows, tok = [], None
+        for _ in range(20):
+            q = {"symbols": sym, "timeframe": tfa, "start": datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "end": datetime.fromtimestamp(end, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "limit": 10000, "sort": "asc"}
+            if tok:
+                q["page_token"] = tok
+            r = self._data("options/bars?" + urllib.parse.urlencode(q)) or {}
+            for b in (r.get("bars") or {}).get(sym) or []:
+                t = int(datetime.fromisoformat(b["t"].replace("Z", "+00:00")).timestamp())
+                if unit in ("D", "W", "M"):
+                    t = bucket_start(t + 43200, 1, "D") if unit == "D" else bucket_start(t + 43200, n, unit)
+                rows.append([t, b["o"], b["h"], b["l"], b["c"], int(b.get("v") or 0)])
+            tok = r.get("next_page_token")
+            if not tok:
+                break
+        return rows[-limit:], len(rows) > limit
 
     def _data(self, path):
         return self.alp.req("GET", path, base=DATA)       # the data host, same key

@@ -136,6 +136,7 @@ if os.environ.get("SCHWAB_TABLE"):                       # IV rank history (Unus
     import ivr
     IVR_SRC = ivr.IVR(os.environ["SCHWAB_TABLE"], os.environ.get("AWS_REGION") or os.environ.get("SCHWAB_REGION") or "us-east-1", DATA_DIR)
 HUB = Hub(MKT)
+OCC_RE = re.compile(r"^[A-Z.]{1,6}\d{6}[CP]\d{8}$")
 ALPACA = alpaca_paper.AlpacaPaper(os.environ.get("ALPACA_KEY_ID", ""), os.environ.get("ALPACA_SECRET_KEY", ""))
 OPTIONS = options.Options(ALPACA, MKT.last, getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None))
 _SCH = getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None)
@@ -323,6 +324,20 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     raise BadRequest(f"IV rank {sym[4:]}: {e}")
                 return self._json({"symbol": sym, "tf": "1D", "bars": bars, "more": False, "name": f"IV rank {sym[4:]}"})
+            if OCC_RE.match(sym):                        # an option contract (the chart's option view): Alpaca options bars
+                und, exp, call, k = options.parse_occ(sym)
+                lim, bef = max(10, min(5000, int(q.get("limit", 1500)))), int(q["before"]) if q.get("before") else None
+                try:
+                    if ALPACA.configured():
+                        bars, more = OPTIONS.bars(sym, tf, lim, bef)
+                    else:                                 # no Alpaca key (local demo): the stock's bars priced with Black-Scholes, 40% IV
+                        ub, more = MKT.bars(und, tf, lim, bef)
+                        ex = options.datetime(int(exp[:4]), int(exp[5:7]), int(exp[8:10]), 16, tzinfo=options.NY).timestamp()
+                        px = lambda S, t: round(options.bs(S, k, max(0.0, ex - t) / (365 * 86400), 0.4, call)[0], 2)
+                        bars = [[b[0], px(b[1], b[0]), px(b[2] if call else b[3], b[0]), px(b[3] if call else b[2], b[0]), px(b[4], b[0]), int(b[5] / 1000)] for b in ub if b[0] < ex][-lim:]
+                except Exception as e:
+                    raise BadRequest(f"{sym}: {e}")
+                return self._json({"symbol": sym, "tf": tf, "bars": bars, "more": more, "name": f"{und} {exp[5:7]}/{exp[8:]}/{exp[2:4]} {k:g} {'Call' if call else 'Put'}"})
             stock = not market.is_crypto(sym) and sym not in market.FUTURES
             rth = q.get("rth") == "1" and stock and market.tf_seconds(tf) < 86400
             if q.get("days"):        # research: N trading days of history (extended hours included for stocks, unless rth)

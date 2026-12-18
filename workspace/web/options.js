@@ -56,12 +56,13 @@ export function mountOptions(el) {
 }
 
 // the panel's symbol: the one its link colour last brought (the chart's when both share a colour; kept when not linked)
-const optSym = () => O.own || W.tab().symbol;
+const chartUnd = () => { const s = W.tab().symbol; const m = /^([A-Z.]{1,6})\d{6}[CP]\d{8}$/.exec(s); return m ? m[1] : s; };
+const optSym = () => O.own || chartUnd();
 LINK.onLink('options', s => { O.own = s; if (s !== O.sym && root && root.isConnected) load(); });
-W.on('link', who => { if (who === 'options' && LINK.color('options') && LINK.color('options') === LINK.color('chart')) { O.own = W.tab().symbol; load(); } });
+W.on('link', who => { if (who === 'options' && LINK.color('options') && LINK.color('options') === LINK.color('chart')) { O.own = chartUnd(); load(); } });
 let loadId = 0;
 async function load(force) {
-  if (!O.own) O.own = W.tab().symbol;
+  if (!O.own) O.own = chartUnd();
   const sym = optSym();
   if (sym !== O.sym || force || !O.exps.length) {
     const id = ++loadId;                                   // only the newest load goes on (a symbol change can start two)
@@ -239,7 +240,7 @@ async function flatten() {
 }
 
 let POS = null;
-async function loadPositions() { try { POS = await api('options/positions'); } catch (e) { POS = { error: e.message, positions: [] }; } renderPositions(); }
+async function loadPositions() { POS = { positions: [] }; W.optPositions = []; renderPositions(); }   // no Alpaca paper options: Schwab only
 // every option / stock you hold (Schwab account in any mode, plus the Alpaca paper options), keyed by OCC symbol
 function heldMap() {
   const m = {}, a = liveAcct();
@@ -286,10 +287,7 @@ function renderPositions() {
     const lab = p => p.asset === 'option' ? `${esc(p.underlying)} ${esc((p.exp || '').slice(5).replace('-', '/'))}/${esc((p.exp || '').slice(2, 4))} ${p.strike}${p.cp}` : `${esc(p.symbol)} <span class="dim">stock</span>`;
     html += `<div class="tree-sec">Positions · Charles Schwab ${esc(a.label)} <span class="tag live">LIVE</span> <span class="dim" style="text-transform:none;letter-spacing:0">· click one to focus it</span></div>${ps.length ? `<table class="tbl rs-res op-pos"><tr><th class="t">Position</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${ps.map(p => `<tr data-pos="${esc(p.symbol)}" class="${O.posSel === p.symbol ? 'on' : ''}${p.underlying === O.sym ? ' cur' : ''}"><td class="t mono">${lab(p)}</td><td class="${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.mark)}</td><td>${money(p.value, 0)}</td><td class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${money(p.pnl)}</td><td><button class="btn sm" data-a="close" data-live="1" data-sym="${esc(p.symbol)}" data-qty="${p.qty}" data-asset="${p.asset}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No positions.</div>'}`;
   }
-  if (!isLive() && POS) {
-    if (POS.error) html += `<div class="note warn-box">Alpaca: ${esc(POS.error)}</div>`;
-    else if (POS.configured) html += `<div class="tree-sec">Option positions · Alpaca paper</div>${POS.positions.length ? `<table class="tbl rs-res op-pos"><tr><th class="t">Contract</th><th>Qty</th><th>Avg</th><th>Mark</th><th>Value</th><th>P&L</th><th></th></tr>${POS.positions.map(p => `<tr data-pos="${esc(p.symbol)}" class="${O.posSel === p.symbol ? 'on' : ''}"><td class="t mono">${esc(p.symbol)}</td><td class="${p.qty > 0 ? 'up' : 'dn'}">${p.qty}</td><td>${f2(p.avg)}</td><td>${f2(p.price)}</td><td>${money(p.value, 0)}</td><td class="${p.upl > 0 ? 'up' : p.upl < 0 ? 'dn' : ''}">${money(p.upl)}</td><td><button class="btn sm" data-a="close" data-sym="${esc(p.symbol)}" data-qty="${p.qty}">Close</button></td></tr>`).join('')}</table>` : '<div class="dim" style="font-size:12px">No paper option positions.</div>'}`;
-  }
+  // (the Alpaca paper option positions were removed: Schwab only)
   if (a) html = workingHtml() + html;
   el.innerHTML = html;
   el.querySelectorAll('[data-ord]').forEach(r => r.onclick = e => { if (e.target.closest('[data-cancel]')) return; const o = (W.live.orders || []).find(x => x.id === r.dataset.ord); if (o && o.asset === 'option') selectPos(o.symbol); });

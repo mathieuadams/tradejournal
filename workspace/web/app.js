@@ -94,8 +94,13 @@ async function loadMore() {
   } catch (e) { toast('History: ' + e.message, 'err'); S.more = false; }
   finally { S.loading = false; W.chart.loadingMore = false; W.chart.req(); }
 }
+// a stock's daily / weekly / monthly candle is the regular session (09:30-16:00 New York), as on thinkorswim: the after-hours
+// and pre-market trades stay off it, so the overnight gap shows between the close and the next open
+const isStockSym = s => !/^(NQ|ES|MNQ|MES|YM|RTY|CL|GC|M2K|MYM)/.test(s) && !s.includes('/') && !/^(EUR|GBP|USD|AUD|NZD|CAD|CHF|JPY)[A-Z]{3}$/.test(s);
+const rthMinute = t => { const p = nyParts(t), m = p.h * 60 + p.mi; return p.wd !== 'Sat' && p.wd !== 'Sun' && m >= 570 && m < 960; };
 function mergeLive(S, b) {
   const [t, o, hh, ll, c, v] = b, bars = S.bars; if (!bars.length) return false;
+  if (/[DWM]$/.test(S.tf) && isStockSym(S.sym) && !rthMinute(t)) return false;
   let add;
   if (!S.liveMin) { S.liveMin = { t, v }; add = 0; }
   else if (t === S.liveMin.t) { add = Math.max(0, v - S.liveMin.v); S.liveMin.v = v; }
@@ -187,7 +192,7 @@ function renderTabs() {
   const el = $('#tabs'); el.innerHTML = '';
   for (const t of W.state.tabs) {
     const q = W.quotes[t.symbol];
-    const n = h(`<div class="tab ${t.id === W.state.active ? 'on' : ''}" data-id="${t.id}"><b>${esc(t.symbol)}</b><small>${esc(t.tf)}</small>${W.state.tabs.length > 1 ? '<span class="x" title="Close tab">✕</span>' : ''}</div>`);
+    const n = h(`<div class="tab ${t.id === W.state.active ? 'on' : ''}" data-id="${t.id}"><b>${esc(W.isOcc(t.symbol) ? occShort(t.symbol) : t.symbol)}</b><small>${esc(t.tf)}</small>${W.state.tabs.length > 1 ? '<span class="x" title="Close tab">✕</span>' : ''}</div>`);
     n.addEventListener('click', e => { if (e.target.closest('.x')) { closeTab(t.id); return; } activate(t.id); });
     el.appendChild(n); void q;
   }
@@ -203,7 +208,7 @@ async function activate(id, { keepView = false } = {}) {
   if (W.replay != null) exitReplay();
   W.state.active = id; W.save(); renderTabs();
   const tab = W.tab(), seq = ++loadSeq, S = W.getSeries(tab.symbol, tab.tf);
-  $('#symLabel').textContent = tab.symbol; $('#tfLabel').textContent = tab.tf; document.title = `${tab.symbol} · ${tab.tf} — Workspace`;
+  $('#symLabel').textContent = W.isOcc(tab.symbol) ? occShort(tab.symbol) : tab.symbol; optViewBtn(); $('#tfLabel').textContent = tab.tf; document.title = `${tab.symbol} · ${tab.tf} — Workspace`;
   const msg = $('#chartMsg');
   if (!S.bars.length) { msg.hidden = false; msg.textContent = `Loading ${tab.symbol} ${tab.tf}…`; }
   try { await W.loadSeries(tab.symbol, tab.tf); }
@@ -239,8 +244,12 @@ W.normTfStrict = s => { const t = normTf(s); return t && minuteToTf(t); };
 
 // ------------------------------------------------------------------------------------------------ live stream
 let es = null, esSyms = '';
+const OCC_RE = /^([A-Z.]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/;
+W.isOcc = sym => OCC_RE.test(sym || '');
+const undOf = sym => { const m = OCC_RE.exec(sym || ''); return m ? m[1] : sym; };
+const occShort = sym => { const m = OCC_RE.exec(sym || ''); return m ? `${m[1]} ${m[3]}/${m[4]}/${m[2]} ${+m[6] / 1000}${m[5]}` : sym; };
 function wantedSymbols() {
-  const s = new Set(W.state.tabs.map(t => t.symbol)); W.state.watchlist.forEach(x => s.add(x));
+  const s = new Set(W.state.tabs.map(t => undOf(t.symbol)));   // an option chart: its stock's quotes (the contract is polled) W.state.watchlist.forEach(x => s.add(x));
   if (W.account) { W.account.positions.forEach(p => s.add(p.symbol)); W.account.orders.forEach(o => s.add(o.symbol)); }
   for (const a of (W.live && W.live.accounts) || []) for (const p of a.positions || []) s.add(p.underlying || p.symbol);   // the broker positions' stocks (their price in the dock)
   return [...s].sort();
@@ -257,6 +266,47 @@ const resubscribe = debounce(async () => {
   es.onopen = () => { $('#dataPill').classList.remove('warn'); };
 }, 250);
 W.resubscribe = resubscribe;
+if (LOCAL) window.__W = W;   // local dev: the console
+// ---- option view: the stock or one of its option contracts you hold, on the same chart (thinkorswim style)
+function heldOptions(und) {
+  const out = new Map();
+  for (const a of (W.live && W.live.accounts) || []) for (const p of a.positions || []) if (p.asset === 'option' && undOf(String(p.symbol).replace(/\s+/g, '')) === und) out.set(String(p.symbol).replace(/\s+/g, ''), p.qty);
+  for (const o of W.optPositions || []) if (undOf(o.symbol) === und) out.set(o.symbol, (out.get(o.symbol) || 0) + o.qty);
+  return [...out].map(([symbol, qty]) => ({ symbol, qty }));
+}
+function optViewBtn() {
+  const b = $('#optViewBtn'); if (!b) return;
+  const sym = W.tab().symbol, und = undOf(sym), held = heldOptions(und);
+  b.hidden = !W.isOcc(sym) && !held.length;
+  b.querySelector('b').textContent = W.isOcc(sym) ? 'Option' : `Stock${held.length ? ` · ${held.length} option${held.length > 1 ? 's' : ''}` : ''}`;
+}
+W.on('live', optViewBtn); W.on('optpos', optViewBtn);
+W.openOptView = () => {
+  const sym = W.tab().symbol, und = undOf(sym), held = heldOptions(und);
+  const row = (s, label, sub) => `<button class="ov-item${s === sym ? ' on' : ''}" data-ov="${esc(s)}" style="display:flex;justify-content:space-between;gap:16px;width:100%"><span>${esc(label)}</span><span class="dim">${sub || ''}</span></button>`;
+  const m = h(`<div style="min-width:260px;padding:4px 0">
+    ${row(und, `${und} stock`, 'the stock chart')}
+    ${held.length ? `<div class="dim" style="padding:6px 12px 2px;font-size:11px;text-transform:uppercase;letter-spacing:.05em">Options you hold</div>` : ''}
+    ${held.map(h => row(h.symbol, occShort(h.symbol), `${h.qty > 0 ? '+' : ''}${h.qty}`)).join('')}
+    ${W.isOcc(sym) && !held.some(h => h.symbol === sym) ? row(sym, occShort(sym), 'on the chart') : ''}
+    <div class="dim" style="padding:6px 12px;font-size:11px;line-height:1.4">Option prices: Alpaca options bars (regular hours), the last bar refreshed every 15 s.</div></div>`);
+  m.onclick = e => { const x = e.target.closest('[data-ov]'); if (!x) return; closePopover(); W.setSymbol(x.dataset.ov); };
+  popover($('#optViewBtn'), m);
+};
+// an option chart has no live stream: its last bars are fetched again every 15 s
+setInterval(async () => {
+  const tab = W.tab(); if (!W.isOcc(tab.symbol) || document.hidden || W.replay != null) return;
+  const S = W.getSeries(tab.symbol, tab.tf); if (!S.bars.length) return;
+  try {
+    const j = await api(`bars?symbol=${encodeURIComponent(tab.symbol)}&tf=${encodeURIComponent(tab.tf)}&limit=5`);
+    let ch = false, add = false;
+    for (const b of j.bars) {
+      const nb = { t: b[0], o: b[1], h: b[2], l: b[3], c: b[4], v: b[5] }, last = S.bars[S.bars.length - 1];
+      if (nb.t === last.t) { Object.assign(last, nb); ch = true; } else if (nb.t > last.t) { S.bars.push(nb); ch = add = true; }
+    }
+    if (ch && W.tab() === tab) { W.chart.liveUpdate(add); recomputeLive(); }
+  } catch { /* next time */ }
+}, 15000);
 function onBar({ s, b }) {
   const tab = W.tab(); let activeChange = false;
   for (const S of W.series.values()) {
@@ -552,6 +602,7 @@ async function boot() {
   $('#addTab').onclick = () => W.newTab();
   $('#symBtn').onclick = () => openSymbolSearch('');
   $('#tfBtn').onclick = () => openTfPopover($('#tfBtn'));
+  $('#optViewBtn').onclick = () => W.openOptView();
   $('#typeBtn').onclick = () => typeMenu($('#typeBtn'));
   $('#indBtn').onclick = () => openLibrary();
   $('#replayBtn').onclick = startReplayPick;
@@ -567,9 +618,9 @@ async function boot() {
   initPanels(); initEditor(); initChat();
   startClock($('#wsClock'));
   const lk = $('#chartLink'); if (lk) lk.innerHTML = LINK.chip('chart');           // symbol link (thinkorswim style)
-  LINK.wireChips((who, c) => { if (who === 'chart' && c) LINK.publish('chart', W.tab().symbol); W.emit('link', who); });
-  LINK.onLink('chart', s => W.setSymbol(s));
-  W.on('tab', () => LINK.publish('chart', W.tab().symbol));
+  LINK.wireChips((who, c) => { if (who === 'chart' && c) LINK.publish('chart', undOf(W.tab().symbol)); W.emit('link', who); });
+  LINK.onLink('chart', s => { if (undOf(W.tab().symbol) !== s) W.setSymbol(s); });
+  W.on('tab', () => LINK.publish('chart', undOf(W.tab().symbol)));
   setInterval(tickClock, 1000); tickClock();
   try { W.account = await api('paper'); W.emit('account', W.account); } catch { /* server down */ }
   await activate(W.state.active);

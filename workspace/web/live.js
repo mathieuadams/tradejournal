@@ -236,8 +236,9 @@ function renderDock() {
 
 // ---- news for the stock on the chart (Alpaca news API = Benzinga), under the positions; refreshed every 2 minutes -----
 const NEWS = { sym: null, d: null, at: 0, open: null, busy: false };
+const newsSym = () => { const s = W.tab().symbol || ''; const m = /^([A-Z.]{1,6})\d{6}[CP]\d{8}$/.exec(s); return m ? m[1] : s; };   // an option chart: its stock's news
 async function loadNews(force) {
-  const sym = W.tab().symbol;
+  const sym = newsSym();
   if (!sym || /\/|^(NQ|ES)/.test(sym)) { NEWS.sym = sym; NEWS.d = { items: [], error: 'No news for this market.' }; renderNews(); return; }
   if (!force && NEWS.sym === sym && Date.now() - NEWS.at < 120000) return;
   if (NEWS.busy) return;
@@ -253,7 +254,7 @@ function ago(t) {
 }
 function renderNews() {
   const el = $('#pdNews'); if (!el) return;
-  const sym = W.tab().symbol;
+  const sym = newsSym();
   if (NEWS.sym !== sym) { el.innerHTML = `<div class="pd-head"><b>News</b><span class="dim">${esc(sym || '')}</span></div><div class="dim" style="padding:10px">Loading…</div>`; loadNews(); return; }
   const d = NEWS.d || { items: [] }, keep = el.querySelector('.pd-nlist')?.scrollTop || 0;
   el.innerHTML = `<div class="pd-head"><b>News</b><span class="dim">${esc(sym)}${d.source ? ' · ' + esc(d.source) : ''}</span><span class="grow"></span><button class="icon-btn" data-nw="ref" title="Refresh">⟳</button></div>

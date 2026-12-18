@@ -639,3 +639,6 @@ i.k-exp { border-color: #2962ff !important; } i.k-mid { border-top: 2px dashed #
 .lk-chip:hover { border-color: #787b86; }
 .lk-chip i { width: 10px; height: 10px; border-radius: 2px; }
 .lk-chip i.off { background: transparent; border: 1px dashed #787b86; }
+.ov-item { background: none; border: 0; color: var(--text, #d1d4dc); padding: 7px 12px; font-size: 13px; cursor: pointer; text-align: left; border-radius: 4px; }
+.ov-item:hover { background: rgba(255,255,255,.06); }
+.ov-item.on { background: rgba(41,98,255,.18); }

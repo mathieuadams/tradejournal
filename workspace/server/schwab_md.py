@@ -273,7 +273,7 @@ def attach(m, sch):
                 cur = m.cur.get(sym)
                 if cur and not before and unit not in ("D", "W", "M") and bucket_start(cur[0], n, unit) == rows[-1][0]:
                     r = rows[-1]; r[2] = max(r[2], cur[2]); r[3] = min(r[3], cur[3]); r[4] = cur[4]
-                elif cur and not before and unit in ("D", "W", "M"):
+                elif cur and not before and unit in ("D", "W", "M") and rth_bar(cur[0], 60):   # daily = the regular session: no after-hours prices
                     r = rows[-1]; r[2] = max(r[2], cur[4]); r[3] = min(r[3], cur[4]); r[4] = cur[4]
         except Exception as e:
             sch.err = str(e)[:160]
