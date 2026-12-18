@@ -701,13 +701,13 @@ def etf_pairs_opt(sub, claims, body, q):
     return etfpairs.opt_start(sub, body.get("cfg") or {})
 
 
-@route("GET", "/swing/(?P<kind>turtle|qulla)")
+@route("GET", "/swing/(?P<kind>turtle|qulla|trend)")
 def swing_view(sub, claims, body, q, kind=None):
     import swing
     return swing.view(sub, kind)
 
 
-@route("POST", "/swing/(?P<kind>turtle|qulla)")
+@route("POST", "/swing/(?P<kind>turtle|qulla|trend)")
 def swing_run(sub, claims, body, q, kind=None):
     import swing
     return swing.start(sub, kind, body.get("cfg") or {})
@@ -1077,7 +1077,7 @@ def swing_futdaily(sub, claims, body, q):
     return futdaily.start(sub)
 
 
-@route("POST", "/swing/(?P<kind>turtle|qulla)/opt")
+@route("POST", "/swing/(?P<kind>turtle|qulla|trend)/opt")
 def swing_opt(sub, claims, body, q, kind=None):
     import swing
     return swing.opt_start(sub, kind, body.get("cfg") or {})

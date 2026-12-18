@@ -662,7 +662,7 @@ def test_swing():
         assert st == 200, o
         st, v = call("GET", f"/swing/{kind}")
         assert v["opt"] and v["opt"]["done"] == len(SW.grid(kind)), v.get("job")
-    for kind in ("turtle", "qulla"):                       # the stock universes (both: S&P 500 + Nasdaq-100)
+    for kind in ("turtle", "qulla", "trend"):              # the stock universes (both: S&P 500 + Nasdaq-100)
         st, r = call("POST", f"/swing/{kind}", {"cfg": {"uni": "both", "minAdr": 0.0, "prior": 0.0, "tight": 0.5, "minDv": 0}})
         assert st == 200, r
         st, v = call("GET", f"/swing/{kind}")
@@ -697,6 +697,23 @@ def test_swing():
     c2 = SW.clean("turtle", {"costBps": 0})
     tt = SW.turtle("X", b, c2, {})
     assert tt and tt[0]["side"] == "long" and all(x["entry"] <= x["exit"] for x in tt)
+    # EMA100 trend: the trend filter, 3 units at most, the ATR trailing stop, ATR sizing with the leverage cap
+    b2, d, px = [], date(2019, 1, 2), 50.0
+    while len(b2) < 400:
+        if d.weekday() < 5:
+            px *= 1.004 if len(b2) < 300 else 0.97
+            b2.append([d.isoformat(), px * 0.998, px * 1.01, px * 0.99, px, 5e6])
+        d += timedelta(days=1)
+    c3 = SW.clean("trend", {"costBps": 0})
+    assert c3["ema"] == 100 and c3["maxUnits"] == 3 and c3["exit"] == "trail"
+    t3 = SW.turtle("X", b2, c3, {})
+    assert t3 and t3[0]["side"] == "long" and all(x["units"] <= 3 for x in t3) and t3[0]["entry"] >= b2[99][0], t3[:2]
+    assert all(x["side"] == "short" for x in t3 if x["entry"] > b2[310][0])      # under the EMA: shorts only
+    assert any(x["why"] == "ATR trail" for x in t3) and max(x["units"] for x in t3) == 3
+    a3 = SW.account_turtle([x for x in t3 if not x.get("open")], c3)
+    assert a3["taken"] >= 1 and a3["final"] > 0
+    st, v = call("GET", "/swing/trend")
+    assert v["res"]["acct"] and v["res"]["acct"]["all"]["start"] == 100000, v["res"].get("acct")
 
 
 

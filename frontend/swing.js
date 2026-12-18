@@ -1,13 +1,13 @@
 // Swing: the Turtle breakout and Qullamaggie's breakout, backtested on daily bars over the earnings universes / ETFs.
 S.sw = S.sw || { kind: 'qulla', cfg: {} };
-const SW_LABEL = { turtle: 'Turtle', qulla: 'Qullamaggie breakout', btm: 'Beat the Market (SPY intraday)', hol: 'Holidays & half days', ivc: 'IV crush (S&P 500 puts)', uoa: 'Unusual options', qqqi: 'QQQ income (QQQI style)', diag: 'Confidence diagonal', sdc: 'Std-dev channel', gotobi: 'Gotobi (USDJPY)', trsi: 'Triple RSI (QQQ)', ivs: 'IVR vs price', duomo: 'Duomo (forex)', papers: 'Research papers' };
+const SW_LABEL = { turtle: 'Turtle', trend: 'EMA100 trend', qulla: 'Qullamaggie breakout', btm: 'Beat the Market (SPY intraday)', hol: 'Holidays & half days', ivc: 'IV crush (S&P 500 puts)', uoa: 'Unusual options', qqqi: 'QQQ income (QQQI style)', diag: 'Confidence diagonal', sdc: 'Std-dev channel', gotobi: 'Gotobi (USDJPY)', trsi: 'Triple RSI (QQQ)', ivs: 'IVR vs price', duomo: 'Duomo (forex)', papers: 'Research papers' };
 const SW_UNI = [['all', 'Whole US market'], ['both', 'S&P 500 + Nasdaq-100'], ['spy', 'S&P 500'], ['qqq', 'Nasdaq-100'], ['etf', 'ETF list']];
 const SW_UNI_T = [['fut', 'Futures (30 CME markets)'], ...SW_UNI];
 
 async function vSwing() {
   const W = S.sw;
   if (W.kind === 'papers') W.kind = 'qulla';
-  const tabs = ['qulla', 'turtle', 'btm', 'hol', 'ivc', 'uoa', 'qqqi', 'diag', 'sdc', 'gotobi', 'trsi', 'ivs', 'duomo'].map(k => `<button class="btn${W.kind === k ? ' primary' : ''}" data-sw-kind="${k}">${SW_LABEL[k]}</button>`).join(' ');
+  const tabs = ['qulla', 'turtle', 'trend', 'btm', 'hol', 'ivc', 'uoa', 'qqqi', 'diag', 'sdc', 'gotobi', 'trsi', 'ivs', 'duomo'].map(k => `<button class="btn${W.kind === k ? ' primary' : ''}" data-sw-kind="${k}">${SW_LABEL[k]}</button>`).join(' ');
   view(`${head('Swing', 'Daily breakout strategies: Turtle on 30 CME futures (or stocks / ETFs), Qullamaggie on the whole US market (delisted stocks included), the S&P 500 / Nasdaq-100 or the ETF list. The last 5 years are the test period.')}<div style="margin-bottom:12px">${tabs}</div><div id="sw-body"><div class="panel"><div class="empty">Loading…</div></div></div>`);
   if (W.kind === 'btm') return imLoad();
   if (W.kind === 'hol') return hoLoad();
@@ -40,7 +40,14 @@ function swShell(r) {
   const num = (key, step) => `<input type="number" step="${step}" data-swv="${key}" value="${c[key]}">`;
   const yn = key => sel(key, [[false, 'Off'], [true, 'On']]);
   const fut = k === 'turtle' && c.uni === 'fut';
-  const form = k === 'turtle'
+  const form = k === 'trend'
+    ? `<label class="f">Trend filter${sel('ema', [[0, 'Off'], [50, 'EMA 50'], [100, 'EMA 100'], [200, 'EMA 200']])}</label>
+       <label class="f">Entry${sel('entryN', [[20, '20-day high / low'], [55, '55-day high / low']])}</label>
+       <label class="f">Units (pyramid every ½ ATR)${sel('maxUnits', [[1, '1 (no pyramid)'], [2, '2'], [3, '3'], [4, '4']])}</label>
+       <label class="f">Exit${sel('exit', [['trail', 'ATR trailing stop'], ['channel', 'Stop + 10-day channel (Turtle)']])}</label>
+       <label class="f">Stop / trail${sel('stopN', [[1.5, '1.5 ATR'], [2, '2 ATR'], [2.5, '2.5 ATR'], [3, '3 ATR'], [4, '4 ATR'], [5, '5 ATR']])}</label>
+       <label class="f">Shorts${yn('shorts')}</label><label class="f">Market filter (benchmark vs 200-day)${yn('mkt')}</label>`
+    : k === 'turtle'
     ? `<label class="f">System${sel('entryN', [[20, '1: 20-day breakout, 10-day exit'], [55, '2: 55-day breakout, 20-day exit']])}</label>
        <label class="f">Stop${sel('stopN', [[1, '1 N'], [2, '2 N'], [3, '3 N'], [4, '4 N']])}</label>
        <label class="f">Pyramid (+1 unit every ½ N, max 4)${yn('pyramid')}</label><label class="f">Shorts${yn('shorts')}</label>
@@ -55,7 +62,9 @@ function swShell(r) {
        <label class="f">Partial size${sel('partial', [[0.25, '¼'], [0.3333333333333333, '⅓'], [0.5, '½']])}</label>
        <label class="f">Trail: close below${sel('trail', [[10, '10-day average'], [20, '20-day average'], [50, '50-day average']])}</label>
        <label class="f">Market filter (benchmark above its 20-day)${yn('mkt')}</label>`;
-  const rules = k === 'turtle'
+  const rules = k === 'trend'
+    ? 'ATR = 20-day average true range. Long only when the close is above its EMA (100), short only below. Entry on a new 20-day high (low), filled at that level (or the open on a gap). Pyramid: one more unit every ½ ATR in favour, up to 3. Exit: an ATR trailing stop, the stop distance × the ATR from the best price since the entry, only ever tightened. Sizing: each unit risks a fixed % of the account to its stop (shares = equity × risk % ÷ (stop × ATR): more volatility = fewer shares), the stocks held capped at the leverage × the equity. R = P/L ÷ the first unit\'s risk.'
+    : k === 'turtle'
     ? 'N = 20-day average true range. Long on a break of the highest high of the last 20 (55) days, filled at that level (or the open on a gap). Stop 2 N under the entry; exit on a break of the 10 (20)-day low. Pyramid: one more unit every ½ N, up to 4, the stop raised to 2 N under the last add. R = P/L ÷ the first unit\'s risk.'
     : 'Setup at a close: ADR ≥ the minimum, up ≥ the minimum over 30 or 60 days, above the 50-day with the 10 above the 20, the last N days\' range tight, price ≥ $5, average $ volume (20 days) ≥ the minimum (default $10M). Entry the next day on a break of the base high (or the open on a gap). Stop: that day\'s low, skipped if wider than one ADR — with daily bars the order of the day\'s moves is unknown, so this flatters the entry day. Partial sale at that day\'s close, then the stop to breakeven; the rest on the first close below the trailing average. R = return ÷ the entry-to-stop distance.';
   const live = j => j && j.status === 'running' && !j.stale;   // a job silent for 20 minutes died
@@ -78,6 +87,9 @@ function swShell(r) {
         <label class="f">Whole contracts${yn('whole')}</label>
         <label class="f">Commission $ / contract, round trip${num('comm', 0.5)}</label><label class="f">Slippage (ticks per side)${num('slip', 0.5)}</label>
         <div class="f" style="display:flex;gap:8px;flex-wrap:wrap">${(r.groups || []).map(g => `<label style="font-size:13px"><input type="checkbox" data-sw-grp="${esc(g)}"${!c.groups || c.groups.includes(g) ? ' checked' : ''}> ${esc(g)}</label>`).join('')}</div>`
+      : k === 'trend' ? `<label class="f">Account start ($)${num('acct', 10000)}</label><label class="f">Risk per unit (% of account to the stop)${num('riskPct', 0.25)}</label>
+        <label class="f">Max units per direction (all stocks)${num('maxDir', 1)}</label><label class="f">Max leverage (× equity)${num('lev', 0.5)}</label>
+        <label class="f">Costs, round trip (bps)${num('costBps', 1)}</label><label class="f">Short borrow (%/year)${num('borrowPct', 0.5)}</label>`
       : k === 'qulla' ? `<label class="f">Position size${sel('sizing', [['account', 'From the account'], ['fixed', 'Fixed $']])}</label>
         ${c.sizing === 'fixed' ? `<label class="f">$ per trade${num('stake', 100)}</label>` : `<label class="f">Account start ($)${num('acct', 1000)}</label><label class="f">Risk per trade (% of account)${num('riskPct', 0.25)}</label><label class="f">Max position (% of account)${num('maxPos', 5)}</label>`}
         <label class="f">Costs, round trip (bps)${num('costBps', 1)}</label>`
@@ -125,7 +137,7 @@ function swResHtml(r) {
   const A = r.acct, acctPanel = !A ? '' : (() => {
     const pc = x => x == null ? '—' : (x * 100).toFixed(1) + '%';
     const card = (lab, a) => `<div><div class="dim" style="font-size:12px">${lab}</div><div style="font-size:20px" class="${cls(a.final - a.start)}">${m(a.final)}</div>
-      <div class="dim" style="font-size:12px">${m(a.start)} from ${esc(a.from || '—')} · ${pc(a.ret)} · CAGR ${pc(a.cagr)} · max drawdown ${pc(a.maxDD)} · ${a.taken} trades taken, ${a.skipped} skipped ${A.kind === 'turtle' ? `(under 1 contract or the unit limit)${a.cut ? `, ${a.cut} adds cut by the unit limit` : ''}` : '(no cash left)'}</div></div>`;
+      <div class="dim" style="font-size:12px">${m(a.start)} from ${esc(a.from || '—')} · ${pc(a.ret)} · CAGR ${pc(a.cagr)} · max drawdown ${pc(a.maxDD)} · ${a.taken} trades taken, ${a.skipped} skipped ${A.kind === 'turtle' ? `(${r.kind === 'trend' ? 'under $100, the unit limit or the leverage cap' : 'under 1 contract or the unit limit'})${a.cut ? `, ${a.cut} adds cut by the unit limit` : ''}` : '(no cash left)'}</div></div>`;
     const cv = A.all.curve; let sv = '';
     if (cv.length > 1) {
       const W = 900, H = 200, P = 70, lo = Math.min(...cv.map(e => e[1])), hi = Math.max(...cv.map(e => e[1]));
@@ -134,12 +146,12 @@ function swResHtml(r) {
       sv = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto"><polyline fill="none" stroke="#22c55e" stroke-width="1.6" points="${cv.map(e => X(e[0]).toFixed(1) + ',' + Y(e[1]).toFixed(1)).join(' ')}"/>
         <text x="4" y="${Y(hi) + 4}" font-size="11" fill="currentColor">${m(hi)}</text><text x="4" y="${Y(lo)}" font-size="11" fill="currentColor">${m(lo)}</text></svg>`;
     }
-    return `<section class="panel" style="margin-bottom:12px"><div class="hd"><h2>Account</h2><span class="dim" style="font-size:13px">${A.kind === 'turtle' ? `each unit = ${r.cfg.riskPct}% of the equity per 1 N move (${r.cfg.whole ? 'whole contracts' : 'fractional contracts'}), at most ${r.cfg.maxDir} units long and ${r.cfg.maxDir} short at once; compounding on closed trades; drawdown on closed trades (open swings not marked)` : `risk ${r.cfg.riskPct}% of the account per trade ÷ the stop distance, at most ${r.cfg.maxPos}% of the account in one position, no margin; compounding`}</span></div>
+    return `<section class="panel" style="margin-bottom:12px"><div class="hd"><h2>Account</h2><span class="dim" style="font-size:13px">${r.kind === 'trend' ? `each unit risks ${r.cfg.riskPct}% of the equity to its ${r.cfg.stopN} ATR stop, at most ${r.cfg.maxDir} units long and ${r.cfg.maxDir} short at once, stocks held ≤ ${r.cfg.lev}× the equity; compounding on closed trades; drawdown on closed trades` : A.kind === 'turtle' ? `each unit = ${r.cfg.riskPct}% of the equity per 1 N move (${r.cfg.whole ? 'whole contracts' : 'fractional contracts'}), at most ${r.cfg.maxDir} units long and ${r.cfg.maxDir} short at once; compounding on closed trades; drawdown on closed trades (open swings not marked)` : `risk ${r.cfg.riskPct}% of the account per trade ÷ the stop distance, at most ${r.cfg.maxPos}% of the account in one position, no margin; compounding`}</span></div>
       <div class="bd" style="display:grid;grid-template-columns:1fr 1fr;gap:16px">${card('Whole period', A.all)}${card('Test period only (fresh account)', A.test)}</div>
       <div class="bd">${sv}<div class="dim" style="font-size:12px">Account value at each exit (log scale).</div></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Year</th><th class="r">Account at year end</th><th class="r">Return</th></tr></thead><tbody>${A.all.years.map(y => `<tr><td>${y.year}</td><td class="r">${m(y.end)}</td><td class="r ${cls(y.ret)}">${pc(y.ret)}</td></tr>`).join('')}</tbody></table></div></section>`;
   })();
-  return `${acctPanel}<section class="panel"><div class="hd"><h2>${A ? (A.kind === 'turtle' ? 'Per trade (at a fixed $' + r.cfg.risk + ' per N)' : 'Per trade (at a fixed $' + r.cfg.stake + ' each)') : 'Results'}</h2><span class="dim" style="font-size:13px">${r.nSyms} symbols vs ${esc(r.bench)} · ${esc(r.at.replace('T', ' ').slice(0, 16))} · at most ${r.peak} positions at once</span></div>
+  return `${acctPanel}<section class="panel"><div class="hd"><h2>${A ? (r.kind === 'trend' ? 'Per trade (at a fixed $' + r.cfg.stake + ' per unit)' : A.kind === 'turtle' ? 'Per trade (at a fixed $' + r.cfg.risk + ' per N)' : 'Per trade (at a fixed $' + r.cfg.stake + ' each)') : 'Results'}</h2><span class="dim" style="font-size:13px">${r.nSyms} symbols vs ${esc(r.bench)} · ${esc(r.at.replace('T', ' ').slice(0, 16))} · at most ${r.peak} positions at once</span></div>
     <div class="tbl-wrap"><table class="tbl">${head}<tbody>${row(`Train (before ${esc(r.split.date)})`, r.split.train)}${row(`<b>Test (from ${esc(r.split.date)})</b>`, r.split.test)}${row('All', r.all)}</tbody></table></div>
     <div class="bd">${svg}<div class="dim" style="font-size:12px">Cumulative P/L by exit date, after costs.</div></div></section>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px">
@@ -171,7 +183,7 @@ document.addEventListener('change', ev => {
   }
   if (!t.dataset.swv) return;
   const k = t.dataset.swv;
-  c[k] = t.value === 'true' ? true : t.value === 'false' ? false : k === 'uni' ? t.value : +t.value;
+  c[k] = t.value === 'true' ? true : t.value === 'false' ? false : k === 'uni' || k === 'exit' ? t.value : +t.value;
   if (k === 'uni' || k === 'sizing') { c[k] = t.value; $('#sw-body').innerHTML = swShell(S.sw.r); }
 });
 

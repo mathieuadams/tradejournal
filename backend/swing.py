@@ -8,6 +8,11 @@ TURTLE (Dennis / Faith, "Way of the Turtle"):
   (option): one more unit every ½ N in favour, up to 4 units, the stop of every unit raised to 2 N below the last
   add. Shorts mirror it (option). System 1's filter (option): skip a breakout when this symbol's last trade won.
   Market filter (option): longs only above the benchmark's 200-day average, shorts only below.
+EMA100 TREND (the "trend" tab: Turtle code, other defaults):
+  Trend filter: long only when the close is above its 100-day EMA, short only below. Entry: a new 20-day high (long) /
+  low (short). Pyramid: one more unit every ½ N in favour, up to 3 units. Stop: an ATR trailing stop — `stopN` × the
+  20-day ATR from the best price since the entry, raised (lowered for shorts) only. Sizing: a fixed % of the account
+  risked per unit, ÷ the ATR (more volatility = fewer shares), with a leverage cap on the stocks held.
 QULLAMAGGIE BREAKOUT (Kristjan Kullamägi):
   Setup at a close: ADR(20) ≥ `minAdr`, up ≥ `prior` over the last `priorDays` (30 or 60) days (close vs that low), above the
   50-day average with the 10 above the 20, a tight base — the last `base` days' range ≤ `tight` × ADR × base^0.5
@@ -32,12 +37,20 @@ FROM = "2016-01-01"
 MIN_TRADES = 30
 UNIS = ("fut", "all", "spy", "qqq", "both", "etf")
 T_DEFAULT = {"uni": "fut", "entryN": 20, "exitN": 10, "stopN": 2.0, "pyramid": False, "shorts": True, "skipWin": False, "mkt": False,
+             "ema": 0, "maxUnits": 4, "exit": "channel", "lev": 1.0,
              "stake": 1000.0, "costBps": 10.0, "borrowPct": 1.0, "risk": 1000.0, "whole": False, "comm": 5.0, "slip": 1.0, "groups": None,
              "sizing": "account", "acct": 1000000.0, "riskPct": 1.0, "maxDir": 12}
 Q_DEFAULT = {"uni": "all", "minAdr": 0.04, "prior": 0.3, "priorDays": 60, "minDv": 10e6, "sizing": "account", "acct": 10000.0, "riskPct": 1.0, "maxPos": 25.0, "base": 10, "tight": 0.15, "partialDay": 3, "partial": 1 / 3, "trail": 10, "mkt": False,
              "stake": 1000.0, "costBps": 10.0, "borrowPct": 1.0}
 T_GRID = {"entryN": [20, 55], "stopN": [2.0, 3.0, 4.0], "pyramid": [False, True], "shorts": [False, True], "mkt": [False, True]}
+TR_DEFAULT = {**T_DEFAULT, "uni": "spy", "ema": 100, "pyramid": True, "maxUnits": 3, "exit": "trail", "stopN": 3.0,
+              "acct": 100000.0, "riskPct": 1.0, "maxDir": 20, "lev": 1.0}
+TR_GRID = {"stopN": [2.0, 3.0, 4.0], "maxUnits": [1, 3], "shorts": [False, True], "ema": [0, 100]}
+TURTLES = ("turtle", "trend")
 Q_GRID = {"minAdr": [0.03, 0.05], "prior": [0.3, 0.5], "priorDays": [30, 60], "tight": [0.10, 0.20], "trail": [10, 20], "partialDay": [0, 3], "mkt": [False, True]}
+
+
+NAMES = {"turtle": "Turtle", "trend": "EMA100 trend", "qulla": "Qullamaggie"}
 
 
 def _d(s):
@@ -45,18 +58,22 @@ def _d(s):
 
 
 def clean(kind, cfg):
-    base = T_DEFAULT if kind == "turtle" else Q_DEFAULT
+    base = T_DEFAULT if kind == "turtle" else TR_DEFAULT if kind == "trend" else Q_DEFAULT
     c = {**base, **{k: v for k, v in (cfg or {}).items() if k in base}}
-    c["uni"] = c["uni"] if c["uni"] in UNIS else ("fut" if kind == "turtle" else "all")
+    c["uni"] = c["uni"] if c["uni"] in UNIS else ("fut" if kind == "turtle" else "spy" if kind == "trend" else "all")
     if kind == "qulla" and c["uni"] == "fut":
         c["uni"] = "both"                                  # percentages on back-adjusted futures prices mean nothing
     for k in ("stake", "costBps", "borrowPct"):
         c[k] = max(0.0, float(c[k]))
     c["stake"] = max(10.0, c["stake"])
-    if kind == "turtle":
+    if kind in TURTLES:
+        c["ema"] = int(c["ema"]) if int(c["ema"]) in (0, 50, 100, 200) else 0
+        c["maxUnits"] = max(1, min(4, int(c["maxUnits"])))
+        c["exit"] = "trail" if c["exit"] == "trail" else "channel"
+        c["lev"] = max(0.1, min(4.0, float(c["lev"])))
         c["entryN"] = int(c["entryN"]) if int(c["entryN"]) in (20, 55) else 20
         c["exitN"] = 10 if c["entryN"] == 20 else 20
-        c["stopN"] = max(0.5, min(6.0, float(c["stopN"])))
+        c["stopN"] = max(0.5, min(8.0, float(c["stopN"])))
         for k in ("pyramid", "shorts", "skipWin", "mkt", "whole"):
             c[k] = bool(c[k])
         c["risk"] = max(10.0, float(c["risk"]))
@@ -152,6 +169,15 @@ def _sma(xs, n):
     return out
 
 
+def _ema(xs, n):
+    out, e, k = [None] * len(xs), None, 2 / (n + 1)
+    for i, x in enumerate(xs):
+        e = x if e is None else e + k * (x - e)
+        if i >= n - 1:
+            out[i] = e
+    return out
+
+
 def market(sub, sym):
     if not sym:
         return {}
@@ -176,6 +202,8 @@ def turtle(sym, b, c, mkt, spec=None):
     tr = [h[0] - l[0]] + [max(h[i] - l[i], abs(h[i] - cl[i - 1]), abs(l[i] - cl[i - 1])) for i in range(1, n)]
     N = _sma(tr, 20)
     E, X, SN = c["entryN"], c["exitN"], c["stopN"]
+    EM = _ema(cl, c["ema"]) if c.get("ema") else None
+    MU, trail = c.get("maxUnits", 4), c.get("exit") == "trail"
     out, pos, last_win = [], None, False
     for t in range(max(E, 21), n):
         if pos is None:
@@ -185,6 +213,11 @@ def turtle(sym, b, c, mkt, spec=None):
             m = mkt.get(ds[t - 1]) if c["mkt"] else None
             up_ok = not c["mkt"] or (m and m[2] and m[0] > m[2])
             dn_ok = not c["mkt"] or (m and m[2] and m[0] < m[2])
+            if EM:                                     # trend filter: the close vs its EMA (100)
+                if EM[t - 1] is None:
+                    continue
+                up_ok = up_ok and cl[t - 1] > EM[t - 1]
+                dn_ok = dn_ok and cl[t - 1] < EM[t - 1]
             side = None
             if h[t] > hi and up_ok:
                 side, px = 1, max(o[t], hi)
@@ -204,21 +237,27 @@ def turtle(sym, b, c, mkt, spec=None):
                     continue
             else:
                 q = None
-            pos = {"q": q, "side": side, "e": t, "units": [px], "ud": [t], "n0": n0, "stop": px - side * SN * n0}
+            pos = {"q": q, "side": side, "e": t, "units": [px], "ud": [t], "n0": n0, "stop": px - side * SN * n0, "best": px}
             # pyramid on the entry day itself (a strong breakout day)
         side, n0 = pos["side"], pos["n0"]
         if t > pos["e"]:                                # exits (from the day after the entry)
-            ch = min(l[t - X:t]) if side == 1 else max(h[t - X:t])
-            lvl = max(pos["stop"], ch) if side == 1 else min(pos["stop"], ch)
+            if trail:                                  # ATR trailing stop: SN × ATR from the best price so far, never loosened
+                tl = pos["best"] - side * SN * (N[t - 1] or n0)
+                pos["stop"] = max(pos["stop"], tl) if side == 1 else min(pos["stop"], tl)
+                lvl, why = pos["stop"], "ATR trail"
+            else:
+                ch = min(l[t - X:t]) if side == 1 else max(h[t - X:t])
+                lvl = max(pos["stop"], ch) if side == 1 else min(pos["stop"], ch)
+                why = "stop" if lvl == pos["stop"] else f"{X}-day {'low' if side == 1 else 'high'}"
             if (side == 1 and l[t] <= lvl) or (side == -1 and h[t] >= lvl):
                 fill = min(o[t], lvl) if side == 1 else max(o[t], lvl)
-                tr_ = _turtle_trade(sym, ds, pos, t, fill, "stop" if lvl == pos["stop"] else f"{X}-day {'low' if side == 1 else 'high'}", c, spec)
+                tr_ = _turtle_trade(sym, ds, pos, t, fill, why, c, spec)
                 out.append(tr_)
                 last_win = tr_["pnl"] > 0
                 pos = None
                 continue
         if c["pyramid"]:
-            while len(pos["units"]) < 4:
+            while len(pos["units"]) < MU:
                 nxt = pos["units"][-1] + side * 0.5 * n0
                 if (side == 1 and h[t] >= nxt) or (side == -1 and l[t] <= nxt):
                     fillp = max(o[t], nxt) if side == 1 else min(o[t], nxt)
@@ -226,9 +265,11 @@ def turtle(sym, b, c, mkt, spec=None):
                         break
                     pos["units"].append(fillp)
                     pos["ud"].append(t)
-                    pos["stop"] = fillp - side * SN * n0
+                    nst = fillp - side * SN * n0
+                    pos["stop"] = (max(pos["stop"], nst) if side == 1 else min(pos["stop"], nst)) if trail else nst
                 else:
                     break
+        pos["best"] = max(pos["best"], h[t]) if side == 1 else min(pos["best"], l[t])
     if pos is not None:
         tr_ = _turtle_trade(sym, ds, pos, n - 1, cl[-1], "open", c, spec)
         tr_["open"] = True
@@ -254,7 +295,10 @@ def _turtle_trade(sym, ds, pos, x, fill, why, c, spec=None):
     risk = c["stake"] * c["stopN"] * pos["n0"] / us[0]          # the first unit's risk in $
     return {"sym": sym, "side": "long" if side == 1 else "short", "entry": ds[pos["e"]], "exit": ds[x], "in": round(us[0], 4), "out": round(fill, 4),
             "units": len(us), "days": days, "why": why, "ret": round(side * (fill / us[0] - 1), 5), "pnl": round(pnl, 2),
-            "R": round(pnl / risk, 2) if risk > 0 else None}
+            "R": round(pnl / risk, 2) if risk > 0 else None,
+            # for the account (shares): per share P/L of each unit, the ATR at the entry, the cost per share (+ borrow)
+            "n0": pos["n0"], "pv": 1.0, "costC": round(us[0] * (c["costBps"] / 1e4 + (c["borrowPct"] / 100 * days / 365 if side == -1 else 0)), 6),
+            "ul": [[ds[d], round(side * (fill - u), 6), round(u, 6)] for u, d in zip(us, pos["ud"])]}
 
 
 def qulla(sym, b, c, mkt):
@@ -335,8 +379,12 @@ def setups(sym, b, c, kind):
         return None
     h, l, cl, ds = [x[2] for x in b], [x[3] for x in b], [x[4] for x in b], [x[0] for x in b]
     p = n - 1
-    if kind == "turtle":
+    if kind in TURTLES:
         E = c["entryN"]
+        if c.get("ema"):
+            em = _ema(cl, c["ema"])[p]
+            if em is None or cl[p] <= em:
+                return None
         hi = max(h[p - E + 1:p + 1])
         tr = [max(h[i] - l[i], abs(h[i] - cl[i - 1]), abs(l[i] - cl[i - 1])) for i in range(p - 19, p + 1)]
         N = sum(tr) / 20
@@ -435,34 +483,46 @@ def account_turtle(ts, c, start=None):
     for i, t in enumerate(ts):
         if start and t["entry"] < start or not t.get("ul"):
             continue
-        for k, (d, _) in enumerate(t["ul"]):
+        for k, u_ in enumerate(t["ul"]):
+            d = u_[0]
             ev.append((d, 1 if k == 0 else 2, i, k))
         ev.append((t["exit"], 0, i, -1))
     ev.sort()
     eq = c["acct"]
     held, units = {}, {1: 0, -1: 0}                   # i → [contracts, [unit indices taken]]
+    stock = c["uni"] != "fut"
+    gross = 0.0                                        # stocks: $ held (at cost), at most lev × the equity
+    note = lambda i, k: held[i][0] * t["ul"][k][2] if stock else 0.0
     curve, taken, skipped, cut, peak, mdd, sizes = [], 0, 0, 0, eq, 0.0, {}
     for d, kind, i, k in ev:
         t = ts[i]
         side = 1 if t["side"] == "long" else -1
         if kind == 1:
-            q = eq * c["riskPct"] / 100 / (t["n0"] * t["pv"]) if t["n0"] > 0 else 0
+            per = t["n0"] * t["pv"] * (c["stopN"] if stock else 1)   # stocks: riskPct of the equity to the stop (stopN × ATR)
+            q = eq * c["riskPct"] / 100 / per if per > 0 else 0
             if c["whole"]:
                 q = float(int(q))
-            if q <= 0 or units[side] >= c["maxDir"]:
+            if stock and q * t["ul"][0][2] > eq * c["lev"] - gross:
+                q = max(0.0, (eq * c["lev"] - gross) / t["ul"][0][2])   # the leverage cap: what's left
+                if c["whole"]:
+                    q = float(int(q))
+            if q <= 0 or units[side] >= c["maxDir"] or (stock and q * t["ul"][0][2] < 100):
                 skipped += 1
                 continue
             held[i] = [q, [0]]
+            gross += note(i, 0)
             units[side] += 1
             taken += 1
         elif kind == 2:
             if i in held:
-                if units[side] < c["maxDir"]:
+                if units[side] < c["maxDir"] and (not stock or gross + note(i, k) <= eq * c["lev"]):
                     held[i][1].append(k)
+                    gross += note(i, k)
                     units[side] += 1
                 else:
                     cut += 1
         elif i in held:
+            gross -= sum(note(i, j) for j in held[i][1])
             q, ks = held.pop(i)
             units[side] -= len(ks)
             pnl = q * sum(t["ul"][j][1] for j in ks) - q * t["costC"] * len(ks)
@@ -501,14 +561,14 @@ def run_job(sub, kind, prog=None):
     syms, bench = universe(sub, c["uni"])
     mkt = market(sub, bench)
     allt, watch, t_last, last = [], [], 0.0, FROM
-    fn = turtle if kind == "turtle" else qulla
+    fn = turtle if kind in TURTLES else qulla
     fut = c["uni"] == "fut"
     if fut and c["groups"]:
         import futdaily
         syms = [x for x in syms if futdaily.SPEC[x][1] in c["groups"]]
     for i, s in enumerate(syms):
         if prog and time.time() - t_last > 3:
-            prog(f"{'Turtle' if kind == 'turtle' else 'Qullamaggie'}: {i + 1}/{len(syms)} {s}")
+            prog(f"{NAMES[kind]}: {i + 1}/{len(syms)} {s}")
             t_last = time.time()
         b, spec = sym_data(sub, s, fut, c["uni"])
         if not b:
@@ -554,7 +614,7 @@ def run_job(sub, kind, prog=None):
                 t["size"] = a_all["sizes"][i]
         a_all.pop("sizes"); a_test.pop("sizes")
         acct = {"all": a_all, "test": a_test}
-    if kind == "turtle" and c["uni"] == "fut" and c["sizing"] == "account":
+    if kind in TURTLES and c["sizing"] == "account" and (c["uni"] == "fut" or kind == "trend"):
         a_all, a_test = account_turtle(ts, c), account_turtle(ts, c, sd)
         for i, t in enumerate(ts):
             if i in a_all["sizes"]:
@@ -571,7 +631,7 @@ def run_job(sub, kind, prog=None):
 
 def start(sub, kind, cfg):
     import jobs
-    if kind not in ("turtle", "qulla"):
+    if kind not in ("turtle", "qulla", "trend"):
         raise BadRequest("Unknown strategy.")
     c = clean(kind, cfg)
     universe(sub, c["uni"])                            # an empty universe fails here, on the page, not in the job
@@ -597,16 +657,16 @@ def view(sub, kind):
             j["stale"] = True                          # silent for 20 minutes: the run died (it can be started again)
         return j
     import allstocks
-    fut = futdaily.status() if kind == "turtle" else None
+    fut = futdaily.status() if kind in TURTLES else None
     return {"cfg": st.get("cfg") or clean(kind, {}), "res": st.get("res"), "opt": opt, "job": js("swing" + kind), "fut": fut,
-            "futJob": js("swingfut") if kind == "turtle" else None, "all": allstocks.status(), "allJob": js("swingall"),
+            "futJob": js("swingfut") if kind in TURTLES else None, "all": allstocks.status(), "allJob": js("swingall"),
             "groups": futdaily.GROUPS}
 
 
 # ---------------------------------------------------------------- the optimizer: symbols outside, settings inside
 
 def grid(kind, uni=None):
-    g = T_GRID if kind == "turtle" else Q_GRID
+    g = T_GRID if kind == "turtle" else TR_GRID if kind == "trend" else Q_GRID
     if uni == "fut":
         g = {k: v for k, v in g.items() if k != "mkt"}
     keys = list(g)
@@ -655,7 +715,7 @@ def opt_job(sub, kind, prog=None, deadline=None):
     combos = grid(kind, base["uni"])
     sd = split_date(max(mkt) if mkt else (max((sym_data(sub, x, fut)[0] or [[FROM]])[-1][0] for x in syms) if fut else now_ny().date().isoformat()))
     acc = st.get("acc") or [{"train": [0] * 9, "test": [0] * 9} for _ in combos]
-    fn = turtle if kind == "turtle" else qulla
+    fn = turtle if kind in TURTLES else qulla
     cfgs = [clean(kind, {**base, **p}) for p in combos]
     i0, t_last = st.get("i") or 0, 0.0
     for i in range(i0, len(syms)):
@@ -663,7 +723,7 @@ def opt_job(sub, kind, prog=None, deadline=None):
             store.put_json(key, {"cfg": base, "i": i, "acc": acc, "total": len(combos), "split": sd, "n": len(syms)})
             return False
         if prog and time.time() - t_last > 3:
-            prog(f"Optimizer ({'Turtle' if kind == 'turtle' else 'Qullamaggie'}): {i + 1}/{len(syms)} symbols × {len(combos)} settings")
+            prog(f"Optimizer ({NAMES[kind]}): {i + 1}/{len(syms)} symbols × {len(combos)} settings")
             t_last = time.time()
         b, spec = sym_data(sub, syms[i], fut, base["uni"])
         if not b:
