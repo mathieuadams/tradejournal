@@ -217,18 +217,32 @@ function undPx(u) {
   return `${esc(u)} ${fmtPrice(q.last, priceDigits(q.last))}${ch == null ? '' : ` <i class="${ch >= 0 ? 'up' : 'dn'}">${ch >= 0 ? '+' : ''}${ch.toFixed(1)}%</i>`}`;
 }
 W.on('quotes', () => { for (const e of document.querySelectorAll('#posdock .pd-u')) e.innerHTML = undPx(e.dataset.u); });
+const undSym = s => { const m = /^([A-Z.]{1,6})\d{6}[CP]\d{8}$/.exec(s || ''); return m ? m[1] : s; };
+// positions by stock: the stock (if held) and the options on it
+function groups(ps) {
+  const m = new Map();
+  for (const p of ps) { const u = p.underlying || undSym(p.symbol); const g = m.get(u) || m.set(u, { und: u, stock: null, opts: [], items: [] }).get(u); g.items.push(p); if (p.asset === 'option') g.opts.push(p); else g.stock = p; }
+  for (const g of m.values()) g.opts.sort((a, b) => (a.exp || '').localeCompare(b.exp || '') || a.strike - b.strike);
+  return [...m.values()].sort((a, b) => a.und.localeCompare(b.und));
+}
 function renderDock() {
   const el = $('#posdock'); if (!el) return;
   const a = acct(), on = W.state.posDock !== false && !!a;
   el.hidden = !on; const b = $('#posBtn'); if (b) b.classList.toggle('on', on);
   if (!on) return;
   const ps = a.positions.slice().sort((x, y) => (x.underlying || '').localeCompare(y.underlying || '') || (x.symbol < y.symbol ? -1 : 1));
-  const lab = p => p.asset === 'option' ? `${esc(p.underlying)} <span class="dim">${esc((p.exp || '').slice(5).replace('-', '/'))}/${esc((p.exp || '').slice(2, 4))}</span> ${p.strike}${p.cp}` : `${esc(p.symbol)} <span class="dim">stock</span>`;
   const tot = ps.reduce((s, p) => s + p.pnl, 0), sym = W.tab().symbol;
   el.innerHTML = `<div class="pd-head"><b>Positions</b><span class="dim">${esc(a.label)}</span><span class="tag live">LIVE</span><span class="grow"></span><button class="icon-btn" data-pd="ref" title="Refresh">⟳</button><button class="icon-btn" data-pd="hide" title="Hide (the list button next to the equity shows it again)">✕</button></div>
-    <div class="pd-list">${ps.map(p => `<div class="pd-row${p.underlying === sym ? ' cur' : ''}" data-pd-pos="${esc(p.symbol)}" data-und="${esc(p.underlying || p.symbol)}" title="Open on the chart${p.asset === 'option' ? ' with the option chain on this contract' : ''}">
-        <div class="pd-l">${lab(p)}</div><div class="pd-q ${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty > 0 ? '+' : ''}${+p.qty.toFixed(4)}</div>
-        <div class="pd-v">${p.asset === 'option' ? `<span class="pd-u" data-u="${esc(p.underlying)}">${undPx(p.underlying)}</span> ` : ''}<span class="dim">${money(p.value, 0)}</span> <b class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${p.pnl > 0 ? '+' : ''}${money(p.pnl, 0)}</b></div></div>`).join('') || '<div class="dim" style="padding:10px">No positions.</div>'}</div>
+    <div class="pd-list">${groups(ps).map(g => {
+      const st = g.stock, opts = g.opts, gp = g.items.reduce((x, p) => x + p.pnl, 0);
+      // the stock (held or not) as the group's row, the options you hold on it underneath
+      return `<div class="pd-row pd-grp${g.und === undSym(sym) ? ' cur' : ''}" data-pd-pos="${esc(st ? st.symbol : g.und)}" data-und="${esc(g.und)}" title="Open ${esc(g.und)} on the chart">
+        <div class="pd-l"><b>${esc(g.und)}</b> ${st ? '' : '<span class="dim">options</span>'}</div><div class="pd-q ${st ? (st.qty > 0 ? 'up' : 'dn') : ''} pv">${st ? (st.qty > 0 ? '+' : '') + (+st.qty.toFixed(4)) + ' sh' : ''}</div>
+        <div class="pd-v"><span class="pd-u" data-u="${esc(g.und)}">${undPx(g.und)}</span> ${st ? `<span class="dim">${money(st.value, 0)}</span> ` : ''}<b class="${gp > 0 ? 'up' : gp < 0 ? 'dn' : ''}">${gp > 0 ? '+' : ''}${money(gp, 0)}</b></div></div>`
+        + opts.map(p => `<div class="pd-row pd-sub${p.symbol === sym ? ' cur' : ''}" data-pd-pos="${esc(p.symbol)}" data-und="${esc(g.und)}" title="Open on the chart with the option chain on this contract">
+        <div class="pd-l"><span class="pd-tree">└</span>${esc((p.exp || '').slice(5).replace('-', '/'))}/${esc((p.exp || '').slice(2, 4))} <b>${p.strike}${p.cp}</b></div><div class="pd-q ${p.qty > 0 ? 'up' : 'dn'} pv">${p.qty > 0 ? '+' : ''}${+p.qty.toFixed(4)}</div>
+        <div class="pd-v"><span class="dim">${money(p.value, 0)}</span> <b class="${p.pnl > 0 ? 'up' : p.pnl < 0 ? 'dn' : ''}">${p.pnl > 0 ? '+' : ''}${money(p.pnl, 0)}</b></div></div>`).join('');
+    }).join('') || '<div class="dim" style="padding:10px">No positions.</div>'}</div>
     <div class="pd-foot"><span class="dim">${ps.length} position${ps.length === 1 ? '' : 's'} · open P&L</span><b class="${tot >= 0 ? 'up' : 'dn'}">${tot >= 0 ? '+' : ''}${money(tot, 0)}</b></div>
     <div class="pd-news" id="pdNews"></div>`;
   renderNews();

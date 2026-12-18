@@ -36,6 +36,7 @@ import alpaca_paper  # noqa: E402
 import options  # noqa: E402
 import schwab_trade  # noqa: E402
 import campaign  # noqa: E402
+import rules  # noqa: E402
 
 PORT = int(os.environ.get("PORT", "8765"))
 HOST = os.environ.get("HOST", "127.0.0.1")
@@ -96,12 +97,21 @@ class Hub:
             want |= syms
         want |= set(self.paper.s["positions"].keys())
         want |= {o["symbol"] for o in self.paper.s["orders"] if o["status"] == "working"}
+        rl = globals().get("RULES")
+        if rl:
+            want |= rl.symbols()                        # alerts / conditional closes: watched with no page open
         fz = globals().get("FROZEN")
         if fz:
             want |= {f["symbol"] for f in fz.s["items"].values() if f["status"] == "on" and f["account"] == "paper"}
         self.mkt.subscribe(want)
 
     def on_bar(self, sym, bar):
+        rl = globals().get("RULES")
+        if rl:
+            try:
+                rl.on_price(sym, bar[4], bar[0])
+            except Exception as e:  # pragma: no cover
+                print("rules failed:", e)
         try:
             self.paper.on_price(sym, bar[4])
         except Exception as e:  # pragma: no cover
@@ -125,6 +135,16 @@ class Hub:
                     pass
         threading.Thread(target=lambda: (time.sleep(0.05), self._locked_resub()), daemon=True).start()
 
+    def on_rule(self, r):
+        """A rule fired: every open page shows it (toast, sound, browser notification)."""
+        with self.lock:
+            for q, _ in self.clients.values():
+                try:
+                    q.put_nowait(("alert", r))
+                except queue.Full:
+                    pass
+        self._locked_resub()
+
     def _locked_resub(self):
         with self.lock:
             self._resub()
@@ -141,6 +161,16 @@ ALPACA = alpaca_paper.AlpacaPaper(os.environ.get("ALPACA_KEY_ID", ""), os.enviro
 OPTIONS = options.Options(ALPACA, MKT.last, getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None))
 _SCH = getattr(getattr(MKT, "base", MKT), "schwab", None) or getattr(MKT, "schwab", None)
 LIVE = schwab_trade.FakeTrade(MKT.last) if os.environ.get("LIVE_FAKE") else (schwab_trade.SchwabTrade(_SCH) if _SCH else None)
+def _occ_quotes(syms):
+    out = {}
+    for s_ in syms:
+        k = schwab_trade.to_schwab(s_) if re.fullmatch(r"[A-Z.]{1,6}\d{6}[CP]\d{8}", s_) else s_
+        out[s_] = (MKT.quotes([k]) or {}).get(k)
+    return out
+
+
+RULES = rules.Rules(os.path.join(DATA_DIR, "rules.json"), LIVE, HUB.on_rule, _occ_quotes)
+HUB._locked_resub()
 FROZEN = Frozen(os.path.join(DATA_DIR, "frozen.json"), MKT, HUB.paper, interval=0 if os.environ.get("FROZEN_OFF") else 20, alpaca=ALPACA)
 STATE_PATH = os.path.join(DATA_DIR, "workspace.json")
 STATE_LOCK = threading.Lock()
@@ -389,6 +419,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if p.startswith("paper"):
             return self._paper(p[5:].strip("/"), m)
+        if p == "rules" or p.startswith("rules/"):     # price alerts and conditional closes (rules.py)
+            rid = p[6:]
+            try:
+                if m == "GET":
+                    return self._json({"rules": RULES.list(), "live": LIVE is not None})
+                if m == "POST" and not rid:
+                    r = RULES.add(self._body())
+                    HUB._locked_resub()
+                    return self._json({"rule": r})
+                if m == "POST":
+                    b = self._body()
+                    return self._json({"rule": RULES.update(rid, b.get("price"), b.get("status"))})
+                if m == "DELETE":
+                    RULES.delete(rid)
+                    HUB._locked_resub()
+                    return self._json({"ok": True})
+            except (ValueError, KeyError) as e:
+                raise BadRequest(str(e))
         if p == "live" or p.startswith("live/"):
             return self._live(p[5:], q, m)
         if p.startswith("options/"):

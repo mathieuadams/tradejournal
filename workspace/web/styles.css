@@ -672,3 +672,12 @@ i.k-exp { border-color: #2962ff !important; } i.k-mid { border-top: 2px dashed #
 .at-row.avg .at-px { box-shadow: inset 0 0 0 1px #ff9800; }
 .at-ord { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 11px; line-height: 16px; margin-right: 3px; }
 .at-ord.buy { background: #26a69a; color: #fff; } .at-ord.sell { background: #f23645; color: #fff; }
+.pd-row.pd-grp { border-top: 1px solid var(--border, #2a2e39); }
+.pd-row.pd-sub { padding-left: 22px; background: rgba(255,255,255,.015); }
+.pd-row.pd-sub .pd-l { font-size: 12px; }
+.pd-tree { color: #5d606b; margin-right: 6px; }
+.rl { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+.rl-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rl-leg { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border, #2a2e39); }
+.rl-item { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border, #2a2e39); font-size: 12.5px; }
+.rl-item.fired, .rl-item.off { opacity: .6; }

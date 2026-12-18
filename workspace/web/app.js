@@ -10,6 +10,7 @@ import { LIBRARY } from './library.js';
 import { W } from './ctx.js';
 import { startClock } from './clock.js';
 import * as LINK from './link.js';
+import { loadRules, ruleLines, moveRule, deleteRule, openRule, onRuleFired } from './alerts.js';
 import { $, $$, h, esc, api, toast, debounce, throttle, popover, closePopover, popAt, confirmDialog, money, priceDigits, nyNow, modal, closeModal, BASE, LOCAL, authToken, toSignIn } from './util.js';
 import { initPanels, openSide, toggleBottom, indicatorSettings } from './panels.js';
 import { openLibrary, openSymbolSearch, openTfPopover } from './dialogs.js';
@@ -262,6 +263,7 @@ const resubscribe = debounce(async () => {
   es = new EventSource(BASE + '/api/stream?symbols=' + encodeURIComponent(syms) + (tok ? '&token=' + encodeURIComponent(tok) : ''));
   es.addEventListener('bar', e => onBar(JSON.parse(e.data)));
   es.addEventListener('paper', e => onPaper(JSON.parse(e.data)));
+  es.addEventListener('alert', e => onRuleFired(JSON.parse(e.data)));
   es.onerror = () => { $('#dataPill').classList.add('warn'); if (!LOCAL) { es.close(); esSyms = ''; setTimeout(resubscribe, 3000); } };  // reconnect with a fresh sign-in token
   es.onopen = () => { $('#dataPill').classList.remove('warn'); };
 }, 250);
@@ -364,8 +366,9 @@ function emLines() {                                     // the option chain's e
   return [{ id: 'em:hi', kind: 'em', price: e.hi, color: '#f5a623', label: `EM +${e.em.toFixed(2)} · ${d}` }, { id: 'em:lo', kind: 'em', price: e.lo, color: '#f5a623', label: `EM −${e.em.toFixed(2)} · ${d}` }];
 }
 function orderLines() {
-  if (isLive()) { W.chart.setOrderLines([...liveLines(W.tab().symbol), ...emLines()]); return; }
-  const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines(emLines()); return; }
+  const rl = ruleLines(W.tab().symbol);
+  if (isLive()) { W.chart.setOrderLines([...liveLines(W.tab().symbol), ...emLines(), ...rl]); return; }
+  const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines([...emLines(), ...rl]); return; }
   const prec = W.chart.prec;
   for (const p of a.positions.filter(p => p.symbol === sym)) out.push({ id: 'pos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `${p.qty > 0 ? 'LONG' : 'SHORT'} ${W.state.privacy ? '••' : Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
   for (const o of a.orders.filter(o => o.symbol === sym)) {
@@ -373,7 +376,7 @@ function orderLines() {
     if (!o.reduce_only && o.sl) out.push({ id: o.id + ':sl', kind: 'order', price: o.sl, draggable: true, color: '#f23645', label: `SL ${o.qty}` });
     if (!o.reduce_only && o.tp) out.push({ id: o.id + ':tp', kind: 'order', price: o.tp, draggable: true, color: '#089981', label: `TP ${o.qty}` });
   }
-  void prec; W.chart.setOrderLines([...out, ...emLines()]);
+  void prec; W.chart.setOrderLines([...out, ...emLines(), ...rl]);
 }
 W.orderLines = orderLines;
 
@@ -509,6 +512,9 @@ function chartContext(info) {
     <button data-a="buy">Buy ${p < last ? 'limit' : 'stop'} ${W.state.qty || 1} @ ${ps}</button>
     <button data-a="sell">Sell ${p > last ? 'limit' : 'stop'} ${W.state.qty || 1} @ ${ps}</button>
     <div class="msep"></div>
+    ${W.isOcc(sym) ? '' : `<button data-a="alert">🔔 Alert at ${ps}</button>
+    <button data-a="cond">Close positions when ${esc(sym)} reaches ${ps}…</button>
+    <div class="msep"></div>`}
     <button data-a="hline">Horizontal line at ${ps}</button>
     <button data-a="ask">Ask Quant about ${ps}</button>
     ${info.drawing ? '<div class="msep"></div><button data-a="edit">Edit drawing…</button><button data-a="del">Delete drawing</button>' : ''}
@@ -520,6 +526,8 @@ function chartContext(info) {
     const qty = W.state.qty || 1;
     if (a.dataset.a === 'buy') W.placeOrder({ symbol: sym, side: 'buy', qty, type: p < last ? 'limit' : 'stop', price: +p.toFixed(prec) }).catch(() => {});
     if (a.dataset.a === 'sell') W.placeOrder({ symbol: sym, side: 'sell', qty, type: p > last ? 'limit' : 'stop', price: +p.toFixed(prec) }).catch(() => {});
+    if (a.dataset.a === 'alert') openRule(+p.toFixed(prec), 'alert');
+    if (a.dataset.a === 'cond') openRule(+p.toFixed(prec), 'close');
     if (a.dataset.a === 'hline') W.addDrawings([{ id: newId('dr'), type: 'hline', points: [{ t: info.t, p: +p.toFixed(prec) }], source: 'user' }]);
     if (a.dataset.a === 'ask') { if (!W.state.chatOpen) toggleChat(); focusChat(`What's the significance of ${ps} on ${sym} ${W.tab().tf}?`); }
     if (a.dataset.a === 'edit') editDrawing(info.drawing.d);
@@ -588,11 +596,12 @@ async function boot() {
     onSelect: () => {},
     onOrderDrag: (id, price) => {
       price = +price.toFixed(W.chart.prec);
+      if (String(id).startsWith('rule:')) return moveRule(String(id).slice(5), price);
       if (id.endsWith(':sl')) W.paper('modify', { id: id.slice(0, -3), sl: price }).catch(() => {});
       else if (id.endsWith(':tp')) W.paper('modify', { id: id.slice(0, -3), tp: price }).catch(() => {});
       else W.paper('modify', { id, price }).catch(() => {});
     },
-    onOrderCancel: id => String(id).startsWith('live:') ? cancelLive(String(id).slice(5)) : W.paper('cancel', { id }).catch(() => {}),
+    onOrderCancel: id => String(id).startsWith('rule:') ? deleteRule(String(id).slice(5)) : String(id).startsWith('live:') ? cancelLive(String(id).slice(5)) : W.paper('cancel', { id }).catch(() => {}),
     onReplayPick: i => startReplay(i),
     onContext: chartContext,
     legendSlot: $('#quicktrade'),
@@ -603,6 +612,8 @@ async function boot() {
   $('#symBtn').onclick = () => openSymbolSearch('');
   $('#tfBtn').onclick = () => openTfPopover($('#tfBtn'));
   $('#optViewBtn').onclick = () => W.openOptView();
+  $('#alertBtn').onclick = () => openRule(null, 'alert');
+  loadRules(); W.on('tab', () => W.orderLines && W.orderLines());
   $('#typeBtn').onclick = () => typeMenu($('#typeBtn'));
   $('#indBtn').onclick = () => openLibrary();
   $('#replayBtn').onclick = startReplayPick;
