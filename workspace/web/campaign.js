@@ -60,7 +60,6 @@ function drawBody(el) {
     <div class="cp-tiles">${tile('Put in', money(r.paid, 0))}${tile('Taken out', money(r.received, 0))}${tile(r.riskFree ? 'Locked in' : 'Still at risk', money(r.riskFree ? r.lockedIn : r.atRisk, 0), r.riskFree ? 'up' : '')}
       ${tile('Open legs now', money(r.openValue, 0))}${tile('Whole trade now', sgn(r.pnl), r.pnl >= 0 ? 'up' : 'dn')}${tile('Realized (closed legs)', sgn(r.realized), r.realized >= 0 ? 'up' : 'dn')}</div>
     ${say}
-    ${r.payoff ? `<div style="margin:4px 0 2px"><b>At expiry ${esc(r.expiry || '')}</b> <span class="dim">· break-even ${r.breakevens.length ? r.breakevens.map(f2).join(' / ') : '—'} · ${esc(C.und)} now ${f2(r.spot)}</span></div>${payoff(r)}` : ''}
     <table><thead><tr><th>Leg</th><th>Status</th><th>Qty</th><th>Cash in / out</th><th>Realized</th><th>Mark</th><th>Value</th><th></th></tr></thead><tbody>
     ${r.legs.map(l => `<tr><td class="l mono">${esc(l.asset === 'option' ? occLabel(l.symbol) : l.symbol)}</td><td>${l.status}</td><td class="${l.qty > 0 ? 'up' : l.qty < 0 ? 'dn' : ''}">${l.qty ? qty(l.qty) : '—'}</td>
       <td class="${l.cash >= 0 ? 'up' : 'dn'}">${sgn(l.cash)}</td><td>${l.realized ? sgn(l.realized) : '—'}</td><td>${f2(l.mark)}</td><td>${l.qty ? money(l.value, 0) : '—'}</td>
@@ -69,7 +68,7 @@ function drawBody(el) {
     <table><thead><tr><th class="l">✓</th><th class="l">Date</th><th class="l">Action</th><th class="l">Contract</th><th>Qty</th><th>Price</th><th>Cash</th></tr></thead><tbody>
     ${d.fills.slice().reverse().map(f => { const opt = f.asset === 'option', buy = f.qty > 0, act = opt ? (buy ? (f.effect === 'closing' ? 'BTC' : 'BTO') : (f.effect === 'closing' ? 'STC' : 'STO')) : (buy ? 'BUY' : 'SELL');
       return `<tr class="${inc.has(f.id) ? '' : 'off'}"><td class="l"><input type="checkbox" data-f="${esc(f.id)}" ${inc.has(f.id) ? 'checked' : ''}></td><td class="l">${esc((f.t || '').slice(0, 10))}</td><td class="l">${act}</td><td class="l mono">${esc(opt ? occLabel(f.symbol) : f.symbol)}</td><td>${qty(Math.abs(f.qty))}</td><td>${hidden() ? '•••' : f2(f.price)}</td><td class="${f.cash >= 0 ? 'up' : 'dn'}">${sgn(f.cash)}</td></tr>`; }).join('')}</tbody></table>
-    <div class="dim" style="font-size:11px;margin-top:4px">Cash includes fees. Still at risk = what you put in minus what you took out. At expiry: every open leg at its intrinsic value on the first open expiry (a later-expiring leg is worth at least that).</div></div>`;
+    <div class="dim" style="font-size:11px;margin-top:4px">Cash includes fees. Still at risk = what you put in minus what you took out.</div></div>`;
   el.querySelector('#cpUnd').onchange = e => { C.und = e.target.value; C.und_set = true; renderCampaign(true); };
   el.querySelector('#cpRef').onclick = () => renderCampaign(true);
   el.querySelector('#cpReset').onclick = () => { delete (W.state.camp ||= {})[key()]; W.save(); renderCampaign(true); };
