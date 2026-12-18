@@ -368,7 +368,8 @@ function emLines() {                                     // the option chain's e
 function orderLines() {
   const rl = ruleLines(W.tab().symbol);
   if (isLive()) { W.chart.setOrderLines([...liveLines(W.tab().symbol), ...emLines(), ...rl]); return; }
-  const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines([...emLines(), ...rl]); return; }
+  const lp = liveLines(W.tab().symbol).filter(l => l.kind === 'position');   // the Schwab average price, in paper mode too
+  const a = W.account, sym = W.tab().symbol, out = []; if (!a) { W.chart.setOrderLines([...emLines(), ...rl, ...lp]); return; }
   const prec = W.chart.prec;
   for (const p of a.positions.filter(p => p.symbol === sym)) out.push({ id: 'pos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `${p.qty > 0 ? 'LONG' : 'SHORT'} ${W.state.privacy ? '••' : Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
   for (const o of a.orders.filter(o => o.symbol === sym)) {
@@ -376,7 +377,7 @@ function orderLines() {
     if (!o.reduce_only && o.sl) out.push({ id: o.id + ':sl', kind: 'order', price: o.sl, draggable: true, color: '#f23645', label: `SL ${o.qty}` });
     if (!o.reduce_only && o.tp) out.push({ id: o.id + ':tp', kind: 'order', price: o.tp, draggable: true, color: '#089981', label: `TP ${o.qty}` });
   }
-  void prec; W.chart.setOrderLines([...out, ...emLines(), ...rl]);
+  void prec; W.chart.setOrderLines([...out, ...emLines(), ...rl, ...lp]);
 }
 W.orderLines = orderLines;
 

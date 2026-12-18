@@ -186,8 +186,10 @@ export async function placeOptionLive(occ, side, qty, limit, { type, stop, durat
 // ---------------------------------------------------------------- the chart
 export function liveLines(sym) {
   const out = [], a = acct(); if (!a) return out;
-  for (const p of a.positions.filter(p => p.symbol === sym && p.asset === 'stock')) {
-    out.push({ id: 'livepos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `SCHWAB ${p.qty > 0 ? 'LONG' : 'SHORT'} ${W.state.privacy ? '••' : Math.abs(p.qty)} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
+  // the average purchase price: the stock on its chart, an option contract on its option chart
+  for (const p of a.positions.filter(p => String(p.symbol).replace(/\s+/g, '') === sym)) {
+    const q = W.state.privacy ? '••' : `${p.qty > 0 ? '+' : ''}${+(+p.qty).toFixed(4)}${p.asset === 'option' ? '' : ' sh'}`;
+    out.push({ id: 'livepos:' + sym, kind: 'position', price: p.avg, color: p.pnl >= 0 ? '#089981' : '#f23645', label: `AVG ${(+p.avg).toFixed(p.avg >= 1 ? 2 : 4)} · ${q} · ${p.pnl >= 0 ? '+' : ''}${money(p.pnl)}` });
   }
   for (const o of L.orders.filter(o => o.symbol === sym && o.asset === 'stock' && /WORKING|PENDING|QUEUED|ACCEPTED|AWAITING/.test(o.status || ''))) {
     const px = o.type === 'STOP' ? o.stop : o.price; if (px == null) continue;
